@@ -525,7 +525,7 @@ export default function Hours() {
               },
               report: {
                 th: () => colTh("report", "border-l-2 border-slate-300 bg-sky-100/70 px-4 py-2.5 text-right text-sky-800", t("Години з рапорту")),
-                td: w => <td key="report" className={`border-l-2 border-slate-200 px-4 py-1.5 text-right ${DIFF_CELL[diffState(w)]}`} onClick={e => e.stopPropagation()}><ReportHoursCell w={w} month={month} canEdit={canEdit} retake={!weeklyIds.has(w.factoryId ?? -1)} /></td>,
+                td: w => <td key="report" className={`border-l-2 border-slate-200 px-4 py-1.5 text-right ${DIFF_CELL[diffState(w)]}`} onClick={e => e.stopPropagation()}><ReportHoursCell w={w} month={month} canEdit={canEdit} retake /></td>,
                 foot: () => <td key="report" className="px-4 py-2.5 text-right text-slate-600">{round(g.rows.reduce((s, w) => s + (w.reportHours ?? 0), 0))} {t("год")}</td>,
               },
               factory: {
@@ -1328,7 +1328,7 @@ function ImportHoursModal({ group, month, weekStart, onClose, onApplied }: { gro
   const apply = useMutation({
     mutationFn: () => {
       if (weekStart) {
-        // тижневий облік: лише наявні профілі (без «створити»), рядки → factory_week_hours; місяць перераховується сам
+        // тижневий облік: лише наявні профілі (без «створити»), рядки → factory_week_hours; місячні рядки окремі (#38)
         const wk = (rows ?? []).map((r, i) => ({ r, i })).filter(({ i }) => checked[i] && picked[i] != null)
           .map(({ r, i }) => ({ workerId: picked[i]!, name: r.name, hours: r.hours, days: r.days }));
         return post<{ saved: number; skipped: number; skippedRows: { name: string; hours: number | null }[]; created: number; merged: { workerId: number; rows: number; hours: number; names: string[] }[] }>("/hours/weeks/factory-apply", {
@@ -2171,9 +2171,9 @@ function ReportHoursCell({ w, month, canEdit, retake }: { w: HourRow; month: str
     <span className="inline-flex items-center justify-end gap-1.5">
       {linked}
       <button onClick={() => { setVal(w.reportHours != null ? String(w.reportHours) : ""); setEditing(true); }} className="rounded-md p-0.5 text-slate-300 hover:text-red-600" title={t("Вписати години")}><Pencil className="h-3.5 w-3.5" /></button>
-      {/* фото неповне → повернути на перезйомку (#32); тижнева фабрика — з вкладки тижня */}
+      {/* фото неповне → повернути на перезйомку (#32); місячний рапорт тижневої фабрики теж окремий (#38) */}
       {retake && w.reportSubmitted && w.reportLink && w.factoryId != null && <ReportRetakeButton workerId={w.workerId} factoryId={w.factoryId} month={month} title={`${w.name} · ${month}`} />}
-      {/* фото рапорту з панелі (#37) — лише до вже вписаних годин; тижнева фабрика — з вкладки тижня */}
+      {/* фото рапорту з панелі (#37) — лише до вже вписаних годин */}
       {retake && w.reportSubmitted && w.factoryId != null && <ReportPhotoUpload workerId={w.workerId} factoryId={w.factoryId} month={month} onDone={() => { qc.invalidateQueries({ queryKey: ["hours", month] }); }} />}
     </span>
   );

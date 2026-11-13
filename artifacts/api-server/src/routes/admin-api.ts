@@ -4512,7 +4512,6 @@ router.post("/hours/report-retake", RW, async (req, res) => {
     if (!rep?.submittedAt) return fail(res, 400, "Рапорту за цей тиждень ще немає — перезнімати нічого");
     period = weekLabel(weekStart); callback = `wkr:go:${rep.id}`;
   } else {
-    if (fac.weeklyHours) return fail(res, 400, "Фабрика з тижневим обліком — попросіть перезняти з вкладки тижня");
     const [rep] = await db.select({ id: monthlyReportsTable.id }).from(monthlyReportsTable)
       .where(and(eq(monthlyReportsTable.workerId, workerId), eq(monthlyReportsTable.month, month!), eq(monthlyReportsTable.factoryId, factoryId)));
     if (!rep) return fail(res, 400, "Рапорту за цей місяць і фабрику ще немає — перезнімати нічого");
@@ -4561,11 +4560,8 @@ router.post("/hours/report-photo", RW, uploadDoc.single("file"), async (req, res
       const link = await uploadReportPhoto(fac.name, w.fullName, isoMonthOfWeek(weekStart), file.buffer, file.mimetype, rep.photoLink, `tydzień ${weekLabel(weekStart)}`);
       if (!link) return fail(res, 502, "Не вдалося зберегти файл на Drive");
       await db.update(weeklyReportsTable).set({ photoLink: link, updatedAt: new Date() }).where(eq(weeklyReportsTable.id, rep.id));
-      const { syncWeek } = await import("../services/weeklyHours");
-      await syncWeek(workerId, factoryId, weekStart);
       return ok(res, { ok: true, link });
     }
-    if (fac.weeklyHours) return fail(res, 400, "Фабрика з тижневим обліком — завантажте фото на вкладці тижня");
     const [rep] = await db.select({ id: monthlyReportsTable.id, photoLink: monthlyReportsTable.photoLink }).from(monthlyReportsTable)
       .where(and(eq(monthlyReportsTable.workerId, workerId), eq(monthlyReportsTable.month, month!), eq(monthlyReportsTable.factoryId, factoryId)));
     if (!rep) return fail(res, 400, "Спершу впишіть години рапорту за місяць");
@@ -4692,13 +4688,7 @@ router.post("/hours/factory-clear", RW, async (req, res) => {
   const workerIds: number[] = Array.isArray(req.body?.workerIds) ? req.body.workerIds.map(Number).filter(Number.isInteger) : [];
   if (!factoryId || !/^\d{4}-\d{2}$/.test(month)) return fail(res, 400, "factoryId та month обовʼязкові");
   if (!workerIds.length) return fail(res, 400, "Порожній список працівників");
-  // тижнева фабрика: місячні рядки — похідні від тижнів (переписались би наступним синком),
-  // тож чистимо самі тижні місяця — services/weeklyHours.ts (дні сусіднього місяця лишаються)
-  const [facW] = await db.select({ weeklyHours: factoriesTable.weeklyHours }).from(factoriesTable).where(eq(factoriesTable.id, factoryId));
-  if (facW?.weeklyHours) {
-    const { clearFactoryWeekHoursForMonth } = await import("../services/weeklyHours");
-    return ok(res, { cleared: await clearFactoryWeekHoursForMonth(factoryId, month, workerIds) });
-  }
+  // місячні рядки тижневої фабрики — окремі (#38, 14.11.2026): чистимо лише місяць, тижні не чіпаємо
   const gone = await db.delete(factoryHoursTable).where(and(
     eq(factoryHoursTable.month, month), eq(factoryHoursTable.factoryId, factoryId),
     inArray(factoryHoursTable.workerId, workerIds),

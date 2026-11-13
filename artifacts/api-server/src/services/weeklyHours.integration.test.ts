@@ -198,8 +198,10 @@ test("флоу по днях: 7 змін → тотал текстом → че�
   assert.equal(row!.submittedAt, null, "без фото рапорт не подано");
 });
 
-test("місячні рядки виводяться з тижнів по датах: тиждень на межі місяця ділиться, тотал масштабує", opts, async () => {
+test("місячний облік ОКРЕМИЙ від тижневого (#38): тижні не пишуть monthly_reports/factory_hours, ручний місячний рядок лишається", opts, async () => {
   const { factoryId, workerId } = await seedWeeklyFactory("06:00");
+  // ручний місячний рапорт (бот/офіс) — не має перезаписуватись тижнями
+  await db.insert(monthlyReportsTable).values({ workerId, month: "2026-10", factoryId, hoursReported: 100.5 });
   const rep = await ensureWeeklyReport(workerId, factoryId, "2026-10-26");
   await saveWeeklyReport(rep.id, {
     days: { "2026-10-30": { shift: "1", hours: 8 }, "2026-10-31": { shift: "1", hours: 8 }, "2026-11-01": { shift: "1", hours: 8 } },
@@ -207,30 +209,35 @@ test("місячні рядки виводяться з тижнів по дат
   });
   const oct = await db.select().from(monthlyReportsTable).where(and(eq(monthlyReportsTable.workerId, workerId), eq(monthlyReportsTable.month, "2026-10")));
   const nov = await db.select().from(monthlyReportsTable).where(and(eq(monthlyReportsTable.workerId, workerId), eq(monthlyReportsTable.month, "2026-11")));
-  assert.equal(oct[0]!.hoursReported, 20); assert.equal(nov[0]!.hoursReported, 10);
-  assert.equal(oct[0]!.photoLink, "https://drive.google.com/file/d/x/view");
+  assert.equal(oct[0]!.hoursReported, 100.5, "ручний місячний рапорт не перезаписано"); assert.equal(nov.length, 0, "листопад з тижня не виведено");
 
-  // години фабрики за тиждень без днів → місяць четверга (жовтень), з днями — по датах
+  // години фабрики за тиждень → лише factory_week_hours
   let res = await request(app).post("/api/hours/weeks/factory").set("Cookie", owner).set(H).send({ factoryId, workerId, weekStart: "2026-10-26", hours: "40" });
   assert.equal(res.status, 200);
   let fh = await db.select().from(factoryHoursTable).where(eq(factoryHoursTable.workerId, workerId));
-  assert.equal(fh.length, 1); assert.equal(fh[0]!.month, "2026-10"); assert.equal(fh[0]!.hours, 40); assert.equal(fh[0]!.source, "weekly");
+  assert.equal(fh.length, 0, "місячних годин фабрики з тижня немає");
   res = await request(app).post("/api/hours/weeks/factory").set("Cookie", owner).set(H).send({ factoryId, workerId, weekStart: "2026-10-26", days: { "2026-10-30": 8, "2026-11-01": 6 } });
   assert.equal(res.status, 200);
-  fh = await db.select().from(factoryHoursTable).where(eq(factoryHoursTable.workerId, workerId));
-  assert.deepEqual(Object.fromEntries(fh.map(r => [r.month, r.hours])), { "2026-10": 8, "2026-11": 6 });
-  // GET /hours бачить похідні значення
+  const { rows } = await buildWeekRows(factoryId, "2026-10-26");
+  assert.equal(rows[0]!.factory!.hours, 14);
+  // GET /hours: місяць бачить лише свої (ручні) дані, вкладка тижнів лишається
   const hours = await request(app).get("/api/hours?month=2026-10").set("Cookie", owner);
   const row = hours.body.workers.find((w: any) => w.workerId === workerId);
-  assert.equal(row.reportHours, 20); assert.equal(row.factoryHours, 8);
+  assert.equal(row.reportHours, 100.5); assert.equal(row.factoryHours ?? null, null);
   assert.deepEqual(hours.body.weeklyFactoryIds, [factoryId]);
-  // прибрати тиждень → похідний місячний рядок зникає
+  // «Очистити години фабрики» за місяць не чіпає тижні
+  await db.insert(factoryHoursTable).values({ workerId, month: "2026-10", factoryId, hours: 99 } as any);
+  res = await request(app).post("/api/hours/factory-clear").set("Cookie", owner).set(H).send({ factoryId, month: "2026-10", workerIds: [workerId] });
+  assert.equal(res.status, 200); assert.equal(res.body.cleared, 1);
+  const { rows: rows2 } = await buildWeekRows(factoryId, "2026-10-26");
+  assert.equal(rows2[0]!.factory!.hours, 14, "тиждень лишився");
+  // прибрати тиждень
   res = await request(app).post("/api/hours/weeks/factory").set("Cookie", owner).set(H).send({ factoryId, workerId, weekStart: "2026-10-26", hours: null });
-  fh = await db.select().from(factoryHoursTable).where(eq(factoryHoursTable.workerId, workerId));
-  assert.equal(fh.length, 0);
+  const { rows: rows3 } = await buildWeekRows(factoryId, "2026-10-26");
+  assert.equal(rows3[0]!.factory, null);
 });
 
-test("тотал рапорту тижня вручну (#31): число міняється, дні й фото лишаються, місяць перераховано; без рапорту — вписується як поданий", opts, async () => {
+test("тотал рапорту тижня вручну (#31): число міняється, дні й фото лишаються, місяць не чіпається (#38); без рапорту — вписується як поданий", opts, async () => {
   const { factoryId, workerId } = await seedWeeklyFactory("06:00");
   const rep = await ensureWeeklyReport(workerId, factoryId, "2026-10-19");
   await saveWeeklyReport(rep.id, { days: { "2026-10-19": { shift: "1", hours: 8 }, "2026-10-20": { shift: "1", hours: 8 } }, hoursReported: 22, photoLink: "https://drive.google.com/file/d/y/view" });
@@ -239,7 +246,7 @@ test("тотал рапорту тижня вручну (#31): число мін
   let { rows } = await buildWeekRows(factoryId, "2026-10-19");
   assert.deepEqual([rows[0]!.report!.hoursReported, rows[0]!.report!.daysSum, rows[0]!.report!.photoLink], [22.5, 16, "https://drive.google.com/file/d/y/view"]);
   const oct = await db.select().from(monthlyReportsTable).where(and(eq(monthlyReportsTable.workerId, workerId), eq(monthlyReportsTable.month, "2026-10")));
-  assert.equal(oct[0]!.hoursReported, 22.5);
+  assert.equal(oct.length, 0, "місячний рапорт з тижня не виводиться (#38)");
   // тиждень без рапорту: число офісу = поданий рапорт без фото
   res = await request(app).post("/api/hours/weeks/report").set("Cookie", owner).set(H).send({ factoryId, workerId, weekStart: "2026-10-12", hours: 40 });
   assert.equal(res.status, 200);

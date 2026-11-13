@@ -1,14 +1,15 @@
 // Тижневий облік годин (26.10.2026, factories.weekly_hours): рядки вкладки тижня,
 // понеділковий запит / вівторкове нагадування працівникам у бот, збереження
-// тижневого рапорту і виведення МІСЯЧНИХ monthly_reports / factory_hours з тижнів.
+// тижневого рапорту й годин фабрики за тиждень.
 //
-// Правила власника: тиждень — завжди цілий Пн–Нд, місяць — завжди цілий 1–31 і бере
-// ЛИШЕ свої дні (арифметика — lib/weekMath.ts). Місячні таблиці для тижневої фабрики
-// — похідні: сводна, Excel рапорту, листи клієнту читають їх як раніше, нічого не
-// знаючи про тижні. Тотал без розбивки по днях на межі місяця → місяць четверга.
+// Правила власника: тиждень — завжди цілий Пн–Нд (арифметика — lib/weekMath.ts).
+// З 14.11.2026 (зголошення #38) МІСЯЧНИЙ облік тижневої фабрики ПОВНІСТЮ ОКРЕМИЙ:
+// monthly_reports / factory_hours з тижнів НЕ виводяться — працівник здає і тижневий,
+// і місячний рапорт, години фабрики за місяць офіс веде як на звичайній фабриці.
+// (До того місячні рядки були похідними від тижнів і затирали ручні правки.)
 import {
   db, workersTable, factoriesTable, scheduleEntriesTable, scheduleWeeksTable, workerFactoriesTable,
-  weeklyReportsTable, factoryWeekHoursTable, monthlyReportsTable, factoryHoursTable, workerFactoryCodesTable,
+  weeklyReportsTable, factoryWeekHoursTable, workerFactoryCodesTable,
 } from "@workspace/db";
 import { and, eq, gte, lte, inArray, isNull, or, sql } from "drizzle-orm";
 import { logger } from "../lib/logger";
@@ -19,7 +20,7 @@ import { factoryShiftHours } from "../bot/time";
 import { loadWeekShiftOverrides, overrideFor, shiftDurationHours } from "./shiftOverrides";
 import { DAYS, entryDateStr } from "../lib/dates";
 import {
-  weekDates, weekEnd, weeksOverlappingMonth, monthsOfWeek, isoMonthOfWeek, splitWeekByMonth, flattenWeekDays, dayValueTotal, round2, weekLabel, ddmm,
+  weekDates, weekEnd, flattenWeekDays, dayValueTotal, round2, weekLabel, ddmm,
   type DayHours,
 } from "../lib/weekMath";
 import { logsForDates, shiftLabel, wallHHMM, type ShiftLog } from "./shiftLogs";
@@ -144,87 +145,6 @@ export async function buildWeekRows(factoryId: number, weekStart: string): Promi
   return { fac, rows, weekApproved };
 }
 
-// ── Місячні таблиці — похідні від тижнів ────────────────────────────────────
-/** Перерахувати monthly_reports / factory_hours пари (працівник, фабрика) за місяці з тижнів. */
-export async function syncMonthsFromWeeks(workerId: number, factoryId: number, months: string[]): Promise<void> {
-  for (const month of [...new Set(months)]) {
-    const weeks = weeksOverlappingMonth(month);
-    // рапорти
-    const reps = await db.select().from(weeklyReportsTable).where(and(
-      eq(weeklyReportsTable.workerId, workerId), eq(weeklyReportsTable.factoryId, factoryId),
-      inArray(weeklyReportsTable.weekStart, weeks), sql`${weeklyReportsTable.submittedAt} IS NOT NULL`,
-    ));
-    if (reps.length) {
-      let total = 0; let link: string | null = null;
-      for (const r of reps) {
-        const days: DayHours = {};
-        for (const [d, v] of Object.entries(r.days ?? {})) if (v.hours > 0) days[d] = v.hours;
-        const { byMonth } = splitWeekByMonth(String(r.weekStart), days, r.hoursReported);
-        total += byMonth[month] ?? 0;
-        if (r.photoLink && (byMonth[month] ?? 0) > 0) link = r.photoLink; // останній тиждень місяця з фото
-      }
-      total = round2(total);
-      // місяць без частки годин (тиждень на межі весь пішов у сусідній місяць) — рядок не пишемо;
-      // справжній 0 («не працював») — лише коли поданий тиждень лежить цілком у цьому місяці
-      const explicitZero = reps.some(r => monthsOfWeek(String(r.weekStart)).length === 1);
-      if (total > 0 || explicitZero) await db.insert(monthlyReportsTable).values({ workerId, month, factoryId, hoursReported: total, photoLink: link })
-        .onConflictDoUpdate({
-          target: [monthlyReportsTable.workerId, monthlyReportsTable.month, monthlyReportsTable.factoryId],
-          set: { hoursReported: total, photoLink: sql`coalesce(${link}, ${monthlyReportsTable.photoLink})`, createdAt: new Date() },
-        });
-      // є подані тижні, але частки місяця вже нема (години перенесли в сусідній місяць) — похідний рядок прибрати
-      else await db.delete(monthlyReportsTable).where(and(eq(monthlyReportsTable.workerId, workerId), eq(monthlyReportsTable.month, month), eq(monthlyReportsTable.factoryId, factoryId)));
-    }
-    // години фабрики
-    const fhs = await db.select().from(factoryWeekHoursTable).where(and(
-      eq(factoryWeekHoursTable.workerId, workerId), eq(factoryWeekHoursTable.factoryId, factoryId),
-      inArray(factoryWeekHoursTable.weekStart, weeks),
-    ));
-    if (fhs.length) {
-      let total = 0; const days: Record<string, number | Record<string, number>> = {}; let allConfirmed = true;
-      // відповідь працівника на місяць — зведення по тижнях: усі підтверджені → confirmed,
-      // хоч один «є помилка» → dispute (нотатка першого), решта → запит без відповіді/без запиту
-      let asked: Date | null = null, anyDispute: typeof fhs[number] | null = null, allConfirmedByWorker = true, anyAsked = false;
-      let staleDelta = 0; // Σ (години зараз − години, які людина підтверджувала): ≠0 → місяць теж «застаріле підтвердження»
-      for (const r of fhs) {
-        const flat = flattenWeekDays(String(r.weekStart), r.days);
-        const { byMonth } = splitWeekByMonth(String(r.weekStart), flat, r.hours);
-        total += byMonth[month] ?? 0;
-        for (const [d, v] of Object.entries(r.days ?? {})) if (d.slice(0, 7) === month && weekDates(String(r.weekStart)).includes(d)) days[d] = v;
-        if (!r.confirmed) allConfirmed = false;
-        if (r.askSentAt) { anyAsked = true; if (!asked || r.askSentAt > asked) asked = r.askSentAt; }
-        if (r.workerResponse === "dispute" && !anyDispute) anyDispute = r;
-        if (r.askSentAt && r.workerResponse !== "confirmed") allConfirmedByWorker = false; // лише запитані тижні (ревʼю agy 28.10.2026)
-        if (r.workerResponse === "confirmed" && r.askHours != null) staleDelta += r.hours - r.askHours;
-      }
-      const ack = anyDispute
-        ? { workerResponse: "dispute", workerResponseAt: anyDispute.workerResponseAt, workerNote: anyDispute.workerNote ? `${weekLabel(String(anyDispute.weekStart))}: ${anyDispute.workerNote}` : null }
-        : anyAsked && allConfirmedByWorker ? { workerResponse: "confirmed", workerResponseAt: fhs.map(r => r.workerResponseAt).filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0] ?? null, workerNote: null }
-        : { workerResponse: null, workerResponseAt: null, workerNote: null };
-      total = round2(total);
-      const [cur] = await db.select({ hours: factoryHoursTable.hours, confirmed: factoryHoursTable.confirmed, source: factoryHoursTable.source }).from(factoryHoursTable)
-        .where(and(eq(factoryHoursTable.workerId, workerId), eq(factoryHoursTable.month, month), eq(factoryHoursTable.factoryId, factoryId)));
-      if (total <= 0 && !Object.keys(days).length) {
-        // частки цього місяця нема (тотал без днів пішов у місяць четверга) — похідний рядок прибрати
-        if (cur?.source === "weekly") await db.delete(factoryHoursTable)
-          .where(and(eq(factoryHoursTable.workerId, workerId), eq(factoryHoursTable.month, month), eq(factoryHoursTable.factoryId, factoryId)));
-        continue;
-      }
-      const confirmed = allConfirmed; // «все ок» місяця тижневої фабрики = усі її тижні підтверджені
-      void cur;
-      // askHours місяця = тотал мінус те, що змінили після підтвердження (ревʼю codex 28.10.2026): веб жовтить, коли ≠ hours
-      const ackSet = { askSentAt: asked, askHours: anyAsked ? round2(total - staleDelta) : null, ...ack };
-      await db.insert(factoryHoursTable).values({ workerId, month, factoryId, hours: total, source: "weekly", days: Object.keys(days).length ? days : null, confirmed, ...ackSet })
-        .onConflictDoUpdate({
-          target: [factoryHoursTable.workerId, factoryHoursTable.month, factoryHoursTable.factoryId],
-          set: { hours: total, source: "weekly", days: Object.keys(days).length ? days : null, confirmed, ...ackSet, updatedAt: new Date() },
-        });
-    }
-  }
-}
-
-export const syncWeek = (workerId: number, factoryId: number, weekStart: string) => syncMonthsFromWeeks(workerId, factoryId, monthsOfWeek(weekStart));
-
 // ── Години фабрики за тиждень ────────────────────────────────────────────────
 export async function upsertFactoryWeekHours(
   workerId: number, factoryId: number, weekStart: string,
@@ -239,23 +159,11 @@ export async function upsertFactoryWeekHours(
       set: { hours, source, days, confirmed, updatedAt: new Date() },
       // відповідь працівника лишається (askHours зберігає, що саме він підтверджував — веб жовтить, якщо число змінилось)
     });
-  await syncWeek(workerId, factoryId, weekStart);
 }
 
 export async function deleteFactoryWeekHours(workerId: number, factoryId: number, weekStart: string): Promise<void> {
   await db.delete(factoryWeekHoursTable)
     .where(and(eq(factoryWeekHoursTable.workerId, workerId), eq(factoryWeekHoursTable.factoryId, factoryId), eq(factoryWeekHoursTable.weekStart, weekStart)));
-  // місячний рядок: перерахувати з решти тижнів або прибрати похідний, якщо тижнів не лишилось
-  for (const month of monthsOfWeek(weekStart)) {
-    const rest = await db.select({ id: factoryWeekHoursTable.id }).from(factoryWeekHoursTable).where(and(
-      eq(factoryWeekHoursTable.workerId, workerId), eq(factoryWeekHoursTable.factoryId, factoryId),
-      inArray(factoryWeekHoursTable.weekStart, weeksOverlappingMonth(month)),
-    )).limit(1);
-    if (rest.length) await syncMonthsFromWeeks(workerId, factoryId, [month]);
-    else await db.delete(factoryHoursTable).where(and(
-      eq(factoryHoursTable.workerId, workerId), eq(factoryHoursTable.month, month), eq(factoryHoursTable.factoryId, factoryId), eq(factoryHoursTable.source, "weekly"),
-    ));
-  }
 }
 
 /** Очистити години фабрики за тиждень (усіх або вибраних) — рапорти працівників не чіпаються. */
@@ -266,44 +174,6 @@ export async function clearFactoryWeekHours(factoryId: number, weekStart: string
       ...(workerIds?.length ? [inArray(factoryWeekHoursTable.workerId, workerIds)] : [])));
   for (const r of rows) await deleteFactoryWeekHours(r.workerId, factoryId, weekStart);
   return rows.length;
-}
-
-/**
- * Очистити години фабрики за МІСЯЦЬ тижневої фабрики (кнопка «Очистити години фабрики» на вкладці
- * «Місяць»): тижні цілком у місяці — видаляються; тиждень на межі з розбивкою по днях — лишаються
- * дні сусіднього місяця (тотал перераховується); тотал без днів — належить місяцю четверга (ISO).
- */
-export async function clearFactoryWeekHoursForMonth(factoryId: number, month: string, workerIds: number[]): Promise<number> {
-  if (!workerIds.length) return 0;
-  const weeks = weeksOverlappingMonth(month);
-  const rows = await db.select().from(factoryWeekHoursTable).where(and(
-    eq(factoryWeekHoursTable.factoryId, factoryId), inArray(factoryWeekHoursTable.weekStart, weeks), inArray(factoryWeekHoursTable.workerId, workerIds),
-  ));
-  let cleared = 0;
-  for (const r of rows) {
-    const ws = String(r.weekStart);
-    const wholeInMonth = monthsOfWeek(ws).length === 1;
-    const flat = flattenWeekDays(ws, r.days);
-    if (wholeInMonth || (!Object.keys(flat).length && isoMonthOfWeek(ws) === month)) {
-      await deleteFactoryWeekHours(r.workerId, factoryId, ws); cleared++; continue;
-    }
-    if (!Object.keys(flat).length) continue; // тотал без днів, що належить сусідньому місяцю
-    const rest: Record<string, number | Record<string, number>> = {};
-    for (const [d, v] of Object.entries(r.days ?? {})) if (d.slice(0, 7) !== month && weekDates(ws).includes(d)) rest[d] = v;
-    if (!Object.keys(rest).length) { await deleteFactoryWeekHours(r.workerId, factoryId, ws); cleared++; continue; }
-    // тотал, що лишається, = частка сусіднього місяця за тим самим правилом, що й місячний рядок
-    // (тотал масштабує дні, якщо не збігається з їх сумою — ревʼю codex 28.10.2026), не сира сума днів
-    const { byMonth } = splitWeekByMonth(ws, flat, r.hours);
-    const total = round2(Object.entries(byMonth).filter(([m]) => m !== month).reduce((s, [, h]) => s + h, 0));
-    if (total <= 0) { await deleteFactoryWeekHours(r.workerId, factoryId, ws); cleared++; continue; }
-    await upsertFactoryWeekHours(r.workerId, factoryId, ws, total, r.source, rest);
-    cleared++;
-  }
-  // похідний місячний рядок міг лишитись (тижні сусіднього місяця перерахували його) — для цього місяця прибираємо явно
-  await db.delete(factoryHoursTable).where(and(
-    eq(factoryHoursTable.factoryId, factoryId), eq(factoryHoursTable.month, month), eq(factoryHoursTable.source, "weekly"), inArray(factoryHoursTable.workerId, workerIds),
-  ));
-  return cleared;
 }
 
 /** Розсилка «підтверди свої години фабрики за тиждень» у бот (кнопки fhw:ok|no:<id>); повторна скидає відповідь. */
@@ -336,7 +206,6 @@ export async function sendWeekAckRequests(factoryId: number, weekStart: string, 
     } catch (err) { logger.warn({ err, workerId: row.workerId }, "weekly ack request failed"); skipped++; }
     await new Promise(r => setTimeout(r, 50));
   }
-  for (const r of rows) await syncWeek(r.workerId, factoryId, weekStart);
   return { sent, skipped: skipped + (workerIds.length - rows.length) };
 }
 
@@ -344,8 +213,8 @@ export async function sendWeekAckRequests(factoryId: number, weekStart: string, 
 export async function setWeekAckResponse(id: number, response: "confirmed" | "dispute", note?: string | null): Promise<void> {
   const [row] = await db.update(factoryWeekHoursTable)
     .set(note !== undefined ? { workerResponse: response, workerNote: note, updatedAt: new Date() } : { workerResponse: response, workerResponseAt: new Date(), workerNote: null, updatedAt: new Date() })
-    .where(eq(factoryWeekHoursTable.id, id)).returning({ workerId: factoryWeekHoursTable.workerId, factoryId: factoryWeekHoursTable.factoryId, weekStart: factoryWeekHoursTable.weekStart });
-  if (row) await syncWeek(row.workerId, row.factoryId, String(row.weekStart));
+    .where(eq(factoryWeekHoursTable.id, id)).returning({ id: factoryWeekHoursTable.id });
+  void row;
 }
 
 // ── Запит рапорту тижня в бот (понеділок) / нагадування (вівторок) ───────────
@@ -418,12 +287,11 @@ export async function ensureWeeklyReport(workerId: number, factoryId: number, we
   return row!;
 }
 
-/** Збереження поданого рапорту тижня (бот): зміни по днях + тотал + фото → похідні місячні рядки. */
+/** Збереження поданого рапорту тижня (бот): зміни по днях + тотал + фото (місячний рапорт — окремо, #38). */
 export async function saveWeeklyReport(id: number, data: { days: Record<string, { shift: string | null; hours: number }>; hoursReported: number; photoLink: string | null }) {
   const [row] = await db.update(weeklyReportsTable).set({
     days: data.days, hoursReported: data.hoursReported, photoLink: data.photoLink, submittedAt: new Date(), updatedAt: new Date(),
   }).where(eq(weeklyReportsTable.id, id)).returning();
-  if (row) await syncWeek(row.workerId, row.factoryId, String(row.weekStart));
   return row;
 }
 
