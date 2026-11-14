@@ -137,3 +137,71 @@ test("availability toggle accepts shifts 4–6 (factory with 6 shifts)", opts, a
   const { getState } = await import("./state.ts");
   assert.deepEqual(getState(TID)?.data.responses.mon, ["5"]);
 });
+
+// ── Квоти доступності (#39, factories.availability_mode) ──────────────────────
+test("квоти доступності: дні без замовлення сховані, лічильник вільно/усього, повна зміна → «у запас»; гонка при збереженні → запас", opts, async () => {
+  const { sent } = await import("../test/botHarness.ts");
+  const { factoryOrdersTable } = await import("../test/harness.ts");
+  const { factoryId, workerId } = await seedWorkerWithFactory();
+  await db.update(factoriesTable).set({ availabilityMode: "quota", shiftCount: 2 }).where(eq(factoriesTable.id, factoryId));
+  await db.update(workersTable).set({ gender: "female" }).where(eq(workersTable.id, workerId));
+  const weekStart = getNextMonday();
+  // замовлення: Пн 1 зм — 1 жінка, Пн 2 зм — 2 any; Вт — нічого
+  await db.insert(factoryOrdersTable).values([
+    { factoryId, weekStart, dayOfWeek: "mon", shift: "1", workersNeeded: 1, requirements: [{ positionId: null, gender: "female", count: 1 }] },
+    { factoryId, weekStart, dayOfWeek: "mon", shift: "2", workersNeeded: 2, requirements: [] },
+  ] as any);
+  // інша жінка вже зайняла жіноче місце Пн 1 зм
+  const [other] = await db.insert(workersTable).values({ fullName: "Inna Kobieta", isActive: true, factoryId, gender: "female" }).returning({ id: workersTable.id });
+  await db.insert(availabilityTable).values({ fullNameRaw: "Inna Kobieta", workerId: other!.id, weekStart, dayOfWeek: "mon", shift: "1", submittedAt: new Date() });
+  // щоб не вискочило питання «цей тиждень від завтра» — запис графіку на поточний тиждень
+  const [wk] = await db.insert(scheduleWeeksTable).values({ weekStart: getCurrentMonday(), status: "approved" }).returning({ id: scheduleWeeksTable.id });
+  await db.insert(scheduleEntriesTable).values({ weekId: wk!.id, workerId, factoryId, dayOfWeek: "mon", shift: "1", status: "present" });
+
+  await sendText(TID, "📋 Заповнити доступність");
+  const kb = sent.at(-1)?.extra?.reply_markup?.inline_keyboard as { text: string; callback_data: string }[][];
+  assert.ok(kb, "клавіатура");
+  const dayRows = kb.filter(r => r.some(b => /^avail_[a-z]{3}_/.test(b.callback_data)));
+  assert.equal(dayRows.length, 1, "лише понеділок (вторник без замовлення схований)");
+  const texts = dayRows[0]!.map(b => b.text);
+  assert.ok(texts.some(x => x.includes("⏳") && x.includes("1зм")), `1 зм повна → запас: ${texts.join(" | ")}`);
+  assert.ok(texts.some(x => x.includes("2зм · 2/2")), `2 зм вільно 2/2: ${texts.join(" | ")}`);
+  assert.match(sentText(), /вільні місця/);
+
+  // тик 1 зм → у запас; 2 зм → звичайна
+  await pressButton(TID, "avail_mon_1"); await pressButton(TID, "avail_mon_2");
+  const kb2 = sent.at(-1)?.extra?.reply_markup?.inline_keyboard as { text: string }[][];
+  assert.ok(kb2[0]!.some(b => b.text.startsWith("⏳✅")), "запас позначено");
+  // поки людина думала, 2 зм зайняли двоє → при збереженні її пара лягає в запас
+  const [m1] = await db.insert(workersTable).values({ fullName: "Pierwszy", isActive: true, factoryId, gender: "male" }).returning({ id: workersTable.id });
+  const [m2] = await db.insert(workersTable).values({ fullName: "Drugi", isActive: true, factoryId, gender: "male" }).returning({ id: workersTable.id });
+  await db.insert(availabilityTable).values([m1, m2].map(m => ({ fullNameRaw: "x", workerId: m!.id, weekStart, dayOfWeek: "mon", shift: "2", submittedAt: new Date() })) as any);
+  resetSent();
+  await pressButton(TID, `avail_confirm_${weekStart}`);
+  const rows = await db.select().from(availabilityTable).where(eq(availabilityTable.workerId, workerId));
+  assert.deepEqual(rows.map(r => [r.shift, r.waitlist]).sort(), [["1", true], ["2", true]], "обидві пари — у запасі");
+  assert.match(sentText(), /щойно зайняли/, "пояснення про гонку");
+  assert.match(sentText(), /⏳/);
+});
+
+test("квоти доступності: без замовлення на тиждень — повідомлення, стану немає; режим hint — усе можна, лише підписи", opts, async () => {
+  const { sent } = await import("../test/botHarness.ts");
+  const { factoryOrdersTable } = await import("../test/harness.ts");
+  const { factoryId, workerId } = await seedWorkerWithFactory();
+  await db.update(factoriesTable).set({ availabilityMode: "quota" }).where(eq(factoriesTable.id, factoryId));
+  const [wk] = await db.insert(scheduleWeeksTable).values({ weekStart: getCurrentMonday(), status: "approved" }).returning({ id: scheduleWeeksTable.id });
+  await db.insert(scheduleEntriesTable).values({ weekId: wk!.id, workerId, factoryId, dayOfWeek: "mon", shift: "1", status: "present" });
+  await sendText(TID, "📋 Заповнити доступність");
+  assert.match(sentText(), /ще не подала замовлення/);
+  assert.ok(!sent.at(-1)?.extra?.reply_markup?.inline_keyboard, "клавіатури немає");
+  // hint: замовлення лише на Пн 1 зм (1 місце), але вибрати можна будь-що
+  await db.update(factoriesTable).set({ availabilityMode: "hint" }).where(eq(factoriesTable.id, factoryId));
+  await db.insert(factoryOrdersTable).values({ factoryId, weekStart: getNextMonday(), dayOfWeek: "mon", shift: "1", workersNeeded: 1, requirements: [] } as any);
+  resetSent();
+  await sendText(TID, "📋 Заповнити доступність");
+  const kb = sent.at(-1)?.extra?.reply_markup?.inline_keyboard as { text: string; callback_data: string }[][];
+  const dayRows = kb.filter(r => r.some(b => /^avail_[a-z]{3}_/.test(b.callback_data)));
+  assert.equal(dayRows.length, 7, "усі дні видно");
+  assert.ok(dayRows[0]!.some(b => b.text.includes("1зм · 1/1")));
+  assert.ok(dayRows[1]!.some(b => b.text === "1зм"), "вторник без підпису — звичайна кнопка");
+});

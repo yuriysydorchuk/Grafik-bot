@@ -210,11 +210,14 @@ export async function generateSchedule(
     }
   }
   // availability-based pools
+  // «у запас» (квоти доступності, #39): теж кандидат, але після звичайних — waitlistKeys «фабрика|день-зміна|працівник»
+  const waitlistKeys = new Set<string>();
   for (const av of allAvailability) {
     const worker = (av.workerId != null ? workerById.get(av.workerId) : undefined) ?? findWorkerByName(av.fullNameRaw);
     if (!worker || !worker.factoryId) continue;
     if (factorySettings.get(worker.factoryId)?.usesAvailability === false) continue; // manual factory ignores availability
     poolFor(worker.factoryId, `${av.dayOfWeek}-${av.shift}`).add(worker.id);
+    if (av.waitlist) waitlistKeys.add(`${worker.factoryId}|${av.dayOfWeek}-${av.shift}|${worker.id}`);
   }
 
   let totalAssigned = 0;
@@ -265,6 +268,9 @@ export async function generateSchedule(
             // Prefer keeping someone on the shift they're already on this week (continuity),
             // then fairness (fewest days assigned so far).
             .sort((a, b) => {
+              // звичайна доступність перед «у запас» (#39)
+              const wa = waitlistKeys.has(`${order.factoryId}|${day}-${shift}|${a}`) ? 1 : 0, wb = waitlistKeys.has(`${order.factoryId}|${day}-${shift}|${b}`) ? 1 : 0;
+              if (wa !== wb) return wa - wb;
               const ca = workerWeekShift.has(a) ? (workerWeekShift.get(a) === shift ? 0 : 2) : 1;
               const cb = workerWeekShift.has(b) ? (workerWeekShift.get(b) === shift ? 0 : 2) : 1;
               if (ca !== cb) return ca - cb;

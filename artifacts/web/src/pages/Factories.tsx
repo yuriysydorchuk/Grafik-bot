@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Pencil, Link2, Trash2, X, Eye, ScanLine } from "lucide-react";
 import { toast } from "sonner";
-import { get, post, patch, put, del, type Factory, type FactoryPositionConf, type Company, type Position, type GenMode, type EmailTemplate } from "../lib/api";
+import { get, post, patch, put, del, type Factory, type FactoryPositionConf, type Company, type Position, type GenMode, type AvailabilityMode, type EmailTemplate } from "../lib/api";
 import { Button, Input, Label, Select, Card, Spinner, Modal, Empty, Badge, Textarea } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { useMe } from "../lib/hooks";
@@ -150,6 +150,8 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     addrMiejscowosc: factory?.addrMiejscowosc ?? "", addrStreet: factory?.addrStreet ?? "", addrHouseNo: factory?.addrHouseNo ?? "", addrAptNo: factory?.addrAptNo ?? "",
     contractDuties: factory?.contractDuties ?? "",
     minDaysPerWeek: factory?.minDaysPerWeek != null ? String(factory.minDaysPerWeek) : "",
+    availabilityMode: (factory?.availabilityMode ?? "off") as AvailabilityMode,
+    availabilityExtra: factory?.availabilityExtra != null ? String(factory.availabilityExtra) : "0",
     companyId: factory?.companyId ? String(factory.companyId) : "",
     genMode: (factory?.genMode ?? "availability") as GenMode,
     usesPositions: factory?.usesPositions ?? false,
@@ -206,6 +208,7 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     addrMiejscowosc: v.addrMiejscowosc.trim() || null, addrStreet: v.addrStreet.trim() || null, addrHouseNo: v.addrHouseNo.trim() || null, addrAptNo: v.addrAptNo.trim() || null,
     contractDuties: v.contractDuties.trim() || null,
     minDaysPerWeek: v.minDaysPerWeek.trim() ? Number(v.minDaysPerWeek) : null,
+    availabilityMode: v.availabilityMode, availabilityExtra: Math.max(0, Number(v.availabilityExtra) || 0),
     companyId: v.companyId ? Number(v.companyId) : null,
     genMode: v.genMode, usesPositions: v.usesPositions, usesGender: v.usesGender,
     usesTransport: v.usesTransport, fuelCommute: v.fuelCommute, usesScheduling: v.usesScheduling, showWorkerHours: v.showWorkerHours, weeklyHours: v.weeklyHours, showCode: v.showCode,
@@ -318,6 +321,24 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
               </Select>
             </div>
             <p className="pb-1 text-xs text-slate-400">{t("Бот не прийме доступність із меншою кількістю днів і попросить працівника дозаповнити.")}</p>
+          </div>
+        )}
+        {v.genMode === "availability" && (
+          <div className="grid grid-cols-2 items-end gap-2">
+            <div>
+              <Label>{t("Квоти доступності")}</Label>
+              <Select value={v.availabilityMode} onChange={e => setV({ ...v, availabilityMode: e.target.value as AvailabilityMode })}>
+                <option value="off">{t("Вимкнено — як раніше")}</option>
+                <option value="hint">{t("Підказка — працівник бачить «вільно N з M»")}</option>
+                <option value="quota">{t("Квоти — повна зміна лише «у запас», дні без замовлення сховані")}</option>
+              </Select>
+            </div>
+            {v.availabilityMode !== "off" ? (
+              <div>
+                <Label>{t("Запас місць понад замовлення")}</Label>
+                <Input type="number" min={0} max={99} value={v.availabilityExtra} onChange={e => setV({ ...v, availabilityExtra: e.target.value })} />
+              </div>
+            ) : <p className="pb-1 text-xs text-slate-400">{t("Місця рахуються із замовлення фабрики по дню, зміні й статі; «хто перший» — у момент збереження доступності в боті.")}</p>}
           </div>
         )}
         {v.genMode === "orders" && (

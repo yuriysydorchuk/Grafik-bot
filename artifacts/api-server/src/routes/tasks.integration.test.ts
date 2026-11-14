@@ -8,12 +8,13 @@ import { eq } from "drizzle-orm";
 import {
   app, hasTestDb, resetDb, closeDb, seedAdmin, seedRole, db,
   adminsTable, workersTable, factoriesTable, companiesTable, documentTypesTable, workerDocumentsTable,
-  tasksTable, taskAssigneesTable, taskEventsTable, taskAutoRulesTable,
+  tasksTable, taskAssigneesTable, taskEventsTable, taskAutoRulesTable, factoryOrdersTable, availabilityTable,
 } from "../test/harness.ts";
 import { seedLegalizationCatalog } from "../services/legalizationSeed.ts";
 import { runAutoTasks, sendReminders } from "../services/taskAutoRules.ts";
 import { rolloverPlanned } from "../services/tasks.ts";
 import { addDaysStr } from "../lib/dates.ts";
+import { getNextMonday } from "../services/scheduleGenerator.ts";
 
 const opts = { skip: hasTestDb ? false : "set TEST_DATABASE_URL to run integration tests" };
 beforeEach(async () => { if (hasTestDb) { await resetDb(); await seedLegalizationCatalog(); } });
@@ -242,4 +243,26 @@ test("«старі» працівники (додані до legacyBefore без
   await db.update(taskAutoRulesTable).set({ params: { legacyBefore: null } }).where(eq(taskAutoRulesTable.code, "settings"));
   await runAutoTasks(today);
   assert.equal((await db.select().from(tasksTable)).filter(t => t.workerId === firedOld!.id).length, 1, "без дати — ZWUA за 90 днів як раніше");
+});
+
+test("квоти доступності (#39): «замовлення без доступності» — одна задача на фабрику за 2 дні до тижня, закривається, коли місця заповнені", opts, async () => {
+  const sched = await seedAdmin({ role: "scheduler", name: "Grafikowa" });
+  const [fa] = await db.insert(factoriesTable).values({ name: "SUSHI", availabilityMode: "quota", schedulerAdminId: sched.adminId }).returning();
+  const weekStart = getNextMonday();
+  await db.insert(factoryOrdersTable).values({ factoryId: fa!.id, weekStart, dayOfWeek: "mon", shift: "1", workersNeeded: 2, requirements: [] } as any);
+  const [w] = await db.insert(workersTable).values({ fullName: "Jedna", factoryId: fa!.id, isActive: true, gender: "female" }).returning();
+  await db.insert(availabilityTable).values({ fullNameRaw: "Jedna", workerId: w!.id, weekStart, dayOfWeek: "mon", shift: "1", submittedAt: new Date() });
+  // за 5 днів — ще рано
+  await runAutoTasks(addDaysStr(weekStart, -5));
+  assert.equal((await db.select().from(tasksTable)).filter(t => t.source === "auto:availability_gap").length, 0, "раніше за leadDays задачі нема");
+  await runAutoTasks(addDaysStr(weekStart, -2));
+  const [task] = (await db.select().from(tasksTable)).filter(t => t.source === "auto:availability_gap");
+  assert.ok(task, "задача є"); assert.equal(task!.sourceKey, `availgap:${fa!.id}:${weekStart}`); assert.equal(task!.assigneeAdminId, sched.adminId);
+  assert.match(task!.description ?? "", /Пн 1 зм: вільно 1 з 2/);
+  // другий записався → місця заповнені → задача закривається сама
+  const [w2] = await db.insert(workersTable).values({ fullName: "Druga", factoryId: fa!.id, isActive: true }).returning();
+  await db.insert(availabilityTable).values({ fullNameRaw: "Druga", workerId: w2!.id, weekStart, dayOfWeek: "mon", shift: "1", submittedAt: new Date() });
+  await runAutoTasks(addDaysStr(weekStart, -1));
+  const [after] = await db.select().from(tasksTable).where(eq(tasksTable.id, task!.id));
+  assert.notEqual(after!.status, "open", `закрита сама: ${after!.status}`);
 });

@@ -43,6 +43,7 @@ import { calcPayroll, round2, DEFAULT_RATES, type FinanceRates } from "../lib/pa
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, deleteStoredFile, sniffDocMime, compressUploadImage } from "../lib/uploads";
 import { fixedShiftForWeek, mondayOf } from "../lib/fixedShift";
 import { DAYS, entryDateStr, weekFromForMonth, addDaysStr } from "../lib/dates";
+import { quotaMap, normAvailabilityMode } from "../services/availabilityQuotas";
 import { terminatedOn } from "../lib/termination";
 import { workerQuestionnairesTable } from "@workspace/db";
 import { DEFAULT_ABSENCE_PENALTY, absencePenaltyOf } from "../lib/absences";
@@ -2696,6 +2697,8 @@ router.post("/factories", RW, async (req, res) => {
   if (showCode !== undefined) values.showCode = !!showCode;
   if (req.body?.requiresSanepid !== undefined) values.requiresSanepid = !!req.body.requiresSanepid;
   if (req.body?.weeklyHours !== undefined) values.weeklyHours = !!req.body.weeklyHours; // тижневий облік годин (26.10.2026)
+  if (req.body?.availabilityMode !== undefined) values.availabilityMode = normAvailabilityMode(req.body.availabilityMode); // квоти доступності (#39)
+  if (req.body?.availabilityExtra !== undefined) values.availabilityExtra = Math.max(0, Math.min(99, Math.trunc(Number(req.body.availabilityExtra) || 0)));
   if (req.body?.responsibleAdminId !== undefined) values.responsibleAdminId = req.body.responsibleAdminId ? Number(req.body.responsibleAdminId) : null; // задачі (D7)
   if (req.body?.schedulerAdminId !== undefined) values.schedulerAdminId = req.body.schedulerAdminId ? Number(req.body.schedulerAdminId) : null;
   if (req.body?.isOffice !== undefined) values.isOffice = !!req.body.isOffice;
@@ -2841,6 +2844,8 @@ router.patch("/factories/:id", RW, async (req, res) => {
   if (showCode !== undefined) patch.showCode = !!showCode;
   if (req.body?.requiresSanepid !== undefined) patch.requiresSanepid = !!req.body.requiresSanepid;
   if (req.body?.weeklyHours !== undefined) patch.weeklyHours = !!req.body.weeklyHours; // тижневий облік годин (26.10.2026)
+  if (req.body?.availabilityMode !== undefined) patch.availabilityMode = normAvailabilityMode(req.body.availabilityMode); // квоти доступності (#39)
+  if (req.body?.availabilityExtra !== undefined) patch.availabilityExtra = Math.max(0, Math.min(99, Math.trunc(Number(req.body.availabilityExtra) || 0)));
   if (req.body?.isOffice !== undefined) patch.isOffice = !!req.body.isOffice; // «Biuro» — офісні працівники
   // модуль «Задачі» (D7): відповідальний за фабрику / графікова фабрики — admins.id
   if (req.body?.responsibleAdminId !== undefined) patch.responsibleAdminId = req.body.responsibleAdminId ? Number(req.body.responsibleAdminId) : null;
@@ -2913,7 +2918,9 @@ router.get("/orders", RW, async (req, res) => {
     if (totals[r.dayOfWeek] && i < n) totals[r.dayOfWeek]![i] = r.workersNeeded;
     if ((r.requirements ?? []).length) reqs[`${r.dayOfWeek}-${r.shift}`] = r.requirements;
   }
-  ok(res, { totals, req: reqs, shiftCount: nCfg });
+  // квоти доступності (#39): для фабрики в режимі hint/quota — зайнято/вільно по клітинках (сторінка замовлень показує лічильники)
+  const quota = await quotaMap(factoryId, weekStart);
+  ok(res, { totals, req: reqs, shiftCount: nCfg, ...(quota.mode !== "off" ? { quota: { mode: quota.mode, extra: quota.extra, cells: quota.cells } } : {}) });
 });
 
 // Sum requirement line counts → the slot's total headcount.
@@ -2959,7 +2966,7 @@ router.get("/availability", RW, async (req, res) => {
     .select({
       workerId: availabilityTable.workerId, name: availabilityTable.fullNameRaw,
       day: availabilityTable.dayOfWeek, shift: availabilityTable.shift, source: availabilityTable.source,
-      submittedAt: availabilityTable.submittedAt,
+      submittedAt: availabilityTable.submittedAt, waitlist: availabilityTable.waitlist,
       factoryId: workersTable.factoryId, factoryName: factoriesTable.name,
     })
     .from(availabilityTable)
@@ -2968,7 +2975,7 @@ router.get("/availability", RW, async (req, res) => {
     // звільнений після подачі диспозиційності в списку не показується (непривʼязані рядки лишаються)
     .where(and(eq(availabilityTable.weekStart, weekStart), or(isNull(availabilityTable.workerId), eq(workersTable.isActive, true))));
   // group by worker (a worker can report several shifts per day → arrays)
-  const byWorker = new Map<string, { name: string; workerId: number | null; source: string; factoryId: number | null; factoryName: string | null; days: Record<string, string[]>; dayOff: Record<string, string>; filledAt: string | null; hasLate?: boolean; history?: { at: string; late?: boolean; pairs: { day: string; shift: string }[] }[] }>();
+  const byWorker = new Map<string, { name: string; workerId: number | null; source: string; factoryId: number | null; factoryName: string | null; days: Record<string, string[]>; wait?: Record<string, string[]>; dayOff: Record<string, string>; filledAt: string | null; hasLate?: boolean; history?: { at: string; late?: boolean; pairs: { day: string; shift: string }[] }[] }>();
   // Telegram submissions per worker: rows of one save share submitted_at, so the
   // per-worker timeline groups back into batches — "filled first at X, added Y at Z".
   const subsByKey = new Map<string, { at: Date; day: string; shift: string }[]>();
@@ -2978,6 +2985,7 @@ router.get("/availability", RW, async (req, res) => {
     const days = byWorker.get(key)!.days;
     (days[r.day] ??= []);
     if (!days[r.day]!.includes(r.shift)) days[r.day]!.push(r.shift);
+    if (r.waitlist) { const w = (byWorker.get(key)!.wait ??= {}); (w[r.day] ??= []); if (!w[r.day]!.includes(r.shift)) w[r.day]!.push(r.shift); } // «у запас» (#39)
     if (r.source === "telegram" && r.submittedAt)
       (subsByKey.get(key) ?? subsByKey.set(key, []).get(key)!).push({ at: new Date(r.submittedAt), day: r.day, shift: r.shift });
   }

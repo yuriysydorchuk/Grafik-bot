@@ -507,6 +507,10 @@ export const factoriesTable = pgTable("factories", {
   // по тижнях (factory_week_hours). Місячні monthly_reports/factory_hours для таких фабрик
   // виводяться з тижнів по датах (services/weeklyHours.ts) — тиждень цілий, місяць цілий.
   weeklyHours: boolean("weekly_hours").notNull().default(false),
+  // Квоти доступності (14.11.2026, зголошення #39): off — як раніше; hint — працівник бачить «вільно N з M» по замовленню,
+  // усе можна вибрати; quota — дні без замовлення сховані, повна зміна — лише «у запас» (availability.waitlist).
+  availabilityMode: text("availability_mode").notNull().default("off"),      // off | hint | quota
+  availabilityExtra: integer("availability_extra").notNull().default(0),      // +N місць понад замовлення (спільний пул) — запас на пропуски
   rateBrutto: real("rate_brutto"),  // базова ставка брутто PLN/год (для фабрик без посад)
   rateNetto: real("rate_netto"),    // базова ставка нетто PLN/год
   nightAddon: real("night_addon"),  // доплата за нічну годину, нетто PLN (null = нічних нема)
@@ -539,6 +543,7 @@ export const availabilityTable = pgTable("availability", {
   dayOfWeek: dayEnum("day_of_week").notNull(),
   shift: shiftEnum("shift").notNull(),
   submittedAt: timestamp("submitted_at").notNull(),
+  waitlist: boolean("waitlist").notNull().default(false), // «у запас» на повну зміну (квоти доступності, #39): генератор бере після звичайних
 });
 
 // Persisted conversation state (survives bot restarts)

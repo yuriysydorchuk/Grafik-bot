@@ -257,7 +257,7 @@ export default function Availability() {
                             )}
                             {r.days[d]?.length
                               ? <span className="inline-flex flex-wrap justify-center gap-1">
-                                  {r.days[d]!.map(s => <Badge key={s} color={shiftColor(s) as any}>{s} {t("зм")}</Badge>)}
+                                  {r.days[d]!.map(s => <Badge key={s} color={shiftColor(s) as any}>{r.wait?.[d]?.includes(s) ? "⏳ " : ""}{s} {t("зм")}</Badge>)}
                                 </span>
                               : <span className="text-slate-300">—</span>}
                           </td>

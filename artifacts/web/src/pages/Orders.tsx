@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Save, Copy, SlidersHorizontal, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
-import { get, put, type Factory, type FactoryPositionConf, type OrderRequirement, DAYS, DAY_FULL } from "../lib/api";
+import { get, put, type Factory, type FactoryPositionConf, type OrderRequirement, type AvailabilityMode, type QuotaCell, DAYS, DAY_FULL } from "../lib/api";
 import { upcomingWeeks } from "../lib/dates";
 import { usePersisted } from "../lib/hooks";
 import { WeekSelect } from "../components/WeekSelect";
@@ -13,7 +13,7 @@ import { useT } from "../lib/i18n";
 
 type OrderMap = Record<string, number[]>;
 type ReqMap = Record<string, OrderRequirement[]>; // key: "day-shift" (shift 1-based)
-type OrdersResp = { totals: OrderMap; req: ReqMap; shiftCount?: number };
+type OrdersResp = { totals: OrderMap; req: ReqMap; shiftCount?: number; quota?: { mode: AvailabilityMode; extra: number; cells: Record<string, QuotaCell> } };
 
 const sumReq = (lines: OrderRequirement[]) => lines.reduce((s, l) => s + (Number(l.count) || 0), 0);
 
@@ -135,6 +135,18 @@ export default function Orders() {
                               </button>
                             )}
                           </div>
+                          {/* квоти доступності (#39): зайнято із замовлення (за збереженими даними), «у запасі» */}
+                          {loaded?.quota && (() => {
+                            const q = loaded.quota!.cells[keyOf(d, s)];
+                            if (!q || (!q.total && !q.takenTotal)) return null;
+                            const over = q.takenTotal > q.total;
+                            return (
+                              <span title={`${t("Зайнято із замовлення")}: ♀ ${q.taken.female} · ♂ ${q.taken.male}${q.taken.any ? ` · ? ${q.taken.any}` : ""}${q.waitlist ? ` · ⏳ ${q.waitlist}` : ""}`}
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${over ? "bg-rose-100 text-rose-700" : q.takenTotal >= q.total && q.total > 0 ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>
+                                {t("зайнято {a} з {b}", { a: q.takenTotal, b: q.total })}{q.waitlist ? ` · ⏳${q.waitlist}` : ""}
+                              </span>
+                            );
+                          })()}
                           {broken && (
                             <div className="flex flex-wrap justify-center gap-0.5">
                               {lines(d, s).map((l, i) => (

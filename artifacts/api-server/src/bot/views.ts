@@ -33,6 +33,10 @@ export function availRangeLabel(weekStart: string, days: DayOfWeek[] = DAYS): st
   return `${fmt(from)} – ${fmt(to)}`;
 }
 
+// Квоти доступності (#39): лічильники «вільно/усього» по клітинках для СТАТІ цього працівника;
+// quota — повна зміна лише «у запас» (⏳), зміни без замовлення сховані; hint — лише підписи.
+export type KbQuota = { mode: "hint" | "quota"; cells: Record<string, { total: number; taken: number; free: number }> };
+
 export async function sendAvailabilityKeyboard(
   ctx: Context,
   weekStart: string,
@@ -41,23 +45,39 @@ export async function sendAvailabilityKeyboard(
   shiftCount = 3,
   lang: Lang = "uk",
   days: DayOfWeek[] = DAYS, // підмножина днів (новий працівник заповнює поточний тиждень від завтра)
+  quota?: KbQuota,
+  wait: Record<string, Shift[]> = {}, // вибір «у запас» по днях (#39)
 ) {
   const weekDate = new Date(weekStart + "T00:00:00");
   const shifts = (["1", "2", "3", "4", "5", "6"] as Shift[]).slice(0, Math.min(6, Math.max(1, shiftCount)));
   const rows = days.map((day) => {
     const sel = responses[day];
     const has = (s: Shift) => Array.isArray(sel) && sel.includes(s);
-    const shiftBtns = shifts.map(s => ({ text: (has(s) ? "✅ " : "") + t(lang, "av.shift", { n: s }), callback_data: `avail_${day}_${s}` }));
-    const isOff = Array.isArray(sel) && sel.length === 0;
+    const inWait = (s: Shift) => (wait[day] ?? []).includes(s);
+    const shiftBtns = shifts.flatMap(s => {
+      const cell = quota?.cells[`${day}-${s}`];
+      if (quota?.mode === "quota" && !(cell && cell.total > 0)) return []; // без замовлення — не пропонуємо
+      const base = t(lang, "av.shift", { n: s });
+      let text: string;
+      if (inWait(s)) text = `⏳✅ ${base}`;
+      else if (cell && cell.free <= 0 && quota?.mode === "quota") text = `⏳ ${base} · ${t(lang, "av.full")}`;
+      else text = (has(s) ? "✅ " : "") + base + (cell ? ` · ${cell.free}/${cell.total}` : "");
+      return [{ text, callback_data: `avail_${day}_${s}` }];
+    });
+    const isOff = Array.isArray(sel) && sel.length === 0 && !(wait[day] ?? []).length;
     return [...shiftBtns, { text: (isOff ? "✅ " : "") + t(lang, "av.off"), callback_data: `avail_${day}_off` }];
   });
-  const fmtSel = (sel: Shift[] | null | undefined) =>
-    !Array.isArray(sel) ? "—" : sel.length === 0 ? t(lang, "sched.dayOff") : sel.map(s => SHIFT_SHORT[s]).join(", ");
+  const fmtSel = (day: DayOfWeek) => {
+    const sel = responses[day]; const w = wait[day] ?? [];
+    const parts = [...(Array.isArray(sel) ? sel.map(s => SHIFT_SHORT[s]) : []), ...w.map(s => `⏳${SHIFT_SHORT[s]}`)];
+    if (parts.length) return parts.join(", ");
+    return Array.isArray(sel) && sel.length === 0 ? t(lang, "sched.dayOff") : "—";
+  };
   const dayLabels = days.map((day) => {
     const date = new Date(weekDate);
     date.setDate(weekDate.getDate() + DAYS.indexOf(day));
     const dateStr = date.toLocaleDateString("uk-UA", { day: "numeric", month: "numeric" });
-    return `${dayShort(lang, day)} ${dateStr}: ${fmtSel(responses[day])}`;
+    return `${dayShort(lang, day)} ${dateStr}: ${fmtSel(day)}`;
   });
 
   // Confirm is always available — untouched days (—) simply mean "not available".
@@ -67,7 +87,7 @@ export async function sendAvailabilityKeyboard(
     [{ text: t(lang, "menu.back"), callback_data: "avail_cancel" }],
   ];
 
-  const text = `${t(lang, "av.kbTitle", { week: availRangeLabel(weekStart, days) })}\n\n${dayLabels.join("\n")}\n\n${t(lang, "av.kbHint")}`;
+  const text = `${t(lang, "av.kbTitle", { week: availRangeLabel(weekStart, days) })}\n\n${dayLabels.join("\n")}\n\n${t(lang, quota ? "av.kbHintQuota" : "av.kbHint")}`;
 
   if (editMessageId) {
     try {

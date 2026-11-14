@@ -257,6 +257,9 @@ export interface Driver {
   seats: number | null; inviteCode: string | null; isHeadDriver: boolean; isActive: boolean;
 }
 export type GenMode = "availability" | "orders" | "all";
+export type AvailabilityMode = "off" | "hint" | "quota";
+// клітинка квоти доступності (GET /orders quota.cells, services/availabilityQuotas.ts)
+export interface QuotaCell { ordered: { any: number; male: number; female: number }; taken: { any: number; male: number; female: number }; waitlist: number; total: number; takenTotal: number; free: { male: number; female: number; any: number } }
 // Отримувач графіку фабрики; templateId null = стандартний шаблон
 export interface EmailRecipient { id: number; email: string; name: string | null; templateId: number | null }
 export interface EmailTemplate { id: number; name: string; subject: string; body: string; isDefault: boolean }
@@ -277,6 +280,8 @@ export interface Factory {
   usesTransport: boolean; usesScheduling: boolean; showWorkerHours: boolean; showCode: boolean;
   requiresSanepid?: boolean; // фабрика вимагає książeczkę sanepidowską → плитка Sanepid у документах працівника
   weeklyHours?: boolean;      // тижневий облік годин: відмітки зміни + рапорт щотижня + години фабрики по тижнях (26.10.2026)
+  // квоти доступності (#39, 14.11.2026): off — як раніше; hint — працівник бачить «вільно N з M»; quota — повна зміна лише «у запас»
+  availabilityMode?: AvailabilityMode; availabilityExtra?: number;
   positions: FactoryPositionConf[];
   shifts: { start: string; end: string }[];
   stops?: { name: string; time: string }[];
@@ -313,6 +318,7 @@ export interface Dashboard {
 export interface AvailRow {
   name: string; workerId: number | null; source: string; factoryId: number | null; factoryName: string | null;
   days: Record<string, string[]>; dayOff?: Record<string, string>;
+  wait?: Record<string, string[]>; // «у запас» на повну зміну (квоти доступності, #39)
   filledAt: string | null; // останнє Telegram-подання доступності
   hasLate?: boolean; // є подання ПІСЛЯ затвердження/розсилки тижня фабрики
   history?: { at: string; late?: boolean; pairs: { day: string; shift: string }[] }[]; // батчі подань (лише свіжі тижні, ~2 тижні)

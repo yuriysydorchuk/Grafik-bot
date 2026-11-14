@@ -153,3 +153,18 @@ test("full regeneration reuses the draft week row — driver assignments made ah
   assert.equal(assigns.length, 1, "driver assignment must survive full regeneration");
   assert.equal((await entriesFor(second.weekId)).length, 1, "entries regenerated");
 });
+
+test("«у запас» (квоти доступності, #39): звичайна доступність заповнює замовлення першою, запас — лише коли місць лишилось", opts, async () => {
+  const f = await mkFactory({ usesAvailability: true, availabilityMode: "quota" });
+  const regular = await mkWorker(f), reserve = await mkWorker(f);
+  await mkAvail(regular, "mon", "1");
+  await db.insert(availabilityTable).values({ fullNameRaw: "x", workerId: reserve, weekStart: WEEK, dayOfWeek: "mon", shift: "1", submittedAt: new Date(), waitlist: true });
+  await mkOrder(f, "mon", "1", 1);
+  const res = await generateSchedule(WEEK);
+  const rows = await entriesFor(res.weekId);
+  assert.deepEqual(rows.map(r => r.workerId), [regular], "місце дістається звичайній доступності");
+  // замовлення на 2 → запас теж іде в графік
+  await db.update(factoryOrdersTable).set({ workersNeeded: 2 }).where(eq(factoryOrdersTable.factoryId, f));
+  const res2 = await generateSchedule(WEEK);
+  assert.deepEqual((await entriesFor(res2.weekId)).map(r => r.workerId).sort(), [regular, reserve].sort());
+});

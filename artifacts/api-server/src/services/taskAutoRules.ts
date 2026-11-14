@@ -7,9 +7,9 @@ import {
   db, tasksTable, workersTable, workerLegalityTable, workerDocumentsTable, documentTypesTable, factoriesTable,
   workerChangesTable, scheduleEntriesTable, scheduleWeeksTable, candidatesTable, taskAutoRulesTable, adminsTable, workerQuestionnairesTable,
   type Task,
-} from "@workspace/db";
+ type DayOfWeek } from "@workspace/db";
 import { and, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from "drizzle-orm";
-import { entryDateStr, addDaysStr } from "../lib/dates";
+import { entryDateStr, addDaysStr, DAYS } from "../lib/dates";
 import {
   createTask, logTaskEvent, resolveAssignee, priorityForDays, loadTaskSettings, warsawToday, diffDays, dateStr, fmtDate, mdEsc,
   mainAdminId, adminName, taskContextButtons, taskPanelUrl, OPEN_STATUSES, type TaskPriority,
@@ -52,6 +52,8 @@ export const AUTO_RULE_DEFS: AutoRuleDef[] = [
   { code: "hire_zus", label: "Зголосити нового працівника (ZUS ZUA / Gratyfikant)", description: "Одразу після підпису умови ОБОМА сторонами (працівник + фірма) — виконавцю ZUS: перевірити умову й документи, зголосити до ZUS (ZUA) по фірмі умови й додати в Gratyfikant; студент до 26 — лише Gratyfikant, без ZUS. Закривається, коли ZUA внесено в профіль (студент — вручну)", leadDays: 7, enabledByDefault: true },
   // звільнення з обліку годин (services/fireReview.ts): «звільнити» на /hours нікого не звільняє — графіковому список з останнім слідом кожного
   { code: "fire_review", label: "Звільнення з обліку годин — перевірити дату", description: "Людей без годин за місяць, переданих на звільнення з обліку годин, не звільняємо одразу: графіковий фабрики бачить останній робочий слід кожного і звільняє перевіреною датою (або лишає: працює далі / відпустка / ще не приступив). Закривається, коли по всіх прийнято рішення", leadDays: null, enabledByDefault: true, scheduler: true },
+  // квоти доступності (services/availabilityQuotas.ts, #39): за два дні до тижня — графіковій список клітинок, де доступності менше за замовлення
+  { code: "availability_gap", label: "Замовлення без доступності", description: "Фабрика з квотами доступності: на наступний тиждень є клітинки день×зміна, де працівників записалось менше, ніж замовлено — одна задача на фабрику графіковій зі списком «вільно N з M»; закривається сама, коли місця заповнені", leadDays: 2, enabledByDefault: true, scheduler: true },
   { code: "termination_zus", label: "Виреєструвати з ZUS (ZWUA)", description: "Після звільнення — 7 днів на ZWUA; закривається, коли документ ZUS ZWUA внесено в профіль", leadDays: 7, enabledByDefault: true },
   // SMS-кампанії (services/sms/automation.ts): групова задача на кампанію — подзвонити тим, хто відкрив сторінку, але в бот не зайшов
   { code: "sms_no_bot", label: "SMS: відкрили сторінку, не зайшли в бот", description: "Отримувачі SMS-кампанії відкрили персональну сторінку N+ днів тому і не зайшли в бот — список на обдзвон рекрутеру кампанії (вікно 7 днів)", leadDays: 2, enabledByDefault: true },
@@ -362,6 +364,35 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
   }
   const restRules = out.filter(c => c.rule !== "contract" && c.rule !== "required_missing" && c.rule !== "nationality_missing");
   out.length = 0; out.push(...restRules, ...grouped);
+
+  // 11. Квоти доступності (#39): наступний тиждень, фабрики в режимі hint/quota — клітинки, де зайнято менше за замовлення.
+  //     Одна задача на фабрику й тиждень (ключ availgap:<фабрика>:<тиждень>), зʼявляється за leadDays до понеділка,
+  //     зникає сама, коли доступність покрила замовлення або тиждень почався.
+  if (on("availability_gap")) {
+    const { getNextMonday } = await import("./scheduleGenerator");
+    const { quotaMap } = await import("./availabilityQuotas");
+    const weekStart = getNextMonday();
+    const leadDays = lead("availability_gap") ?? 2;
+    if (diffDays(weekStart, today) <= leadDays) {
+      const facs = await db.select({ id: factoriesTable.id, name: factoriesTable.name, mode: factoriesTable.availabilityMode })
+        .from(factoriesTable).where(and(eq(factoriesTable.usesScheduling, true), inArray(factoriesTable.availabilityMode, ["hint", "quota"])));
+      const DAY_LBL: Record<string, string> = { mon: "Пн", tue: "Вт", wed: "Ср", thu: "Чт", fri: "Пт", sat: "Сб", sun: "Нд" };
+      for (const f of facs) {
+        const qm = await quotaMap(f.id, weekStart);
+        const gaps = Object.entries(qm.cells).filter(([, c]) => c.total > 0 && c.takenTotal < c.total)
+          .map(([k, c]) => ({ key: k, day: k.split("-")[0]!, shift: k.split("-")[1]!, total: c.total, taken: c.takenTotal, freeF: c.free.female, freeM: c.free.male, waitlist: c.waitlist }))
+          .sort((a, b) => DAYS.indexOf(a.day as DayOfWeek) - DAYS.indexOf(b.day as DayOfWeek) || a.shift.localeCompare(b.shift));
+        if (!gaps.length) continue;
+        const lines = gaps.map(g => `${DAY_LBL[g.day] ?? g.day} ${g.shift} зм: вільно ${g.total - g.taken} з ${g.total}${g.freeF !== g.freeM ? ` (Ж ${g.freeF}, Ч ${g.freeM})` : ""}${g.waitlist ? `, у запасі ${g.waitlist}` : ""}`);
+        out.push({
+          sourceKey: `availgap:${f.id}:${weekStart}`, rule: "availability_gap", title: `Доступність не покриває замовлення: ${f.name} (тиждень ${weekStart})`,
+          description: `Тиждень ${weekStart}, замовлення без доступності:\n${lines.join("\n")}\n\nНагадайте людям заповнити доступність або зменшіть замовлення.`,
+          priority: "normal", dueAt: addDaysStr(weekStart, -1), factoryId: f.id,
+          autoParams: { weekStart, factoryName: f.name, gaps, count: gaps.length }, assign: { factoryId: f.id, useScheduler: true },
+        });
+      }
+    }
+  }
 
   // 10. Кандидати без руху
   if (on("candidate_stale")) {
