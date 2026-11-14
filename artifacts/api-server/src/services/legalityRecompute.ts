@@ -161,7 +161,8 @@ export async function loadWorkerEmployers(worker: { id: number; factoryId: numbe
   const cFacIds = [...new Set(contracts.map(c => c.factoryId!))].filter(id => !out.some(e => e.factoryId === id) && !facById.has(id));
   if (cFacIds.length) for (const f of await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId, multiFirm: factoriesTable.multiFirm }).from(factoriesTable).where(inArray(factoriesTable.id, cFacIds))) facById.set(f.id, f);
   for (const c of contracts) {
-    if (out.some(e => e.factoryId === c.factoryId)) continue;
+    // дедуп по парі фабрика×фірма (ревʼю codex): на multi-firm фабриці умова від другої фірми — окремий роботодавець
+    if (out.some(e => e.factoryId === c.factoryId && e.companyId === c.companyId)) continue;
     const f = facById.get(c.factoryId!);
     out.push({ factoryId: c.factoryId!, factoryName: f?.name ?? null, companyId: c.companyId, companyName: nameOf(c.companyId), primary: false, source: "contract" });
   }
@@ -206,7 +207,7 @@ export async function attendanceByFactory(workerId: number, today: string): Prom
   const hours = await db.execute(sql`
     select h.factory_id as fid, min(d.key) as first, max(d.key) as last
     from factory_hours h, jsonb_each(coalesce(h.days, '{}'::jsonb)) d
-    where h.worker_id = ${workerId} and d.key ~ '^\d{4}-\d{2}-\d{2}$' and d.key::date >= ${floor} and d.key::date <= ${today}::date
+    where h.worker_id = ${workerId} and d.key ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' and d.key::date >= ${floor} and d.key::date <= ${today}::date
       and (case when jsonb_typeof(d.value) = 'number' then (d.value)::text::numeric > 0
                 when jsonb_typeof(d.value) = 'object' then (select coalesce(sum((v)::text::numeric), 0) from jsonb_each(d.value) x(k, v) where jsonb_typeof(v) = 'number') > 0
                 else false end)

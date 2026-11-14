@@ -8,7 +8,7 @@
 //    за кількість відкритих днів. Арифметика — services/availabilityQuotas.ts.
 import type { Telegraf, Context } from "telegraf";
 import { db, factoriesTable, availabilityTable, scheduleWeeksTable, scheduleEntriesTable, workersTable, type DayOfWeek, type Shift } from "@workspace/db";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import { logger } from "../../lib/logger";
 import { DAYS } from "../../lib/dates";
 import { setState, getState, clearState } from "../state";
@@ -272,9 +272,10 @@ export function registerAvailability(bot: Telegraf, deps: Deps) {
     clearState(tid);
 
     // Квоти (#39): «хто перший» — у момент збереження. Перевіряємо місця ще раз: якщо клітинку щойно
-    // зайняли (гонка двох людей), пара лягає «у запас», а не поверх квоти.
+    // зайняли (гонка двох людей), пара лягає «у запас», а не поверх квоти. Збереження пари фабрика×тиждень
+    // серіалізується advisory-локом (ревʼю codex): два одночасні підтвердження не прочитають одне й те саме
+    // вільне місце. Клітинка без замовлення в режимі quota (замовлення прибрали, поки людина думала) — теж у запас.
     const gender = genderOf(state.data.gender ?? (await db.select({ gender: workersTable.gender }).from(workersTable).where(eq(workersTable.id, worker.id)))[0]?.gender);
-    const fresh = quotaMode === "quota" && worker.factoryId ? await quotaMap(worker.factoryId, weekStart) : null;
     const usedHere: Record<string, number> = {};
     const moved: { day: DayOfWeek; shift: Shift }[] = [];
 
@@ -284,28 +285,36 @@ export function registerAvailability(bot: Telegraf, deps: Deps) {
     const now = new Date();
     let count = 0;
     const added: { day: DayOfWeek; shift: Shift; waitlist: boolean }[] = [];
-    const insert = async (day: DayOfWeek, shift: Shift, waitlist: boolean) => {
-      await db.insert(availabilityTable).values({ fullNameRaw: worker.fullName, workerId: worker.id, source: "telegram", weekStart, dayOfWeek: day, shift, submittedAt: now, waitlist });
-      count++; added.push({ day, shift, waitlist });
-    };
-    for (const [day, shifts] of Object.entries(responses) as [DayOfWeek, Shift[] | null][]) {
-      if (!Array.isArray(shifts)) continue;
-      for (const shift of shifts) {
-        if (!SHIFTS.includes(shift)) continue;
-        if (locked.includes(`${day}-${shift}`)) continue; // already saved earlier
-        const key = `${day}-${shift}`;
-        const cell = fresh?.cells[key];
-        if (fresh && cell && freeFor(cell, gender) - (usedHere[key] ?? 0) <= 0) { await insert(day, shift, true); moved.push({ day, shift }); continue; }
-        usedHere[key] = (usedHere[key] ?? 0) + 1;
-        await insert(day, shift, false);
+    await db.transaction(async tx => {
+      let fresh: Awaited<ReturnType<typeof quotaMap>> | null = null;
+      if (quotaMode === "quota" && worker.factoryId) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`avail:${worker.factoryId}:${weekStart}`}))`);
+        fresh = await quotaMap(worker.factoryId, weekStart); // після лока — бачимо все, що інші вже закомітили
       }
-    }
-    for (const [day, shifts] of Object.entries(wait) as [DayOfWeek, Shift[]][]) {
-      for (const shift of shifts) {
-        if (!SHIFTS.includes(shift) || locked.includes(`${day}-${shift}`)) continue;
-        await insert(day, shift, true);
+      const insert = async (day: DayOfWeek, shift: Shift, waitlist: boolean) => {
+        await tx.insert(availabilityTable).values({ fullNameRaw: worker.fullName, workerId: worker.id, source: "telegram", weekStart, dayOfWeek: day, shift, submittedAt: now, waitlist });
+        count++; added.push({ day, shift, waitlist });
+      };
+      for (const [day, shifts] of Object.entries(responses) as [DayOfWeek, Shift[] | null][]) {
+        if (!Array.isArray(shifts)) continue;
+        for (const shift of shifts) {
+          if (!SHIFTS.includes(shift)) continue;
+          if (locked.includes(`${day}-${shift}`)) continue; // already saved earlier
+          const key = `${day}-${shift}`;
+          const cell = fresh?.cells[key];
+          const noPlace = fresh && (!cell || cell.total <= 0 || freeFor(cell, gender) - (usedHere[key] ?? 0) <= 0);
+          if (noPlace) { await insert(day, shift, true); moved.push({ day, shift }); continue; }
+          usedHere[key] = (usedHere[key] ?? 0) + 1;
+          await insert(day, shift, false);
+        }
       }
-    }
+      for (const [day, shifts] of Object.entries(wait) as [DayOfWeek, Shift[]][]) {
+        for (const shift of shifts) {
+          if (!SHIFTS.includes(shift) || locked.includes(`${day}-${shift}`)) continue;
+          await insert(day, shift, true);
+        }
+      }
+    });
 
     // The scheduler must hear about every change AFTER the first submission — and
     // about any submission once the factory's schedule is already approved/sent

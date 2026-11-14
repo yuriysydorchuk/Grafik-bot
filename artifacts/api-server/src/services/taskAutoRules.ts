@@ -379,11 +379,12 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
       const DAY_LBL: Record<string, string> = { mon: "Пн", tue: "Вт", wed: "Ср", thu: "Чт", fri: "Пт", sat: "Сб", sun: "Нд" };
       for (const f of facs) {
         const qm = await quotaMap(f.id, weekStart);
-        const gaps = Object.entries(qm.cells).filter(([, c]) => c.total > 0 && c.takenTotal < c.total)
-          .map(([k, c]) => ({ key: k, day: k.split("-")[0]!, shift: k.split("-")[1]!, total: c.total, taken: c.takenTotal, freeF: c.free.female, freeM: c.free.male, waitlist: c.waitlist }))
+        // прогалина — коли бодай для якоїсь статі лишилось місце (двоє чоловіків на «1 Ч + 1 Ж» тотал покривають, жіноче місце — ні; ревʼю codex)
+        const gaps = Object.entries(qm.cells).filter(([, c]) => c.total > 0 && Math.max(c.free.female, c.free.male, c.free.any) > 0)
+          .map(([k, c]) => ({ key: k, day: k.split("-")[0]!, shift: k.split("-")[1]!, total: c.total, taken: c.takenTotal, free: Math.max(c.free.female, c.free.male, c.free.any), freeF: c.free.female, freeM: c.free.male, waitlist: c.waitlist }))
           .sort((a, b) => DAYS.indexOf(a.day as DayOfWeek) - DAYS.indexOf(b.day as DayOfWeek) || a.shift.localeCompare(b.shift));
         if (!gaps.length) continue;
-        const lines = gaps.map(g => `${DAY_LBL[g.day] ?? g.day} ${g.shift} зм: вільно ${g.total - g.taken} з ${g.total}${g.freeF !== g.freeM ? ` (Ж ${g.freeF}, Ч ${g.freeM})` : ""}${g.waitlist ? `, у запасі ${g.waitlist}` : ""}`);
+        const lines = gaps.map(g => `${DAY_LBL[g.day] ?? g.day} ${g.shift} зм: вільно ${g.free} з ${g.total}${g.freeF !== g.freeM ? ` (Ж ${g.freeF}, Ч ${g.freeM})` : ""}${g.waitlist ? `, у запасі ${g.waitlist}` : ""}`);
         out.push({
           sourceKey: `availgap:${f.id}:${weekStart}`, rule: "availability_gap", title: `Доступність не покриває замовлення: ${f.name} (тиждень ${weekStart})`,
           description: `Тиждень ${weekStart}, замовлення без доступності:\n${lines.join("\n")}\n\nНагадайте людям заповнити доступність або зменшіть замовлення.`,

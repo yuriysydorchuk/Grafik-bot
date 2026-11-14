@@ -247,7 +247,8 @@ export async function uaAttended(rows: { id: number; start?: string | null; comp
   for (const row of rows) {
     const key = uaKey(row);
     const from = (d: string) => !row.start || d >= row.start;
-    const ownFactory = (fid: number | null) => row.companyId == null || fid == null || facCompany.get(fid) === row.companyId;
+    // фабрика без фірми (multi-firm) — рахуємо як свою: краще зайвий сумнів, ніж хибне «вихід підтверджено» (ревʼю codex)
+    const ownFactory = (fid: number | null) => row.companyId == null || fid == null || facCompany.get(fid) == null || facCompany.get(fid) === row.companyId;
     let present = false, doubt = false;
     for (const e of ents) {
       if (e.workerId !== row.id || !ownFactory(e.factoryId)) continue;
