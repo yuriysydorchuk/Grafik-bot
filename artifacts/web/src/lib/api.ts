@@ -187,6 +187,8 @@ export interface WorkerLegality {
   // остання зміна за документами будь-якого стану (29.09.2026): applied = авто/прийнято, dismissed → «Повернути»
   recentEffectiveChange?: { id: number; oldValue: string | null; newValue: string | null; effectiveDate: string; createdAt: string;
     state: "pending" | "applied" | "dismissed"; appliedCount: number; lockedCount: number; byAdmin: boolean; dismissedAt: string | null } | null;
+  // роботодавці движка (#44, 14.11.2026): профіль ∪ підписані умови ∪ явки за 90 днів; since — початок праці на фірму
+  employers?: { factoryId: number; factoryName: string | null; companyId: number | null; companyName: string | null; primary: boolean; source?: "profile" | "contract" | "shift"; since?: string | null }[];
   computedAt: string;
 }
 // Зріз умов (contracts) для списку /workers: umowa — останній факторі-пакет, чия фабрика належить

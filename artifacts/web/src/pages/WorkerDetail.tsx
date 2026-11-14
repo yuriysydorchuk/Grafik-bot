@@ -2648,7 +2648,8 @@ function LegalitySummary({ workerId }: { workerId: number }) {
         {legality.obligations.length > 0 && (
           <div className="space-y-0.5">
             {legality.obligations.map((o, i) => {
-              const label = o.params?.docCode === "powiadomienie_ua" ? t("Powiadomienie о працю UA: термін {dueAt}", { dueAt: o.dueAt }) : o.code;
+              const company = typeof o.params?.company === "string" ? ` · ${o.params.company}` : "";
+              const label = (o.params?.docCode === "powiadomienie_ua" ? t("Powiadomienie о працю UA: термін {dueAt}", { dueAt: o.dueAt }) : o.code) + company;
               const stTxt = o.satisfied ? t("подано") : o.overdue ? t("прострочено") : t("очікує");
               const cls = o.satisfied ? "text-emerald-600" : o.overdue ? "text-rose-600" : "text-amber-600";
               return <div key={i} className="text-xs text-slate-600">{label} — <span className={`font-medium ${cls}`}>{stTxt}</span></div>;
@@ -3024,7 +3025,7 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
     const state = resolveDocSlot(own, [code], globals);
     const onAdd = () => (state.kind === "empty" && state.requestedDoc) ? onOpenDoc(state.requestedDoc) : onOpenEmpty(type, undefined, e.companyId);
     return { state, node: (
-      <DocRow key={`${code}-${e.companyId}`} icon={docTypeIcon(type.icon)} label={label} subLabel={e.companyName} state={state} canLegal={canLegal} companies={companies}
+      <DocRow key={`${code}-${e.companyId}`} icon={docTypeIcon(type.icon)} label={label} subLabel={e.source === "shift" ? `${e.companyName} · ${t("з явок")}` : e.source === "contract" ? `${e.companyName} · ${t("з умови")}` : e.companyName} state={state} canLegal={canLegal} companies={companies}
         requestCandidates={[type]} requestTitle={requestTitle}
         onAdd={onAdd} onAuto={onAutoSubmit ? () => onAutoSubmit(e.companyId) : undefined} onEdit={onOpenDoc} onRequest={onRequest} onHistory={onHistory} onDelete={onDelete}
         onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} />
@@ -3208,7 +3209,7 @@ type DocModalState =
   | { mode: "edit"; doc: WorkerDocument };
 
 // Роботодавець для слотів документів «по фірмі» (powiadomienie): фірма + чи основна
-type DocEmployer = { companyId: number; companyName: string; primary: boolean };
+type DocEmployer = { companyId: number; companyName: string; primary: boolean; source?: "profile" | "contract" | "shift" };
 
 function WorkerDocuments({ workerId, workerName, companies, nationality, factoryId, companyId }: { workerId: number; workerName: string; companies: Company[]; nationality: string | null; factoryId: number | null; companyId: number | null }) {
   const t = useT();
@@ -3223,6 +3224,7 @@ function WorkerDocuments({ workerId, workerName, companies, nationality, factory
   const { data: docs = [], isLoading } = useQuery<WorkerDocument[]>({ queryKey: ["worker-docs", workerId], queryFn: () => get(`/workers/${workerId}/documents`), refetchOnWindowFocus: true, refetchInterval: 30_000 });
   const { data: factories = [] } = useQuery<Factory[]>({ queryKey: ["factories"], queryFn: () => get("/factories") });
   const { data: globals } = useQuery<LegalizationGlobals>({ queryKey: ["legalization-globals"], queryFn: () => get("/legalization/globals") });
+  const { data: lgEmployers } = useQuery<WorkerLegality | null>({ queryKey: ["worker-legality", workerId], queryFn: () => get(`/workers/${workerId}/legality`) });
   const requiresSanepid = !!factories.find(f => f.id === factoryId)?.requiresSanepid;
   const employers: DocEmployer[] = (() => {
     const out: DocEmployer[] = [];
@@ -3235,6 +3237,11 @@ function WorkerDocuments({ workerId, workerName, companies, nationality, factory
       if ((r.validFrom && r.validFrom > today) || (r.validTo && r.validTo < today) || r.companyId == null) continue;
       if (out.some(e => e.companyId === r.companyId)) continue;
       out.push({ companyId: r.companyId, companyName: r.companyName ?? nameOf(r.companyId), primary: false });
+    }
+    // фірми з умов/явок поза профілем (#44) — окремий слот powiadomienia з позначкою джерела
+    for (const e of lgEmployers?.employers ?? []) {
+      if (e.companyId == null || (e.source ?? "profile") === "profile" || out.some(x => x.companyId === e.companyId)) continue;
+      out.push({ companyId: e.companyId, companyName: e.companyName ?? nameOf(e.companyId), primary: false, source: e.source });
     }
     return out;
   })();

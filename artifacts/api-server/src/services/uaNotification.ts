@@ -71,7 +71,7 @@ const distinctWorkers = (ws: UaWorker[]) => new Set(ws.map(w => w.id)).size;
 export const uaKey = (w: { id: number; companyId?: number | null }) => `${w.id}:${w.companyId ?? 0}`;
 const withCo = (w: UaWorker) => `${mdEsc(w.name)}${w.companyName ? ` (${mdEsc(w.companyName)})` : ""}`;
 
-interface PendingObl { workerId: number; companyId: number | null; companyName: string | null; dueAt: string; start: string | null; fired: boolean }
+interface PendingObl { workerId: number; companyId: number | null; companyName: string | null; dueAt: string; start: string | null; fired: boolean; factoryId: number | null; factoryName: string | null }
 // Звільнення обовʼязок НЕ знімає: powiadomienie подається за фактом початку праці, навіть якщо людина
 // вже пішла (Влада не бачила звільнених у списку — 29.10.2026). Беремо звільнених за останні
 // FIRED_WINDOW_DAYS днів; давніші — історія, не ретроактивно.
@@ -92,7 +92,10 @@ async function pendingObligations(today: string): Promise<Map<string, PendingObl
       const days = typeof o.params?.days === "number" ? (o.params.days as number) : 7;
       const companyId = o.params?.companyId != null ? Number(o.params.companyId) : null;
       const companyName = typeof o.params?.company === "string" ? (o.params.company as string) : null;
-      const p: PendingObl = { workerId: r.workerId, companyId, companyName, dueAt, start: dueAt ? addDays(dueAt, -days) : null, fired: !r.isActive };
+      // фабрика роботодавця з обовʼязку (#44: фірма з явок/умови поза профілем) — рядок задачі й виконавець по НІЙ, не по основній
+      const factoryId = o.params?.factoryId != null ? Number(o.params.factoryId) : null;
+      const factoryName = typeof o.params?.factory === "string" ? (o.params.factory as string) : null;
+      const p: PendingObl = { workerId: r.workerId, companyId, companyName, dueAt, start: dueAt ? addDays(dueAt, -days) : null, fired: !r.isActive, factoryId, factoryName };
       out.set(uaKey({ id: r.workerId, companyId }), p);
     }
   }
@@ -206,9 +209,10 @@ export async function syncUaNotificationTasks(today = warsawToday()): Promise<{ 
     if (!w) continue;
     const start = o.start;
     if (start && addDays(start, rule.params.stage1Days - 1) > today) continue; // ще рано
-    const assignee = await resolveAssignee({ factoryId: w.factoryId, ruleCode: UA_RULE, useScheduler: true });
+    const factoryId = o.factoryId ?? w.factoryId, factoryName = o.factoryId != null ? o.factoryName : (w.facName ?? null);
+    const assignee = await resolveAssignee({ factoryId, ruleCode: UA_RULE, useScheduler: true });
     const l = byAssignee.get(assignee) ?? [];
-    l.push({ id: w.id, name: w.fullName, factoryId: w.factoryId, factoryName: w.facName ?? null, companyId: o.companyId, companyName: o.companyName, start, dueAt: o.dueAt, ...(o.fired ? { fired: true } : {}) });
+    l.push({ id: w.id, name: w.fullName, factoryId, factoryName, companyId: o.companyId, companyName: o.companyName, start, dueAt: o.dueAt, ...(o.fired ? { fired: true } : {}) });
     byAssignee.set(assignee, l);
   }
   for (const [assignee, list] of byAssignee) {
@@ -227,31 +231,40 @@ export async function syncUaNotificationTasks(today = warsawToday()): Promise<{ 
 // powiadomienie рано. Повертає тих, чий вихід ПІДТВЕРДЖЕНО: є явка (present) або день у файлі годин
 // фабрики від дати початку рядка; або сумніватись нема в чому — жодної минулої розісланої зміни без
 // явки (перший день вписано вручну / фабрика без графіку). «Вислати всіх» бере лише підтверджених.
-export async function uaAttended(rows: { id: number; start?: string | null }[], today = warsawToday()): Promise<Set<number>> {
+// Повертає ключі uaKey (людина×фірма): рядок з companyId рахує лише явки на фабриках ЦІЄЇ фірми (#44),
+// без companyId — усі фабрики. Для старих викликів у наборі є і голий workerId, якщо підтверджено хоч один його рядок.
+export async function uaAttended(rows: { id: number; start?: string | null; companyId?: number | null }[], today = warsawToday()): Promise<Set<number | string>> {
   const ids = [...new Set(rows.map(r => r.id))];
-  const out = new Set<number>(ids);
+  const out = new Set<number | string>();
   if (!ids.length) return out;
-  const { scheduleEntriesTable, scheduleWeeksTable, factoryHoursTable } = await import("@workspace/db");
+  const { scheduleEntriesTable, scheduleWeeksTable, factoryHoursTable, factoriesTable: facT } = await import("@workspace/db");
   const { entryDateStr } = await import("../lib/dates");
-  const startOf = new Map(rows.map(r => [r.id, r.start ?? null]));
-  const from = (id: number, d: string) => { const s = startOf.get(id); return !s || d >= s; };
-  const ents = await db.select({ workerId: scheduleEntriesTable.workerId, status: scheduleEntriesTable.status, sentAt: scheduleEntriesTable.sentAt, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
+  const facCompany = new Map((await db.select({ id: facT.id, companyId: facT.companyId }).from(facT)).map(f => [f.id, f.companyId]));
+  const ents = await db.select({ workerId: scheduleEntriesTable.workerId, factoryId: scheduleEntriesTable.factoryId, status: scheduleEntriesTable.status, sentAt: scheduleEntriesTable.sentAt, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
     .from(scheduleEntriesTable).innerJoin(scheduleWeeksTable, eq(scheduleEntriesTable.weekId, scheduleWeeksTable.id))
     .where(and(inArray(scheduleEntriesTable.workerId, ids), inArray(scheduleEntriesTable.status, ["present", "scheduled", "absent"])));
-  const present = new Set<number>(), doubt = new Set<number>();
-  for (const e of ents) {
-    if (e.workerId == null) continue;
-    const d = entryDateStr(String(e.weekStart), e.day);
-    if (!from(e.workerId, d)) continue;
-    if (e.status === "present") present.add(e.workerId);
-    else if (e.status === "absent" || (e.sentAt && d < today)) doubt.add(e.workerId); // відмічена неявка або розіслана минула зміна без явки
+  const fh = await db.select({ workerId: factoryHoursTable.workerId, factoryId: factoryHoursTable.factoryId, days: factoryHoursTable.days }).from(factoryHoursTable).where(inArray(factoryHoursTable.workerId, ids));
+  for (const row of rows) {
+    const key = uaKey(row);
+    const from = (d: string) => !row.start || d >= row.start;
+    const ownFactory = (fid: number | null) => row.companyId == null || fid == null || facCompany.get(fid) === row.companyId;
+    let present = false, doubt = false;
+    for (const e of ents) {
+      if (e.workerId !== row.id || !ownFactory(e.factoryId)) continue;
+      const d = entryDateStr(String(e.weekStart), e.day);
+      if (!from(d)) continue;
+      if (e.status === "present") present = true;
+      else if (e.status === "absent" || (e.sentAt && d < today)) doubt = true; // відмічена неявка або розіслана минула зміна без явки
+    }
+    for (const h of fh) {
+      if (h.workerId !== row.id || !ownFactory(h.factoryId)) continue;
+      for (const [d, v] of Object.entries((h.days ?? {}) as Record<string, number | Record<string, number>>)) {
+        const hours = typeof v === "object" && v ? Object.values(v).reduce((s, x) => s + (Number(x) || 0), 0) : Number(v);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d) && hours > 0 && from(d)) present = true; // нуль годин — не вихід
+      }
+    }
+    if (present || !doubt) { out.add(key); out.add(row.id); }
   }
-  const fh = await db.select({ workerId: factoryHoursTable.workerId, days: factoryHoursTable.days }).from(factoryHoursTable).where(inArray(factoryHoursTable.workerId, ids));
-  for (const h of fh) for (const [d, v] of Object.entries((h.days ?? {}) as Record<string, number | Record<string, number>>)) {
-    const hours = typeof v === "object" && v ? Object.values(v).reduce((s, x) => s + (Number(x) || 0), 0) : Number(v);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(d) && hours > 0 && from(h.workerId, d)) present.add(h.workerId); // нуль годин — не вихід
-  }
-  for (const id of doubt) if (!present.has(id)) out.delete(id);
   return out;
 }
 
@@ -266,8 +279,8 @@ export async function uaSend(task: Task, workerId: number | null, actor: { admin
   // «Вислати всіх» не бере тих, кого графікова вже подала сама («Подано» в ступені 1) — інакше ступінь 2
   // отримав би людину, яку вже подано (подвійна подача); такі лишаються тут до підтвердження
   const attended = workerId ? null : await uaAttended(cur);
-  const move = workerId ? cur.filter(w => w.id === workerId) : cur.filter(w => !w.submittedAt && attended!.has(w.id));
-  const heldBack = workerId ? 0 : cur.filter(w => !w.submittedAt && !attended!.has(w.id)).length;
+  const move = workerId ? cur.filter(w => w.id === workerId) : cur.filter(w => !w.submittedAt && attended!.has(uaKey(w)));
+  const heldBack = workerId ? 0 : cur.filter(w => !w.submittedAt && !attended!.has(uaKey(w))).length;
   if (!move.length) throw new Error(workerId ? "Людину в списку не знайдено" : heldBack ? `У списку лише люди без підтвердженого виходу (${heldBack}) — відмітьте явку в графіку або вишліть поіменно` : "Усіх у списку вже подано — лишилось додати підтвердження");
   const rest = cur.filter(w => !move.some(m => uaKey(m) === uaKey(w)));
   const stamped = move.map(w => ({ ...w, sentAt: new Date().toISOString(), sentBy: actor.adminId }));
@@ -361,7 +374,7 @@ export async function uaContext(task: Task): Promise<{ stage: 1 | 2; rows: UaCon
     // документ без фірми = «роботодавець невідомий», обовʼязок не закриває); старий рядок без фірми — будь-який
     const doc = docs.find(d => d.workerId === w.id && d.status !== "missing" && (w.companyId == null || d.employerCompanyId === w.companyId) && fromThisHire(d));
     const missing = (await uaCard(w.id, w.companyId ?? null)).missing; // обидві ступені: графікова теж може подати сама
-    rows.push({ ...w, attended: attended.has(w.id), daysLeft: diffDays(w.dueAt, today), missing, docId: doc?.id ?? null, docFileUrl: doc?.filePath ? `/api/worker-documents/${doc.id}/file` : null, nationality: ws.find(x => x.id === w.id)?.nationality ?? null,
+    rows.push({ ...w, attended: attended.has(uaKey(w)), daysLeft: diffDays(w.dueAt, today), missing, docId: doc?.id ?? null, docFileUrl: doc?.filePath ? `/api/worker-documents/${doc.id}/file` : null, nationality: ws.find(x => x.id === w.id)?.nationality ?? null,
       steps: { data: !missing.length, submitted: !!w.submittedAt || !!doc, entered: !!doc } });
   }
   return { stage: p.stage, rows };
@@ -393,7 +406,9 @@ export async function uaCard(workerId: number, companyId: number | null = null):
   const [contract] = await db.select().from(contractsTable).where(and(eq(contractsTable.workerId, workerId), w.factoryId ? eq(contractsTable.factoryId, w.factoryId) : isNull(contractsTable.factoryId), sql`${contractsTable.status} in ('signed','sent','viewed','worker_signed')`)).orderBy(desc(contractsTable.id)).limit(1);
   const { KSIEG_STD_BRUTTO } = await import("./svodni");
   const rate = f?.contractRateBrutto ?? KSIEG_STD_BRUTTO();
-  const start = dateStr(w.firstWorkDate) ?? dateStr(w.employmentStartDate) ?? dateStr(contract?.dateFrom) ?? "";
+  // початок праці на ЦЮ фірму (#44): перша явка на її фабриках / умова з нею — з роботодавців движка; без них — як раніше
+  const sinceCompany = cid ? (await (await import("./legalityRecompute")).loadWorkerEmployers({ id: w.id, factoryId: w.factoryId, companyId: w.companyId }, warsawToday())).find(e => e.companyId === cid)?.since ?? null : null;
+  const start = sinceCompany ?? dateStr(w.firstWorkDate) ?? dateStr(w.employmentStartDate) ?? dateStr(contract?.dateFrom) ?? "";
   const addr = (parts: (string | null | undefined)[]) => parts.filter(Boolean).join(", ");
   const regAddr = q ? addr([q.regUlica && q.regNumerDomu ? `ul. ${q.regUlica} ${q.regNumerDomu}` : q.regUlica, q.regKodPocztowy, q.regMiejscowosc, q.regGmina ? `gm. ${q.regGmina}` : null, q.regPowiat ? `pow. ${q.regPowiat}` : null, q.regWojewodztwo ? `woj. ${q.regWojewodztwo}` : null]) || (q.addressRegistered ?? "") : "";
   const plAddr = q?.addressPl || addr([q?.postalCode, q?.city]) || regAddr;

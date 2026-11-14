@@ -76,7 +76,11 @@ router.get("/workers/:id/legality", async (req, res) => {
   } : null;
   // статус для виплат по фабриках (>1 роботодавця): рядок Agram може бути «за документами», рядок Sushi — ні
   const byFactory = await (await import("../services/legalityMonth")).payrollByFactory(id).catch(() => []);
-  ok(res, row ? { ...row, pendingEffectiveChange: pendingChange ?? null, recentEffectiveChange, payrollByFactory: byFactory } : null);
+  // роботодавці движка (#44): профіль ∪ умови ∪ явки, з джерелом і датою початку — профіль показує, звідки взявся обовʼязок
+  const [wrow] = await db.select({ id: workersTable.id, factoryId: workersTable.factoryId, companyId: workersTable.companyId }).from(workersTable).where(eq(workersTable.id, id));
+  const { loadWorkerEmployers, warsawToday } = await import("../services/legalityRecompute");
+  const employers = wrow ? await loadWorkerEmployers(wrow, warsawToday()).catch(() => []) : [];
+  ok(res, row ? { ...row, pendingEffectiveChange: pendingChange ?? null, recentEffectiveChange, payrollByFactory: byFactory, employers } : null);
 });
 router.post("/workers/:id/legality/recompute", LG, async (req, res) => {
   const id = Number(req.params.id);

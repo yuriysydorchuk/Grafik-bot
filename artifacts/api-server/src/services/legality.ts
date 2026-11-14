@@ -46,7 +46,15 @@ export interface LegalityContract {
 // Роботодавець = фабрика працівника (основна або активна додаткова) + наша фірма на ній
 // (рішення власника 05.09.2026): умова — на кожну фабрику від її фірми; підстава праці —
 // на кожну фірму (документ на цю фірму або незалежний від роботодавця).
-export interface LegalityEmployer { factoryId: number; factoryName: string | null; companyId: number | null; companyName: string | null; primary: boolean }
+export interface LegalityEmployer {
+  factoryId: number; factoryName: string | null; companyId: number | null; companyName: string | null; primary: boolean;
+  /** звідки роботодавець (#44, 14.11.2026): profile — фабрика профілю/worker_factories (як раніше, бере участь у ВСІХ осях);
+   *  contract — підписана умова на фабрику поза профілем; shift — явки на фабриці поза профілем за останні 90 днів.
+   *  contract/shift дають ЛИШЕ обовʼязки роботодавця (powiadomienie) і «свою» фірму для документів — осі умови/праці не блокують. */
+  source?: "profile" | "contract" | "shift";
+  /** з якої дати людина працює на ЦЮ фірму: перша явка на її фабриках → date_from умови; null = брати employerSince */
+  since?: string | null;
+}
 
 export interface LegalityDocument {
   id: number;
@@ -320,9 +328,11 @@ export function computeLegality(input: LegalityInput): LegalityResult {
   // "ok" — для цієї фірми; "other" — на іншу НАШУ фірму зі списку (не помилка, просто
   // інший роботодавець); "mismatch" — на фірму поза списком роботодавців.
   const employers = input.employers ?? [];
-  const employerCompanies: (number | null)[] = employers.length
-    ? [...new Set(employers.map(e => e.companyId ?? worker.companyId))]
-    : [worker.companyId];
+  // «ядро» — роботодавці з профілю: лише вони блокують осі умови/праці (#44: фірми з явок/умов — тільки обовʼязки)
+  const coreEmployers = employers.filter(e => !e.source || e.source === "profile");
+  const companiesOf = (list: LegalityEmployer[]) => [...new Set(list.map(e => e.companyId ?? worker.companyId))];
+  const employerCompanies: (number | null)[] = employers.length ? companiesOf(employers) : [worker.companyId];
+  const coreCompanies: (number | null)[] = coreEmployers.length ? companiesOf(coreEmployers) : employers.length ? [] : [worker.companyId];
   const primaryCompany = employers.find(e => e.primary)?.companyId ?? worker.companyId;
   const companyNameOf = (cid: number | null) => employers.find(e => (e.companyId ?? worker.companyId) === cid)?.companyName ?? (cid == null ? "—" : `#${cid}`);
   const employerOk = (d: LegalityDocument, forCompany: number | null): "ok" | "unknown" | "other" | "mismatch" => {
@@ -464,7 +474,7 @@ export function computeLegality(input: LegalityInput): LegalityResult {
   // праця — на кожного роботодавця: основна фірма дає підставу/причини осі, решта фірм
   // додають лише «бракує підстави праці для фірми X», якщо для них підстави нема
   const work = evalAxis("work");
-  for (const cid of employerCompanies) {
+  for (const cid of coreCompanies) {
     if (cid === primaryCompany) continue;
     const r = evalAxis("work", cid, false);
     if (r.status === "legal" || r.status === "expiring") continue;
@@ -472,7 +482,7 @@ export function computeLegality(input: LegalityInput): LegalityResult {
     flag({ code: "work_basis_missing_for_company", axis: "work", severity: "block", params: { companyId: cid, company: companyNameOf(cid) } }, false);
   }
   // головна фірма профілю (виплати/сводна) має бути одним із роботодавців
-  if (employers.length && worker.companyId != null && !employerCompanies.includes(worker.companyId)) {
+  if (coreEmployers.length && worker.companyId != null && !coreCompanies.includes(worker.companyId)) {
     flag({ code: "main_company_not_employer", axis: "overall", severity: "warn", params: { companyId: worker.companyId } }, true);
   }
 
@@ -487,8 +497,16 @@ export function computeLegality(input: LegalityInput): LegalityResult {
     const docCode = String(r.conditions.docCode ?? "");
     const days = typeof r.conditions.days === "number" ? (r.conditions.days as number) : 7;
     const hard = r.conditions.hard === true;
-    if (!employerSince) { flag({ code: "employment_start_unknown", axis: "work", severity: "info", params: { rule: r.code } }); continue; }
-    const dueAt = addDaysStr(employerSince, days);
+    // строк ПО ФІРМІ (#44): перша явка на фабриках фірми / date_from умови (LegalityEmployer.since); для основної фірми —
+    // не раніше employerSince (зміна фірми в журналі / повернення); без since — employerSince, як раніше
+    const rehiredFloor = worker.rehiredAt ?? null;
+    const sinceOf = (cid: number | null): string | null => {
+      const own = employers.filter(e => (e.companyId ?? worker.companyId) === cid && e.since).map(e => e.since!).sort()[0] ?? null;
+      let s = own ? (cid === primaryCompany && employerSince && employerSince > own ? employerSince : own) : employerSince;
+      if (s && rehiredFloor && s < rehiredFloor) s = rehiredFloor;
+      return s;
+    };
+    const factoryOf = (cid: number | null) => employers.filter(e => (e.companyId ?? worker.companyId) === cid).sort((a, b) => ((a.since ?? "9") < (b.since ?? "9") ? -1 : 1))[0];
     // якщо праця вже тримається на іншій верифікованій підставі (student/dyplom/stały…) — обов'язок інформаційний
     const workOnOtherBasis = work.status === "legal" && work.basisDocId != null
       && documents.find(d => d.id === work.basisDocId)?.typeCode !== docCode;
@@ -500,7 +518,12 @@ export function computeLegality(input: LegalityInput): LegalityResult {
     // попередньому найму й обовʼязок не закриває (без дати на документі — не судимо, рахуємо)
     const rehiredAt = worker.rehiredAt ?? null;
     const fromThisHire = (d: LegalityDocument) => { const at = d.submittedAt ?? d.validFrom ?? d.issuedAt; return !rehiredAt || !at || at >= rehiredAt; };
+    let startUnknown = false;
     for (const cid of oblCompanies) {
+      const since = sinceOf(cid);
+      if (!since) { startUnknown = true; continue; }
+      const dueAt = addDaysStr(since, days);
+      const emp = factoryOf(cid);
       const doc = documents.find(d => d.typeCode === docCode && d.status !== "missing" && employerOk(d, cid) === "ok" && fromThisHire(d));
       // ручний прапорець «подано» (facts) — без фірми, тож закриває обовʼязок лише основної фірми
       const manualSubmitted = cid === primaryCompany ? (input.facts?.notificationSubmittedAt ?? null) : null;
@@ -509,7 +532,7 @@ export function computeLegality(input: LegalityInput): LegalityResult {
       const overdue = !satisfied && today > dueAt;
       const late = satisfied && !!submittedAt && submittedAt > dueAt;
       const company = cid == null ? null : companyNameOf(cid);
-      obligations.push({ code: r.code, dueAt, overdue, satisfied, params: { docCode, days, submittedAt, hard, late, companyId: cid, company } });
+      obligations.push({ code: r.code, dueAt, overdue, satisfied, params: { docCode, days, submittedAt, hard, late, companyId: cid, company, since, employerSource: emp?.source ?? "profile", factoryId: emp?.factoryId ?? null, factory: emp?.factoryName ?? null } });
       if (overdue && !workOnOtherBasis) {
         if (hard) { work.status = "illegal"; flag({ code: "notification_overdue", axis: "work", severity: "block", params: { rule: r.code, dueAt, companyId: cid, company } }); }
         else flag({ code: "notification_overdue", axis: "work", severity: "warn", params: { rule: r.code, dueAt, companyId: cid, company } }, true);
@@ -518,6 +541,7 @@ export function computeLegality(input: LegalityInput): LegalityResult {
         flag({ code: "notification_late", axis: "work", severity: "warn", params: { rule: r.code, dueAt, submittedAt, companyId: cid, company } }, true);
       }
     }
+    if (startUnknown) flag({ code: "employment_start_unknown", axis: "work", severity: "info", params: { rule: r.code } });
   }
 
   // ── неоднозначність роботодавця ──
@@ -562,7 +586,7 @@ export function computeLegality(input: LegalityInput): LegalityResult {
   // або фабрики в профілі) — це прогалина даних з власною причиною, не юридичний дефект
   const overall = contract.status !== "unknown" ? worst(worst(stay.status, work.status), contract.status) : worst(stay.status, work.status);
 
-  const legacy = deriveLegacy({ stay, work }, worker, documents, today, g, employerCompanies);
+  const legacy = deriveLegacy({ stay, work }, worker, documents, today, g, coreCompanies.length ? coreCompanies : employerCompanies);
   if (legacy.legacyMappingRequiresReview) review = true;
   // Порожній профіль (жодного документа) — це «немає даних», а не «потребує перевірки»:
   // перевіряти нема чого, reviewRequired на 400 людей без документів був би шумом.
@@ -603,7 +627,8 @@ export function computeContractAxis(input: LegalityInput, g: Globals): AxisResul
   const push = (code: string, severity: ReasonSeverity, params?: Record<string, unknown>) => reasons.push({ code, axis: "contract", severity, params });
   if (!input.contracts) return { status: "unknown", basisDocId: null, basisRuleCode: null, expiresAt: null, reasons };
 
-  const employers = input.employers ?? [];
+  // лише роботодавці з профілю (#44): фірма з явок/умови поза профілем умову не вимагає — вона дає тільки обовʼязок powiadomienia
+  const employers = (input.employers ?? []).filter(e => !e.source || e.source === "profile");
   if (!employers.length) {
     push("no_factory", "block");
     return { status: "illegal", basisDocId: null, basisRuleCode: null, expiresAt: null, reasons };

@@ -3817,6 +3817,8 @@ const EN: Record<string, string> = {
   "Наступний термін: {date} ({n} дн.)": "Next deadline: {date} ({n} d.)",
   "Бракує: {list}": "Missing: {list}",
   "Powiadomienie о працю UA: термін {dueAt}": "Powiadomienie for UA work: due {dueAt}",
+  "з явок": "from shifts",
+  "з умови": "from contract",
   "подано": "submitted",
   "За документами: {status} — {mismatch}": "By documents: {status} — {mismatch}",
   "⏳ на перевірці": "⏳ under review",

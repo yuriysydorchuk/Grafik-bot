@@ -357,6 +357,35 @@ test("C8 праця по роботодавцях: UA з powiadomieniem лише
   const stray = computeLegality({ today: TODAY, worker: worker({ ...ua, companyId: 3 }), documents: docsES, rules: rules(), contracts: [C({ id: 1 })], employers: [AGRAM] });
   assert.ok(stray.reasons.some(x => x.code === "main_company_not_employer"));
 });
+test("L36 (#44) роботодавець з явок/умови поза профілем: окремий обовʼязок powiadomienia зі строком від since; осі умови/праці не чіпає; документ на цю фірму — не mismatch", () => {
+  const ua = { nationality: "ukraine", companyId: 1, factoryId: 5, employerSince: "2026-01-05" };
+  const AGRAM_P: LegalityEmployer = { ...AGRAM, source: "profile", since: "2026-01-05" };
+  const LST_SHIFT: LegalityEmployer = { ...LST_ESO, source: "shift", since: "2026-08-20" };
+  const docsES = [doc("status_ukr"), doc("powiadomienie_ua", { employerCompanyId: 1, submittedAt: "2026-01-10" })];
+  const r = computeLegality({ today: TODAY, worker: worker(ua), documents: docsES, rules: rules(), contracts: [C({ id: 1 })], employers: [AGRAM_P, LST_SHIFT] });
+  const obl = r.obligations.filter(o => o.params?.docCode === "powiadomienie_ua");
+  assert.equal(obl.length, 2, "обовʼязок на кожну фірму");
+  const eso = obl.find(o => o.params?.companyId === 2)!;
+  assert.equal(eso.dueAt, "2026-08-27"); assert.equal(eso.satisfied, false); assert.equal(eso.overdue, true);
+  assert.equal(eso.params?.employerSource, "shift"); assert.equal(eso.params?.factoryId, 9); assert.equal(eso.params?.since, "2026-08-20");
+  assert.equal(obl.find(o => o.params?.companyId === 1)?.dueAt, "2026-01-12", "основна фірма — як раніше, від employerSince");
+  assert.equal(r.contract.status, "legal", "умова на LST не вимагається (роботодавець не з профілю)");
+  assert.ok(!has(r, "work_basis_missing_for_company"), "підстава праці по фірмі з явок не блокує");
+  assert.ok(!has(r, "contract_missing")); assert.equal(r.work.status, "legal"); assert.equal(r.overall, "legal", "hard:false → лише попередження");
+  assert.ok(has(r, "notification_overdue"));
+  // документ на ESO закриває її обовʼязок і не є «на іншу фірму»
+  const r2 = computeLegality({ today: TODAY, worker: worker(ua), documents: [...docsES, doc("powiadomienie_ua", { employerCompanyId: 2, submittedAt: "2026-08-22" })], rules: rules(), contracts: [C({ id: 1 })], employers: [AGRAM_P, LST_SHIFT] });
+  assert.equal(r2.obligations.find(o => o.params?.companyId === 2)?.satisfied, true);
+  assert.ok(!has(r2, "employer_mismatch")); assert.ok(!has(r2, "notification_overdue"));
+  // роботодавець з умови (source contract) — так само лише обовʼязок; since для основної фірми не раніше employerSince
+  const r3 = computeLegality({ today: TODAY, worker: worker(ua), documents: docsES, rules: rules(), contracts: [C({ id: 1 })], employers: [{ ...AGRAM_P, since: "2025-12-01" }, { ...LST_ESO, source: "contract", since: "2026-08-30" }] });
+  assert.equal(r3.obligations.find(o => o.params?.companyId === 1)?.dueAt, "2026-01-12");
+  assert.equal(r3.obligations.find(o => o.params?.companyId === 2)?.overdue, false, "строк 06.09 ще не минув");
+  assert.equal(r3.contract.status, "legal");
+  // повернений після звільнення: since до повернення піднімається до дати повернення
+  const r4 = computeLegality({ today: TODAY, worker: worker({ ...ua, rehiredAt: "2026-08-25" }), documents: docsES, rules: rules(), contracts: [C({ id: 1 })], employers: [AGRAM_P, LST_SHIFT] });
+  assert.equal(r4.obligations.find(o => o.params?.companyId === 2)?.dueAt, "2026-09-01");
+});
 test("L16 has_expiry тип без дати → legal + review expiry_missing", () => {
   const r = run({ nationality: "georgia" }, [doc("trc", { expiresAt: null })]);
   assert.equal(r.stay.status, "legal"); assert.ok(has(r, "expiry_missing")); assert.equal(r.reviewRequired, true);

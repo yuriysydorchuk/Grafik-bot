@@ -121,17 +121,22 @@ export async function contractCompanyOf(workerId: number, factoryId: number | nu
   return (own.find(inForce) ?? own[0])?.companyId ?? null;
 }
 
-// Роботодавці: основна фабрика (фірма фабрики; multi-firm — фірма профілю, інакше фірма з умови) + активні сьогодні додаткові
-// (worker_factories.company_id, інакше фірма фабрики). Назви фірм — для причин.
+// Роботодавці (#44, 14.11.2026): профіль (основна фабрика — фірма фабрики; multi-firm — фірма профілю, інакше з умови —
+// + активні сьогодні додаткові worker_factories) ∪ фірми ПІДПИСАНИХ умов на фабрики поза профілем (date_to ≥ сьогодні−30)
+// ∪ фабрики з явками за останні 90 днів поза профілем. Для кожного — `since`: перша явка на фабриках фірми (затверджений/
+// розісланий тиждень або день у файлі фабрики, не раніше повернення після звільнення) → date_from умови → null.
+// Профільні — source=profile (беруть участь у всіх осях), решта — лише обовʼязки powiadomienia (legality.ts).
+const SHIFT_EMPLOYER_DAYS = 90, CONTRACT_EMPLOYER_GRACE_DAYS = 30;
 export async function loadWorkerEmployers(worker: { id: number; factoryId: number | null; companyId?: number | null }, today: string): Promise<LegalityEmployer[]> {
   const out: LegalityEmployer[] = [];
   const companyName = new Map<number, string>();
   for (const c of await db.select({ id: companiesTable.id, name: companiesTable.name }).from(companiesTable)) companyName.set(c.id, c.name);
+  const nameOf = (cid: number | null) => (cid != null ? companyName.get(cid) ?? null : null);
   if (worker.factoryId != null) {
     const [f] = await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId }).from(factoriesTable).where(eq(factoriesTable.id, worker.factoryId));
     if (f) {
       const cid = f.companyId ?? worker.companyId ?? await contractCompanyOf(worker.id, f.id);
-      out.push({ factoryId: f.id, factoryName: f.name, companyId: cid, companyName: cid != null ? companyName.get(cid) ?? null : null, primary: true });
+      out.push({ factoryId: f.id, factoryName: f.name, companyId: cid, companyName: nameOf(cid), primary: true, source: "profile" });
     }
   }
   const rows = await db.select({ factoryId: workerFactoriesTable.factoryId, name: factoriesTable.name, factoryCompanyId: factoriesTable.companyId, companyId: workerFactoriesTable.companyId, validFrom: workerFactoriesTable.validFrom, validTo: workerFactoriesTable.validTo })
@@ -142,7 +147,75 @@ export async function loadWorkerEmployers(worker: { id: number; factoryId: numbe
     if ((from && from > today) || (to && to < today)) continue;
     if (out.some(e => e.factoryId === r.factoryId)) continue;
     const cid = r.companyId ?? r.factoryCompanyId ?? null;
-    out.push({ factoryId: r.factoryId, factoryName: r.name, companyId: cid, companyName: cid != null ? companyName.get(cid) ?? null : null, primary: false });
+    out.push({ factoryId: r.factoryId, factoryName: r.name, companyId: cid, companyName: nameOf(cid), primary: false, source: "profile" });
+  }
+  // явки по фабриках: перша/остання дата (той самий предикат, що й first_work_date: затверджений тиждень або розіслана зміна;
+  // present, або розіслана минула scheduled; підлога — повернення після звільнення; + дні >0 у файлі фабрики)
+  const att = await attendanceByFactory(worker.id, today);
+  const facIds = [...new Set([...att.keys()])].filter(id => !out.some(e => e.factoryId === id));
+  const facs = facIds.length ? await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId, multiFirm: factoriesTable.multiFirm }).from(factoriesTable).where(inArray(factoriesTable.id, facIds)) : [];
+  const facById = new Map(facs.map(f => [f.id, f]));
+  // підписані умови на фабрики поза профілем (не подієві — hasUmowa), чинні або закриті ≤ 30 днів тому
+  const contracts = (await loadWorkerContracts(worker.id)).filter(c => c.hasUmowa && (c.status === "signed" || c.status === "worker_signed") && c.factoryId != null && c.companyId != null
+    && (!c.dateTo || c.dateTo >= addDaysIso(today, -CONTRACT_EMPLOYER_GRACE_DAYS)) && (!c.dateFrom || c.dateFrom <= today));
+  const cFacIds = [...new Set(contracts.map(c => c.factoryId!))].filter(id => !out.some(e => e.factoryId === id) && !facById.has(id));
+  if (cFacIds.length) for (const f of await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId, multiFirm: factoriesTable.multiFirm }).from(factoriesTable).where(inArray(factoriesTable.id, cFacIds))) facById.set(f.id, f);
+  for (const c of contracts) {
+    if (out.some(e => e.factoryId === c.factoryId)) continue;
+    const f = facById.get(c.factoryId!);
+    out.push({ factoryId: c.factoryId!, factoryName: f?.name ?? null, companyId: c.companyId, companyName: nameOf(c.companyId), primary: false, source: "contract" });
+  }
+  const shiftFloor = addDaysIso(today, -SHIFT_EMPLOYER_DAYS);
+  for (const [fid, a] of att) {
+    if (out.some(e => e.factoryId === fid) || a.last < shiftFloor) continue;
+    const f = facById.get(fid); if (!f) continue;
+    const cid = (f.multiFirm ? worker.companyId ?? null : f.companyId) ?? worker.companyId ?? null;
+    if (cid == null) continue; // фірму не визначити — обовʼязок не на кого виставити
+    out.push({ factoryId: fid, factoryName: f.name, companyId: cid, companyName: nameOf(cid), primary: false, source: "shift" });
+  }
+  // since по фірмі: перша явка на будь-якій фабриці фірми → найраніша date_from підписаної умови з цією фірмою
+  const firstShiftByCompany = new Map<number, string>();
+  for (const e of out) { const a = att.get(e.factoryId); if (!a || e.companyId == null) continue; const cur = firstShiftByCompany.get(e.companyId); if (!cur || a.first < cur) firstShiftByCompany.set(e.companyId, a.first); }
+  const allContracts = await loadWorkerContracts(worker.id);
+  const firstContractByCompany = new Map<number, string>();
+  for (const c of allContracts) { if (!c.hasUmowa || !["signed", "worker_signed"].includes(c.status) || c.companyId == null || !c.dateFrom) continue; const cur = firstContractByCompany.get(c.companyId); if (!cur || c.dateFrom < cur) firstContractByCompany.set(c.companyId, c.dateFrom); }
+  const rehired = await rehiredAtOf(worker.id);
+  for (const e of out) {
+    if (e.companyId == null) { e.since = null; continue; }
+    let since = firstShiftByCompany.get(e.companyId) ?? firstContractByCompany.get(e.companyId) ?? null;
+    if (since && rehired && since < rehired) since = rehired;
+    e.since = since;
+  }
+  return out;
+}
+
+const addDaysIso = (d: string, n: number) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+/** Явки працівника по фабриках: перша й остання дата (предикат first_work_date + дні >0 у файлі фабрики, підлога — повернення). */
+export async function attendanceByFactory(workerId: number, today: string): Promise<Map<number, { first: string; last: string }>> {
+  const dayOff = sql`(case e.day_of_week when 'mon' then 0 when 'tue' then 1 when 'wed' then 2 when 'thu' then 3 when 'fri' then 4 when 'sat' then 5 else 6 end)`;
+  const floor = sql`coalesce((select max(c.effective_date) from worker_changes c where c.worker_id = ${workerId} and c.field = 'restored'), date '1900-01-01')`;
+  const shifts = await db.execute(sql`
+    select e.factory_id as fid, min(k.week_start + ${dayOff})::text as first, max(k.week_start + ${dayOff})::text as last
+    from schedule_entries e join schedule_weeks k on k.id = e.week_id
+    where e.worker_id = ${workerId} and e.factory_id is not null
+      and (k.status = 'approved' or e.sent_at is not null)
+      and (e.status = 'present' or (e.status = 'scheduled' and e.sent_at is not null and k.week_start + ${dayOff} < ${today}::date))
+      and k.week_start + ${dayOff} >= ${floor} and k.week_start + ${dayOff} <= ${today}::date
+    group by e.factory_id`);
+  const hours = await db.execute(sql`
+    select h.factory_id as fid, min(d.key) as first, max(d.key) as last
+    from factory_hours h, jsonb_each(coalesce(h.days, '{}'::jsonb)) d
+    where h.worker_id = ${workerId} and d.key ~ '^\d{4}-\d{2}-\d{2}$' and d.key::date >= ${floor} and d.key::date <= ${today}::date
+      and (case when jsonb_typeof(d.value) = 'number' then (d.value)::text::numeric > 0
+                when jsonb_typeof(d.value) = 'object' then (select coalesce(sum((v)::text::numeric), 0) from jsonb_each(d.value) x(k, v) where jsonb_typeof(v) = 'number') > 0
+                else false end)
+    group by h.factory_id`);
+  const out = new Map<number, { first: string; last: string }>();
+  for (const r of [...(shifts.rows as any[]), ...(hours.rows as any[])]) {
+    const fid = Number(r.fid); const first = String(r.first).slice(0, 10), last = String(r.last).slice(0, 10);
+    const cur = out.get(fid);
+    out.set(fid, { first: cur && cur.first < first ? cur.first : first, last: cur && cur.last > last ? cur.last : last });
   }
   return out;
 }

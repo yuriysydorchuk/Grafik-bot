@@ -4,11 +4,11 @@ import { test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import {
   hasTestDb, resetDb, closeDb, db, workersTable, companiesTable, documentTypesTable, workerDocumentsTable,
-  workerChangesTable, workerLegalityTable, legalRulesTable,
+  workerChangesTable, workerLegalityTable, legalRulesTable, factoriesTable, contractsTable, scheduleWeeksTable, scheduleEntriesTable,
 } from "../test/harness.ts";
 import { eq } from "drizzle-orm";
 import { seedLegalizationCatalog, DOCUMENT_TYPE_SEED } from "./legalizationSeed.ts";
-import { recomputeWorkerLegality, recomputeAllActiveLegality, employerSinceOf } from "./legalityRecompute.ts";
+import { recomputeWorkerLegality, recomputeAllActiveLegality, employerSinceOf, loadWorkerEmployers } from "./legalityRecompute.ts";
 import { ensureDocumentType } from "./workerDocuments.ts";
 
 const opts = { skip: hasTestDb ? false : "set TEST_DATABASE_URL to run integration tests" };
@@ -60,6 +60,42 @@ test("recompute: UA + status_ukr + powiadomienie на нашу фірму → к
   assert.equal(r2?.obligations[0]?.dueAt, "2026-09-04");
   const [row2] = await db.select().from(workerLegalityTable).where(eq(workerLegalityTable.workerId, w!.id));
   assert.equal(row2?.work, "illegal"); assert.notEqual(row2?.inputHash, row1?.inputHash);
+});
+
+test("#44 роботодавці з явок і умов: явки на фабриці іншої фірми → обовʼязок по ній від першої явки, умова не вимагається; підписана умова поза профілем — теж роботодавець; подієві документи — ні", opts, async () => {
+  const [es, eso] = await db.insert(companiesTable).values([{ name: "ES" }, { name: "ESO" }]).returning();
+  const [agram, lst] = await db.insert(factoriesTable).values([{ name: "AGRAM", companyId: es!.id }, { name: "LST", companyId: eso!.id }]).returning();
+  const [w] = await db.insert(workersTable).values({ fullName: "Test Shifts", nationality: "ukraine", companyId: es!.id, factoryId: agram!.id, employmentStartDate: "2026-01-10", firstWorkDate: "2026-01-12", isActive: true }).returning();
+  await db.insert(workerDocumentsTable).values([
+    { workerId: w!.id, docTypeId: await typeId("status_ukr"), title: "UKR", status: "present" },
+    { workerId: w!.id, docTypeId: await typeId("powiadomienie_ua"), title: "POW", status: "present", employerCompanyId: es!.id, submittedAt: "2026-01-14" },
+  ]);
+  await db.insert(contractsTable).values({ workerId: w!.id, factoryId: agram!.id, companyId: es!.id, status: "signed", dateFrom: "2026-01-10", dateTo: null, data: { imported: true } });
+  // явки на LST (ESO) у затвердженому тижні 17.08–23.08: перша — середа 19.08
+  const [wk] = await db.insert(scheduleWeeksTable).values({ weekStart: "2026-08-17", status: "approved" }).returning();
+  await db.insert(scheduleEntriesTable).values([
+    { weekId: wk!.id, workerId: w!.id, factoryId: lst!.id, dayOfWeek: "wed", shift: "1", status: "present" },
+    { weekId: wk!.id, workerId: w!.id, factoryId: lst!.id, dayOfWeek: "thu", shift: "1", status: "present" },
+  ] as any);
+  const emps = await loadWorkerEmployers({ id: w!.id, factoryId: agram!.id, companyId: es!.id }, "2026-09-02");
+  assert.deepEqual(emps.map(e => [e.factoryId, e.companyId, e.source, e.since]), [[agram!.id, es!.id, "profile", "2026-01-10"], [lst!.id, eso!.id, "shift", "2026-08-19"]]);
+  const r = await recomputeWorkerLegality(w!.id, "2026-09-02");
+  const eso1 = r?.obligations.find(o => o.params?.companyId === eso!.id);
+  assert.equal(eso1?.dueAt, "2026-08-26"); assert.equal(eso1?.satisfied, false); assert.equal(eso1?.params?.factoryId, lst!.id);
+  assert.equal(r?.obligations.find(o => o.params?.companyId === es!.id)?.satisfied, true);
+  assert.equal(r?.contract.status, "legal", "умова на LST не вимагається"); assert.equal(r?.overall, "legal");
+  // явки давніші за 90 днів — роботодавець з явок зникає
+  const old = await loadWorkerEmployers({ id: w!.id, factoryId: agram!.id, companyId: es!.id }, "2026-12-15");
+  assert.equal(old.length, 1);
+  // підписана умова на LST (без явок) — роботодавець source=contract зі since = date_from; подієва (без umowa-шаблону) — ні
+  await db.delete(scheduleEntriesTable);
+  const [c] = await db.insert(contractsTable).values({ workerId: w!.id, factoryId: lst!.id, companyId: eso!.id, status: "signed", dateFrom: "2026-08-25", dateTo: "2026-12-31", data: {} }).returning();
+  assert.equal((await loadWorkerEmployers({ id: w!.id, factoryId: agram!.id, companyId: es!.id }, "2026-09-02")).length, 1, "без umowa-шаблону/imported — не умова");
+  await db.update(contractsTable).set({ data: { imported: true } }).where(eq(contractsTable.id, c!.id));
+  const withC = await loadWorkerEmployers({ id: w!.id, factoryId: agram!.id, companyId: es!.id }, "2026-09-02");
+  assert.deepEqual(withC.map(e => [e.source, e.since]), [["profile", "2026-01-10"], ["contract", "2026-08-25"]]);
+  // умова закінчилась понад 30 днів тому — роботодавця нема
+  assert.equal((await loadWorkerEmployers({ id: w!.id, factoryId: agram!.id, companyId: es!.id }, "2027-02-15")).length, 1);
 });
 
 test("TRC «z dostępem do rynku pracy» (attrs.laborMarketAccess) дає й працю; без атрибута — лише перебування", opts, async () => {
