@@ -156,7 +156,8 @@ export async function loadWorkerEmployers(worker: { id: number; factoryId: numbe
   const facs = facIds.length ? await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId, multiFirm: factoriesTable.multiFirm }).from(factoriesTable).where(inArray(factoriesTable.id, facIds)) : [];
   const facById = new Map(facs.map(f => [f.id, f]));
   // підписані умови на фабрики поза профілем (не подієві — hasUmowa), чинні або закриті ≤ 30 днів тому
-  const contracts = (await loadWorkerContracts(worker.id)).filter(c => c.hasUmowa && (c.status === "signed" || c.status === "worker_signed") && c.factoryId != null && c.companyId != null
+  const allContracts = await loadWorkerContracts(worker.id);
+  const contracts = allContracts.filter(c => c.hasUmowa && (c.status === "signed" || c.status === "worker_signed") && c.factoryId != null && c.companyId != null
     && (!c.dateTo || c.dateTo >= addDaysIso(today, -CONTRACT_EMPLOYER_GRACE_DAYS)) && (!c.dateFrom || c.dateFrom <= today));
   const cFacIds = [...new Set(contracts.map(c => c.factoryId!))].filter(id => !out.some(e => e.factoryId === id) && !facById.has(id));
   if (cFacIds.length) for (const f of await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId, multiFirm: factoriesTable.multiFirm }).from(factoriesTable).where(inArray(factoriesTable.id, cFacIds))) facById.set(f.id, f);
@@ -177,7 +178,6 @@ export async function loadWorkerEmployers(worker: { id: number; factoryId: numbe
   // since по фірмі: перша явка на будь-якій фабриці фірми → найраніша date_from підписаної умови з цією фірмою
   const firstShiftByCompany = new Map<number, string>();
   for (const e of out) { const a = att.get(e.factoryId); if (!a || e.companyId == null) continue; const cur = firstShiftByCompany.get(e.companyId); if (!cur || a.first < cur) firstShiftByCompany.set(e.companyId, a.first); }
-  const allContracts = await loadWorkerContracts(worker.id);
   const firstContractByCompany = new Map<number, string>();
   for (const c of allContracts) { if (!c.hasUmowa || !["signed", "worker_signed"].includes(c.status) || c.companyId == null || !c.dateFrom) continue; const cur = firstContractByCompany.get(c.companyId); if (!cur || c.dateFrom < cur) firstContractByCompany.set(c.companyId, c.dateFrom); }
   const rehired = await rehiredAtOf(worker.id);

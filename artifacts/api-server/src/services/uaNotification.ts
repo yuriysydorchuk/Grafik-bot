@@ -239,7 +239,8 @@ export async function uaAttended(rows: { id: number; start?: string | null; comp
   if (!ids.length) return out;
   const { scheduleEntriesTable, scheduleWeeksTable, factoryHoursTable, factoriesTable: facT } = await import("@workspace/db");
   const { entryDateStr } = await import("../lib/dates");
-  const facCompany = new Map((await db.select({ id: facT.id, companyId: facT.companyId }).from(facT)).map(f => [f.id, f.companyId]));
+  // multi-firm фабрика (кілька наших фірм на одній) — явки там свої для будь-якої фірми рядка (ревʼю agy)
+  const facCompany = new Map((await db.select({ id: facT.id, companyId: facT.companyId, multiFirm: facT.multiFirm }).from(facT)).map(f => [f.id, f.multiFirm ? null : f.companyId]));
   const ents = await db.select({ workerId: scheduleEntriesTable.workerId, factoryId: scheduleEntriesTable.factoryId, status: scheduleEntriesTable.status, sentAt: scheduleEntriesTable.sentAt, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
     .from(scheduleEntriesTable).innerJoin(scheduleWeeksTable, eq(scheduleEntriesTable.weekId, scheduleWeeksTable.id))
     .where(and(inArray(scheduleEntriesTable.workerId, ids), inArray(scheduleEntriesTable.status, ["present", "scheduled", "absent"])));
