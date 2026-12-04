@@ -116,6 +116,9 @@ export const workersTable = pgTable("workers", {
   firstName: text("first_name"),
   lastName: text("last_name"),
   telegramId: text("telegram_id").unique(),
+  // @нік у Telegram (без «@»; #48, 04.12.2026): пише бот при кожній дії людини, профіль дає лінк t.me/<нік>.
+  // NULL — ніка немає або людина ще не писала боту після появи колонки. Показувати лише разом з telegram_id.
+  telegramUsername: text("telegram_username"),
   workerCode: text("worker_code").unique(), // public sequential id (shown in lists/reports) — NOT a binding secret
   inviteCode: text("invite_code").unique(), // unguessable token for ?start=emp<code> Telegram binding
   // Реферальний код «приведи друга» (17.09.2026): короткий диктабельний «ES-XXXXX» — deep-link

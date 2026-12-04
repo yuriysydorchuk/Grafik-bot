@@ -31,7 +31,7 @@ export async function mergeWorkers(keepId: number, dropId: number, opts: { admin
   await db.transaction(async tx => {
     // порожні поля keep доповнюємо даними drop (Telegram — головне)
     const fill: Partial<typeof workersTable.$inferInsert> = {};
-    if (takeDropTg) fill.telegramId = drop.telegramId;
+    if (takeDropTg) { fill.telegramId = drop.telegramId; fill.telegramUsername = drop.telegramUsername; }
     if (!keep.language && drop.language) fill.language = drop.language;
     if (!keep.birthDate && drop.birthDate) fill.birthDate = drop.birthDate;
     if (!keep.legalStatus && drop.legalStatus) fill.legalStatus = drop.legalStatus;
@@ -44,7 +44,7 @@ export async function mergeWorkers(keepId: number, dropId: number, opts: { admin
     if (keep.positionId == null && drop.positionId != null) fill.positionId = drop.positionId;
     if (!keep.isActive && drop.isActive) { fill.isActive = true; fill.status = "active"; fill.firedAt = null; }
     // Telegram у drop прибираємо ПЕРШИМ — унікальність telegram_id
-    if (drop.telegramId) await tx.update(workersTable).set({ telegramId: null }).where(eq(workersTable.id, dropId));
+    if (drop.telegramId) await tx.update(workersTable).set({ telegramId: null, telegramUsername: null }).where(eq(workersTable.id, dropId));
     if (Object.keys(fill).length) await tx.update(workersTable).set(fill).where(eq(workersTable.id, keepId));
 
     // рапорти: конфлікт (worker, month, factory) — лишаємо запис keep, дубль drop зникає

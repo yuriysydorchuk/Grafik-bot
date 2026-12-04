@@ -22,6 +22,7 @@ import { entryDateStr, weekFromForMonth } from "../../lib/dates";
 import { setState, getState, clearState } from "../state";
 import { getWorker } from "../roles";
 import { t, trAll, asLang, dayShort, DATE_LOCALE, type Lang } from "../i18n";
+import { WORKER_MENU_TEXTS } from "../menus";
 import { mdSafe, DAY_UK, SHIFT_SHORT } from "../display";
 import { nowWarsaw } from "../time";
 import { notifyAdmins, notifyAdminsFile } from "../notify";
@@ -39,8 +40,7 @@ type MenuFor = (worker: WorkerLike | undefined, lang: Lang) => Promise<any>;
 const wlang = (w?: { language?: string | null } | null): Lang => asLang(w?.language);
 // Кнопки меню/скасування будь-якою мовою — не приймати їх як текст причини:
 // стан скидається, а натискання йде далі до звичайного хендлера кнопки.
-const MENU_KEYS = ["hr.cancel", "menu.schedule", "menu.availability", "menu.factoryInfo", "menu.myHours", "menu.absence", "menu.myAbsences", "menu.myInfo", "menu.referral", "menu.report", "menu.advance", "menu.language"];
-const MENU_TEXTS = new Set(MENU_KEYS.flatMap(k => trAll(k)));
+const MENU_TEXTS = WORKER_MENU_TEXTS;
 const cancelKb = (lang: Lang) => Markup.keyboard([[t(lang, "hr.cancel")]]).resize();
 const monthLabel = (lang: Lang, m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString(DATE_LOCALE[lang], { month: "long", year: "numeric" });
 const monthStr = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;

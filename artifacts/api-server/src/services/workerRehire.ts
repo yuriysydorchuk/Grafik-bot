@@ -65,7 +65,7 @@ export async function restoreWorker(opts: RestoreOpts): Promise<RestoreResult> {
 
   const restored = await db.transaction(async tx => {
     if (tgOwner) {
-      await tx.update(workersTable).set({ telegramId: null }).where(eq(workersTable.id, tgOwner.id));
+      await tx.update(workersTable).set({ telegramId: null, telegramUsername: null }).where(eq(workersTable.id, tgOwner.id));
       await tx.insert(workerChangesTable).values({ workerId: tgOwner.id, field: "telegramId", oldValue: tg, newValue: null, effectiveDate: today, adminId: opts.adminId });
     }
     // перший робочий день — від нового найму: обнуляємо, бекфіл/явка поставлять дату після повернення
@@ -78,7 +78,7 @@ export async function restoreWorker(opts: RestoreOpts): Promise<RestoreResult> {
     if (extraRow?.companyId != null && extraRow.companyId !== w.companyId) patch.companyId = extraRow.companyId;
     if (extraRow) await tx.delete(workerFactoriesTable).where(eq(workerFactoriesTable.id, extraRow.id));
     if (positionChanged) patch.positionId = opts.positionId ?? null;
-    if (tgChanged) patch.telegramId = tg;
+    if (tgChanged) { patch.telegramId = tg; patch.telegramUsername = null; } // @нік запише бот при наступній дії людини
     if (w.doNotHire && opts.force) { patch.doNotHire = false; patch.doNotHireReason = null; patch.doNotHireAt = null; patch.doNotHireBy = null; }
     const [row] = await tx.update(workersTable).set(patch).where(eq(workersTable.id, w.id)).returning();
     const journal: (typeof workerChangesTable.$inferInsert)[] = [
@@ -146,6 +146,22 @@ async function undoFiringEffects(w: Worker, adminId: number | null): Promise<Fir
         .where(and(eq(contractsTable.id, c.id), eq(contractsTable.dateTo, fireDate!))).returning({ id: contractsTable.id });
       if (re) out.contractsReopened++; else out.contractsLeftClosed++;
     } else if (fireDate && closedAt === fireDate) out.contractsLeftClosed++;
+  }
+  // звільнення «не приступив» (#50) умови не закривало, а анулювало — помилкове звільнення повертає їм статус
+  // (маркери fireNotStarted у workerFire.ts); умова в UPDATE — щоб не воскресити анульоване іншим шляхом
+  if (fireDate) {
+    const annulled = await db.select({ id: contractsTable.id, data: contractsTable.data }).from(contractsTable)
+      .where(and(eq(contractsTable.workerId, w.id), eq(contractsTable.status, "cancelled"), sql`${contractsTable.data}->>'_annulledNotStarted' = ${fireDate}`));
+    const resigned: number[] = [];
+    for (const c of annulled) {
+      const prev = String((c.data as Record<string, unknown> | null)?._statusBeforeAnnul ?? "");
+      if (!["draft", "pending_approval", "approved", "sent", "viewed", "worker_signed", "signed"].includes(prev)) { out.contractsLeftClosed++; continue; }
+      const [re] = await db.update(contractsTable).set({ status: prev, declineReason: null, data: sql`${contractsTable.data} - '_annulledNotStarted' - '_statusBeforeAnnul'`, updatedAt: new Date() })
+        .where(and(eq(contractsTable.id, c.id), eq(contractsTable.status, "cancelled"))).returning({ id: contractsTable.id });
+      if (re) { out.contractsReopened++; if (prev === "signed") resigned.push(c.id); } else out.contractsLeftClosed++;
+    }
+    // «не приступив» скасувало задачі зголошення до ZUS — повернутим підписаним умовам вони потрібні знову
+    if (resigned.length) await import("./hireRegistration").then(m => m.startHireRegistrationFlow(resigned, adminId)).catch(err => logger.warn({ err: String(err), workerId: w.id }, "hire registration after undo failed"));
   }
   const open = await db.select().from(tasksTable).where(and(eq(tasksTable.workerId, w.id), inArray(tasksTable.source, ["auto:termination_zus", "auto:termination_doc"]), inArray(tasksTable.status, ["open", "in_progress", "review"])));
   for (const t of open) {

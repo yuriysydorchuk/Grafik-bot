@@ -29,7 +29,7 @@ import { factoryInScope } from "../lib/scope";
 import { KSIEG_STD_BRUTTO } from "../services/svodni";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, sniffDocMime, compressUploadImage } from "../lib/uploads";
 import { processPassport, passportOcrConfigured, mrzNationalityToCatalog, trustedPassportDraft, type PassportDraft, type MrzResult } from "../services/docai";
-import { generateContract, updateContractDates, finalizeContractSignature, resolveDocumentSet, resolveContractDuties, sendContractForSignature, EVENT_KINDS } from "../services/contracts";
+import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractDuties, sendContractForSignature, EVENT_KINDS } from "../services/contracts";
 import { ensureDocumentType } from "../services/workerDocuments";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
 import { randomInviteCode } from "../lib/invite";
@@ -762,6 +762,7 @@ router.post("/contracts/:id/cancel", WD, async (req, res) => {
   const [updated] = await db.update(contractsTable).set({
     status: "cancelled", declineReason: reason, updatedAt: new Date(),
   }).where(eq(contractsTable.id, id)).returning();
+  await contractLegalityChanged(contract.workerId);
   ok(res, updated);
 });
 

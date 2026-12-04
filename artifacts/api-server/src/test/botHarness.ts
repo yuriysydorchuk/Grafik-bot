@@ -34,7 +34,9 @@ TelegramProto.callApi = async function (method: string, payload: any = {}) {
 };
 
 let updateId = 1;
-const from = (tid: string) => ({ id: Number(tid), is_bot: false, first_name: "User", language_code: "uk" });
+// @нік відправника (за замовчуванням його немає) — тест ставить `usernames.set(tid, "nick")`
+export const usernames = new Map<string, string>();
+const from = (tid: string) => ({ id: Number(tid), is_bot: false, first_name: "User", language_code: "uk", ...(usernames.has(tid) ? { username: usernames.get(tid) } : {}) });
 const chat = (tid: string) => ({ id: Number(tid), type: "private" as const });
 
 async function handle(u: Record<string, unknown>): Promise<void> {

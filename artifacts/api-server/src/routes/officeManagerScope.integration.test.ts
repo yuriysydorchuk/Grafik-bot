@@ -154,7 +154,12 @@ test("скоуп: людина у двох містах — аванси/сво�
   const [wf] = await db.insert(workerFactoriesTable).values({ workerId: wPoz.id, factoryId: lodz.id }).returning();
   assert.equal((await request(app).delete(`/api/worker-factories/${wf!.id}`).set("Cookie", om.cookie).set(H)).status, 403);
   const [c] = await db.insert(contractsTable).values({ workerId: wPoz.id, factoryId: lodz.id, status: "approved" } as any).returning();
-  assert.equal((await request(app).get(`/api/contracts/${c!.id}`).set("Cookie", om.cookie)).status, 403);
+  // рішення власника 04.12.2026 (#55): ПЕРЕГЛЯД умови своєї людини дозволений і на фабриці іншого міста, зміна — ні
+  assert.equal((await request(app).get(`/api/contracts/${c!.id}`).set("Cookie", om.cookie)).status, 200);
+  assert.equal((await request(app).post(`/api/contracts/${c!.id}/cancel`).set("Cookie", om.cookie).set(H).send({})).status, 403);
+  const [stranger] = await db.insert(workersTable).values({ fullName: "Obcy Lodz", factoryId: lodz.id, isActive: true }).returning();
+  const [c2] = await db.insert(contractsTable).values({ workerId: stranger!.id, factoryId: lodz.id, status: "approved" } as any).returning();
+  assert.equal((await request(app).get(`/api/contracts/${c2!.id}`).set("Cookie", om.cookie)).status, 403, "умова чужої людини — як і раніше закрита");
 });
 
 test("скоуп: імпорт підписаної умови (multipart) на фабрику поза скоупом — 403", opts, async () => {

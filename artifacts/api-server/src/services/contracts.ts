@@ -675,7 +675,16 @@ export async function applyWorkerSignature(contractId: number, signaturePngBase6
     status: "worker_signed", signedAt: new Date(), workerSignaturePath: sigPath, updatedAt: new Date(),
   }).where(eq(contractsTable.id, contractId));
   logger.info({ contractId, signedFiles: signedCount }, "worker signature applied (awaiting company countersignature)");
+  await contractLegalityChanged(contract.workerId);
   return { signedFiles: signedCount };
+}
+
+// Статус умови змінився (підпис працівника / фірми / скасування) → вісь «умова» в кеші легальності
+// перераховується одразу, а не нічним кроном (зголошення #54: після підпису фірми профіль ще півдня
+// показував «Чекає підпису фірми»). Динамічний імпорт — documentEvents тягне движок, що читає умови.
+export async function contractLegalityChanged(workerId: number): Promise<void> {
+  try { await (await import("./documentEvents")).workerLegalityChanged(workerId); }
+  catch (err) { logger.warn({ err: String(err), workerId }, "legality recompute after contract change failed"); }
 }
 
 // ── Фінальний підпис компанії ─────────────────────────────────────────────────
@@ -788,6 +797,7 @@ export async function resignContract(contractId: number, adminId: number | null)
     await tx.update(contractFilesTable).set({ signedPath: null, signedSha256: null }).where(eq(contractFilesTable.contractId, contractId));
     await tx.insert(signatureEventsTable).values({ contractId, event: "resigned" });
   });
+  await contractLegalityChanged(c.workerId);
   const r = await sendContractForSignature(contractId, adminId, { bundle: false });
   return { ...r, previousStatus: c.status };
 }
@@ -853,6 +863,7 @@ export async function finalizeContractSignature(contractId: number, adminId: num
     } else logger.warn({ annexId: contractId, contractId: extendsId, active: wk?.isActive, forward }, "signed annex NOT applied to contract (fired worker or earlier date)");
   }
   logger.info({ contractId, stamped: stamped > 0 }, "contract finalized — company countersigned");
+  await contractLegalityChanged(contract.workerId);
   // підписано обома сторонами → задача виконавцю ZUS «зголосити» (services/hireRegistration.ts,
   // рішення власника 28.10.2026: не після підпису працівника, а коли умова повністю підписана); best-effort
   import("./hireRegistration").then(m => m.startHireRegistrationFlow([contractId], adminId))

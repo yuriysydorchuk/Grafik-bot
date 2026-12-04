@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { WorkerPayCard } from "../components/WorkerPayCard";
 import { ZoomImage } from "../components/ZoomImage";
 import { InstallmentPicker, defaultPlan } from "../components/InstallmentPicker";
@@ -8,7 +8,7 @@ import { useBack } from "../lib/nav";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  ArrowLeft, Factory as FactoryIcon, Send, Clock, CalendarCheck, UserX, Activity, Gift, X,
+  ArrowLeft, ArrowRightLeft, Factory as FactoryIcon, Send, Clock, CalendarCheck, UserX, Activity, Gift, X,
   FileText, Plus, Pencil, Trash2, ExternalLink, AlertTriangle, Briefcase, Users, Upload, Car, Cake, IdCard, Wallet, BadgePlus, History, Home, KeyRound, Shirt, ShieldCheck, FileSignature, ChevronDown, ChevronUp, ChevronRight, Ban, Eye, Scale, RefreshCw, XCircle,
   Download, Printer, Mail, ScanLine, UserCheck, Phone, Link2, GitMerge, RotateCcw, RotateCw, Copy,
 } from "lucide-react";
@@ -41,7 +41,7 @@ import { WorkerTasksBlock, WorkerUpcomingEvents } from "../components/TasksWidge
 import { WorkerModal } from "../components/WorkerModal";
 import { MergeWorkerModal } from "../components/MergeWorkerModal";
 import { PassportAnketaSyncModal, type PassportDiff } from "../components/PassportAnketaSyncModal";
-import { FireModal } from "./Workers";
+import { FireModal, fireToastText, type FireExtra, type FireResponse } from "./Workers";
 import { copyText, dateForCopy } from "../lib/clipboard";
 import { CopyBtn, CopyInput } from "../components/CopyField";
 import { useConfirm } from "../components/confirm";
@@ -59,7 +59,7 @@ import { peselCheck, fmtPeselDate } from "../lib/pesel";
 type BadaniaEntry = { id: number; amount: number; enteredAt: string; deducted: boolean; deductedAt: string | null; note: string | null; dueMonth?: string | null; partNo?: number | null; partsTotal?: number | null };
 
 interface WorkerProfile {
-  id: number; fullName: string; workerCode: string | null; telegramId: string | null;
+  id: number; fullName: string; workerCode: string | null; telegramId: string | null; telegramUsername?: string | null;
   signupLink?: { linkId: number; adminId: number; adminName: string; factoryId: number; factoryName: string } | null; // «хто привів» — персональний лінк рекрутера
   factoryId: number | null; factoryName: string | null; companyId: number | null; companyName: string | null;
   positionId: number | null; positionName: string | null; positionColor: string | null;
@@ -179,6 +179,7 @@ export default function WorkerDetail() {
   // повернення звільненого прямо з профілю (той самий POST, що й у списку)
   const confirmDlg = useConfirm();
   const [firing, setFiring] = useState(false);
+  const [transferring, setTransferring] = useState(false); // «Перевести на іншу фабрику» (#58/#63)
   // «Запросити в бот» (19.10.2026): той самий одноразовий лінк ?start=emp…, що іконка 🔗 у списку
   // працівників; показуємо у вікні, а не тостом
   const [botInviteLink, setBotInviteLink] = useState<string | null>(null);
@@ -189,8 +190,8 @@ export default function WorkerDetail() {
     onError: (e: any) => toast.error(e.message),
   });
   const fire = useMutation({
-    mutationFn: (v: { offerReport: boolean; date: string }) => post<{ reportOffered?: boolean }>(`/workers/${id}/fire`, v),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["worker", id] }); qc.invalidateQueries({ queryKey: ["workers"] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); setFiring(false); toast.success(t("Працівника звільнено"), { description: r?.reportOffered ? t("Пропозицію здати рапорт надіслано в бот") : undefined }); },
+    mutationFn: (v: { offerReport: boolean; date: string } & FireExtra) => post<FireResponse>(`/workers/${id}/fire`, v),
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["worker", id] }); qc.invalidateQueries({ queryKey: ["workers"] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); qc.invalidateQueries({ queryKey: ["worker-contracts"] }); qc.invalidateQueries({ queryKey: ["tasks"] }); setFiring(false); toast.success(t("Працівника звільнено"), { description: fireToastText(r, t) }); },
     onError: (e: any) => toast.error(e.message),
   });
   // чорний список (21.09.2026): лише cap deleteWorkers (власник); причина — в модалці нижче
@@ -333,6 +334,11 @@ export default function WorkerDetail() {
                   <UserX className="h-3.5 w-3.5" /> {t("Звільнити")}
                 </button>
               )}
+              {w.isActive && canLifecycle && w.factoryId != null && (
+                <button type="button" onClick={() => setTransferring(true)} className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-0.5 text-xs font-medium text-slate-600 hover:bg-slate-100" title={t("Перевести на іншу фабрику: стара закінчується, нова стає основною, далі — нова умова")}>
+                  <ArrowRightLeft className="h-3.5 w-3.5" /> {t("Перевести")}
+                </button>
+              )}
               {!w.isActive && canLifecycle && (!w.doNotHire || canDeleteWorkers) && (
                 <button type="button" onClick={() => setRestoring(true)} className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100" disabled={restore.isPending}>
                   <UserCheck className="h-3.5 w-3.5" /> {t("Відновити")}
@@ -457,6 +463,12 @@ export default function WorkerDetail() {
             <InfoRow icon={Send} label="Telegram">
               <span className="flex flex-wrap items-center gap-2">
                 <InlineText value={w.telegramId ?? ""} placeholder={t("не приєднаний")} width="w-32" onSave={v => wpatch.mutate({ telegramId: v.trim() || null })} disabled={!canEdit} />
+                {/* @нік з бота (#48) — одразу відкриває чат з людиною; зʼявляється після її наступної дії в боті */}
+                {w.telegramId && w.telegramUsername && (
+                  <a href={`https://t.me/${w.telegramUsername}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700 hover:bg-sky-100" title={t("Відкрити чат у Telegram")}>
+                    <Send className="h-3 w-3" /> @{w.telegramUsername}
+                  </a>
+                )}
                 {w.isActive && !w.telegramId && canLifecycle && (
                   <button type="button" onClick={() => botInvite.mutate()} disabled={botInvite.isPending}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600 hover:bg-slate-100">
@@ -639,7 +651,8 @@ export default function WorkerDetail() {
           </div>
         </Modal>
       )}
-      {firing && <FireModal worker={{ fullName: w.fullName, telegramId: w.telegramId }} loading={fire.isPending} onClose={() => setFiring(false)} onFire={(offerReport, date) => fire.mutate({ offerReport, date })} />}
+      {transferring && <TransferModal worker={{ id: w.id, fullName: w.fullName, factoryId: w.factoryId }} factories={factories} companies={companies} canGenerate={can(me, "workerDocs")} onClose={() => setTransferring(false)} />}
+      {firing && <FireModal worker={{ fullName: w.fullName, telegramId: w.telegramId }} loading={fire.isPending} onClose={() => setFiring(false)} onFire={(offerReport, date, extra) => fire.mutate({ offerReport, date, ...extra })} />}
       {restoring && <RestoreWorkerModal worker={w} factories={factories} loading={restore.isPending} onClose={() => setRestoring(false)} onRestore={(factoryId, force, mistaken) => restore.mutate({ factoryId, force, mistaken })} />}
       {merging && <MergeWorkerModal worker={{ id: w.id, fullName: w.fullName }} onClose={() => setMerging(false)} />}
       {blacklisting && (
@@ -1230,7 +1243,13 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
     const r = lgForSuggest?.reasons.find(x => (x.code === "contract_missing" || x.code === "contract_expired") && typeof x.params?.factoryId === "number");
     return r ? (r.params!.factoryId as number) : undefined;
   })();
-  const [newFor, setNewFor] = useState<{ factoryId: number | null; companyId: number | null } | null>(null);
+  const [newFor, setNewFor] = useState<{ factoryId: number | null; companyId: number | null; dateFrom?: string } | null>(null);
+  // після «Перевести» (TransferModal) — одразу модалка нової умови на нову фабрику з дати переведення
+  useEffect(() => {
+    const h = (e: Event) => { const d = (e as CustomEvent<{ workerId: number; factoryId: number; companyId: number | null; dateFrom: string }>).detail; if (d?.workerId === workerId) setNewFor({ factoryId: d.factoryId, companyId: d.companyId, dateFrom: d.dateFrom }); };
+    window.addEventListener(GENERATE_CONTRACT_EVENT, h);
+    return () => window.removeEventListener(GENERATE_CONTRACT_EVENT, h);
+  }, [workerId]);
   const [importOpen, setImportOpen] = useState(false); // скан уже підписаної умови (бекфіл, 10.09.2026)
   const [importStdOpen, setImportStdOpen] = useState(false); // скани підписаного сталого пакета (весь або подокументно, 02.10.2026)
   const [annexFor, setAnnexFor] = useState<number | null>(null); // аннекс на продовження (з задачі «кінець умови»: ?open=annex:<contractId>)
@@ -1330,7 +1349,7 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
           defaultFactoryId={suggestedFactoryId ?? factoryId} onClose={() => setImportOpen(false)} onSaved={() => { inv(); setImportOpen(false); }} />
       )}
       {newFor && (
-        <GenerateDocumentsModal workerId={workerId} defaultFactoryId={newFor.factoryId} defaultCompanyId={newFor.companyId}
+        <GenerateDocumentsModal workerId={workerId} defaultFactoryId={newFor.factoryId} defaultCompanyId={newFor.companyId} defaultDateFrom={newFor.dateFrom}
           factories={factories} employers={employers}
           standardSigned={standardSigned}
           onClose={() => setNewFor(null)} onSaved={() => { inv(); setNewFor(null); }} />
@@ -2084,8 +2103,8 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 // кінець умови/комплекту типово = кінець поточного року (рішення власника 29.10.2026; іншу дату правлять руками)
 const endOfYearIso = (from?: string) => `${(from && /^\d{4}/.test(from) ? from.slice(0, 4) : String(new Date().getFullYear()))}-12-31`;
 
-function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, factories, employers, standardSigned, onClose, onSaved }: {
-  workerId: number; defaultFactoryId: number | null; defaultCompanyId?: number | null; factories: Factory[]; employers: EmployerRef[];
+function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, defaultDateFrom, factories, employers, standardSigned, onClose, onSaved }: {
+  workerId: number; defaultFactoryId: number | null; defaultCompanyId?: number | null; defaultDateFrom?: string; factories: Factory[]; employers: EmployerRef[];
   standardSigned: { companyId: number | null; dateTo: string | null }[];
   onClose: () => void; onSaved: () => void;
 }) {
@@ -2106,8 +2125,10 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   useEffect(() => {
     if (sel === "" || sel.includes(":")) return;
     const f = factories.find(x => String(x.id) === sel);
-    if (f?.multiFirm) setSel(employerValue(f.id, defaultCid ?? profile?.companyId ?? companies[0]?.id ?? null, factories));
-  }, [sel, profile?.companyId, companies.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    // чекаємо профіль (інакше перша фірма списку вигравала гонку), далі: фірма профілю → фірма САМОЇ фабрики →
+    // лише тоді перша зі списку (зголошення #60: умова на фабрику ESO вийшла на першу фірму списку)
+    if (f?.multiFirm && profile) setSel(employerValue(f.id, defaultCid ?? profile.companyId ?? f.companyId ?? companies[0]?.id ?? null, factories));
+  }, [sel, profile, companies.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const selOption = allOptions.find(o => o.value === sel);
   const factoryId = selOption ? String(selOption.factoryId) : "";
   const companyId = selOption?.companyId != null ? String(selOption.companyId) : "";
@@ -2116,10 +2137,10 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   // Рік-наперед за замовчуванням — лише для сталого пакету (ZUS/tax/PPK/BHP/
   // wniosek): факторі-пакет (Umowa, іноді разом з Regulamin) цілком легально
   // йде БЕЗ дат (дата роботи невідома заздалегідь) — не форсувати тут дефолт.
-  const [dateFrom, setDateFrom] = useState(defaultFactoryId ? "" : todayIso());
+  const [dateFrom, setDateFrom] = useState(defaultDateFrom ?? (defaultFactoryId ? "" : todayIso()));
   const [dateTo, setDateTo] = useState(endOfYearIso());
   // факторі-пакет: «Діє від» підставляється з першого робочого дня / дати працевлаштування (рішення 08.09.2026) — порожнє лишається дозволеним
-  const [dateTouched, setDateTouched] = useState(false);
+  const [dateTouched, setDateTouched] = useState(!!defaultDateFrom); // дата з переведення — не перебивати першим робочим днем
   useEffect(() => {
     if (dateTouched || !defaultFactoryId) return;
     const d = profile?.firstWorkDate ?? profile?.employmentStartDate ?? null;
@@ -2972,6 +2993,21 @@ function DocRow({ icon: Icon, label, subLabel, state, canLegal, companies, reque
   );
 }
 
+// Попередні документи того самого слоту (зголошення #46): слот показує один «найкращий» документ, решта
+// (старі powiadomienia, попередні візи/карти, минулі бадання) раніше не було видно взагалі — тепер за розгортанням.
+function SlotOlder({ count, children }: { count: number; children: React.ReactNode }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="border-b border-slate-50 last:border-0">
+      <button type="button" onClick={() => setOpen(o => !o)} className="flex w-full items-center gap-1 py-1 pl-10 pr-4 text-left text-xs text-slate-400 hover:text-slate-600">
+        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />} {t("ще {n} того самого типу", { n: count })}
+      </button>
+      {open && <div className="bg-slate-50/60 pl-6">{children}</div>}
+    </div>
+  );
+}
+
 // Секція «Документи»: фіксовані слоти + решта документів людини, що в слоти не потрапили;
 // один макет рядка на все. Порядок — паспорт, потім за станом (підтверджені вгорі), див. rank().
 function DocSlotList({ types, docs, companies, employers, nationality, requiresSanepid, globals, canLegal, onOpenDoc, onOpenEmpty, onAutoSubmit, onRequest, onHistory, onDelete, onVerify, onReject, onPreview, onSend, onScanCard, onScanPassport }: {
@@ -2994,6 +3030,26 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
   const notNeeded = isEuNationality(nationality);
   const requestTitle = t("Попросити подати");
 
+  // решта справжніх документів слоту (крім показаного) — рядками під ним за розгортанням (#46)
+  const withOlder = (key: string, pool: typeof items, codes: string[], state: DocRowState, label: string, row: React.ReactNode) => {
+    const shown = state.kind === "doc" ? state.doc.id : null;
+    const rest = pool.filter(it => it.type.code && codes.includes(it.type.code) && it.doc.status !== "missing" && it.doc.id !== shown)
+      .sort((a, b) => (b.doc.issuedAt ?? b.doc.expiresAt ?? "").localeCompare(a.doc.issuedAt ?? a.doc.expiresAt ?? "") || b.doc.id - a.doc.id);
+    if (!rest.length) return row;
+    return (
+      <Fragment key={key}>
+        {row}
+        <SlotOlder count={rest.length}>
+          {rest.map(it => (
+            <DocRow key={it.doc.id} icon={docTypeIcon(it.type.icon)} label={label} subLabel={it.type.name !== label ? it.type.name : undefined} state={otherDocState(it.doc, it.type, globals)}
+              canLegal={canLegal} companies={companies}
+              onEdit={onOpenDoc} onHistory={onHistory} onDelete={onDelete} onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} />
+          ))}
+        </SlotOlder>
+      </Fragment>
+    );
+  };
+
   // Слот з фіксованим типом (Paszport/Student/Powiadomienie/Badania/Sanepid):
   // «Запросити» завжди пропонує саме цей тип (і коли документ уже є — «попросити
   // свіжий скан»); «Додати» редагує наявний missing-рядок запиту, якщо такий є,
@@ -3007,12 +3063,12 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
     const uaCompany = code === "powiadomienie_ua" ? employers[0]?.companyId ?? null : undefined;
     const onAdd = () => (state.kind === "empty" && state.requestedDoc && !scanOnly) ? onOpenDoc(state.requestedDoc) : onOpenEmpty(type, undefined, uaCompany);
     const onAuto = code === "powiadomienie_ua" && onAutoSubmit ? () => onAutoSubmit(uaCompany ?? null) : undefined;
-    return { state, node: (
+    return { state, node: withOlder(code, items, [code], state, label, (
       <DocRow key={code} icon={docTypeIcon(type.icon)} label={label} state={state} canLegal={canLegal} companies={companies}
         requestCandidates={[type]} requestTitle={requestTitle}
         onAdd={scanOnly ? undefined : onAdd} onAuto={onAuto} onEdit={onOpenDoc} onRequest={onRequest} onHistory={onHistory} onDelete={onDelete}
         onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} onScan={onScan} scanTitle={scanTitle} />
-    ) };
+    )) };
   };
 
   // Слот ПО ФІРМІ (powiadomienie, рішення 20.09.2026): людина на двох фірмах має два документи —
@@ -3024,12 +3080,12 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
     const own = items.filter(it => it.doc.employerCompanyId === e.companyId || (e.primary && it.doc.employerCompanyId == null));
     const state = resolveDocSlot(own, [code], globals);
     const onAdd = () => (state.kind === "empty" && state.requestedDoc) ? onOpenDoc(state.requestedDoc) : onOpenEmpty(type, undefined, e.companyId);
-    return { state, node: (
+    return { state, node: withOlder(`${code}-${e.companyId}`, own, [code], state, label, (
       <DocRow key={`${code}-${e.companyId}`} icon={docTypeIcon(type.icon)} label={label} subLabel={e.source === "shift" ? `${e.companyName} · ${t("з явок")}` : e.source === "contract" ? `${e.companyName} · ${t("з умови")}` : e.companyName} state={state} canLegal={canLegal} companies={companies}
         requestCandidates={[type]} requestTitle={requestTitle}
         onAdd={onAdd} onAuto={onAutoSubmit ? () => onAutoSubmit(e.companyId) : undefined} onEdit={onOpenDoc} onRequest={onRequest} onHistory={onHistory} onDelete={onDelete}
         onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} />
-    ) };
+   )) };
   };
 
   // Слот з кількома можливими типами (Karta pobytu/Zezwolenie): тип не
@@ -3052,12 +3108,12 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
       const matching = slotTypes.filter(ty => typeMatchesNationality(ty, nationality));
       candidates = matching.length ? matching : slotTypes;
     }
-    return { state, node: (
+    return { state, node: withOlder(key, items, state.kind === "notneeded" ? [] : codes, state, label, (
       <DocRow key={key} icon={icon} label={label} subLabel={subLabel} state={state} canLegal={canLegal} companies={companies}
         requestCandidates={candidates} requestTitle={requestTitle}
         onAdd={state.kind !== "notneeded" ? onAdd : undefined} onEdit={onOpenDoc} onRequest={onRequest} onHistory={onHistory} onDelete={onDelete}
         onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} onScan={state.kind !== "notneeded" ? onScan : undefined} />
-    ) };
+   )) };
   };
 
   const otherDocs = [...docs]
@@ -3486,6 +3542,8 @@ function WorkerBankAccounts({ workerId }: { workerId: number }) {
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [iban, setIban] = useState("");
+  const me = useMe();
+  const canManage = can(me, "editData") || can(me, "advances") || can(me, "workerPay"); // як BANK_RW на сервері (#53)
   const { data: rows = [], isLoading } = useQuery<{ id: number; iban: string; source: string; isPrimary: boolean }[]>({
     queryKey: ["worker-bank-accounts", workerId], queryFn: () => get(`/workers/${workerId}/bank-accounts`),
   });
@@ -3511,25 +3569,25 @@ function WorkerBankAccounts({ workerId }: { workerId: number }) {
               <span className="text-[10px] uppercase text-slate-400">{r.source === "auto" ? t("авто") : r.source === "questionnaire" ? t("з анкети") : t("ручна")}</span>
               {r.isPrimary ? (
                 <Badge color="green">{t("основний")}</Badge>
-              ) : (
+              ) : canManage && (
                 <button className="rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-emerald-50 hover:text-emerald-700"
                   onClick={() => setPrimary.mutate(r.id)} disabled={setPrimary.isPending}>
                   {t("зробити основним")}
                 </button>
               )}
-              <button className="ml-auto rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+              {canManage && <button className="ml-auto rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                 onClick={async () => { if (await confirm({ title: t("Видалити рахунок?"), danger: true, confirmText: t("Видалити") })) remove.mutate(r.id); }}>
                 <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              </button>}
             </div>
           ))}
           {!rows.length && <div className="px-4 pt-2 text-sm text-slate-400">{t("Рахунків ще немає — підтягнуться з зарплатних переказів або додай вручну.")}</div>}
-          <div className="flex items-center gap-2 px-4 py-2">
+          {canManage && <div className="flex items-center gap-2 px-4 py-2">
             <Input value={iban} onChange={e => setIban(e.target.value)} placeholder="PL00 0000…" className="w-72" />
             <Button variant="secondary" className="px-2 py-1 text-xs" disabled={iban.replace(/\W/g, "").length < 15 || add.isPending} onClick={() => add.mutate()}>
               <Plus className="h-3.5 w-3.5" /> {t("Додати")}
             </Button>
-          </div>
+          </div>}
         </div>
       )}
     </Section>
@@ -4347,6 +4405,79 @@ function FireDateRow({ workerId, firedAt, readOnly }: { workerId: number; firedA
   );
 }
 
+// «Перевести на іншу фабрику» (#58/#63/#55, 04.12.2026): POST /workers/:id/transfer — нова фабрика з дати,
+// стара закінчується днем раніше (умови закриваються, документи звільнення по фабриці — задачею). Після
+// успіху відкривається модалка генерації нової умови (подія GENERATE_CONTRACT_EVENT → блок «Умови»).
+const GENERATE_CONTRACT_EVENT = "grafik:generate-contract";
+type TransferResponse = { transfer: { planned: boolean; date: string; lastDay: string; toFactoryId: number; companyId: number | null; closedContracts: number; removedEntries: number } };
+function TransferModal({ worker, factories, companies, canGenerate, onClose }: { worker: { id: number; fullName: string; factoryId: number | null }; factories: Factory[]; companies: Company[]; canGenerate: boolean; onClose: () => void }) {
+  const t = useT();
+  const qc = useQueryClient();
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const { data: extra = [] } = useQuery<WorkerFactory[]>({ queryKey: ["worker-factories", worker.id], queryFn: () => get(`/workers/${worker.id}/factories`) });
+  const nameOf = (id: number) => factories.find(f => f.id === id)?.name ?? extra.find(r => r.factoryId === id)?.factoryName ?? `#${id}`;
+  // звідки: фабрики, де людина працює зараз (основна + чинні додаткові)
+  const fromOptions: { id: number; name: string }[] = [
+    ...(worker.factoryId != null ? [{ id: worker.factoryId, name: nameOf(worker.factoryId) }] : []),
+    ...extra.filter(r => r.factoryId !== worker.factoryId && !(r.validTo && r.validTo < today)).map(r => ({ id: r.factoryId, name: `${r.factoryName ?? `#${r.factoryId}`}${r.companyName ? ` · ${r.companyName}` : ""}` })),
+  ];
+  const [from, setFrom] = useState<string>(worker.factoryId != null ? String(worker.factoryId) : "");
+  const mine = new Set(fromOptions.map(o => o.id));
+  // куди: «Фабрика · фірма» одним рядком (мультифірмова — по рядку на кожну нашу фірму), без фабрик, де людина вже є
+  const toOptions = employerOptions([...factories].filter(f => !mine.has(f.id)).sort((a, b) => a.name.localeCompare(b.name, "pl")), companies);
+  const [to, setTo] = useState("");
+  const [date, setDate] = useState(today);
+  const target = toOptions.find(o => o.value === to);
+  const lastDay = date ? new Date(new Date(`${date}T12:00:00`).getTime() - 86400000).toLocaleDateString("sv-SE") : "";
+  const save = useMutation({
+    mutationFn: () => post<TransferResponse>(`/workers/${worker.id}/transfer`, { fromFactoryId: Number(from), toFactoryId: target!.factoryId, companyId: target!.companyId, date }),
+    onSuccess: r => {
+      for (const k of ["worker", "workers", "worker-changes", "worker-contracts", "worker-legality", "tasks"]) qc.invalidateQueries({ queryKey: [k] });
+      qc.invalidateQueries({ queryKey: ["worker-factories", worker.id] });
+      const tr = r.transfer;
+      toast.success(tr.planned ? t("Переведення заплановано: остання зміна на старій фабриці — {d}", { d: fmtDocDate(tr.lastDay) }) : t("Переведено на {name}", { name: nameOf(tr.toFactoryId) }),
+        { description: tr.planned ? undefined : t("Закрито умов: {c} · прибрано нерозісланих змін: {e}", { c: tr.closedContracts, e: tr.removedEntries }) });
+      onClose();
+      if (canGenerate) window.dispatchEvent(new CustomEvent(GENERATE_CONTRACT_EVENT, { detail: { workerId: worker.id, factoryId: tr.toFactoryId, companyId: tr.companyId, dateFrom: tr.date } }));
+    },
+    onError: (e: any) => toast.error(e.message),
+  });
+  return (
+    <Modal open onClose={onClose} title={t("Перевести {name} на іншу фабрику", { name: worker.fullName })}>
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{t("З фабрики")}</span>
+            <Select value={from} onChange={e => setFrom(e.target.value)}>
+              {fromOptions.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
+            </Select>
+          </label>
+          <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{t("На фабрику · фірма")}</span>
+            <Select value={to} onChange={e => setTo(e.target.value)}>
+              <option value="">{t("— виберіть —")}</option>
+              {toOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </Select>
+          </label>
+        </div>
+        <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{t("Перший день на новій фабриці")}</span>
+          <input type="date" value={date} onChange={e => setDate(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm" />
+        </label>
+        <ul className="list-disc space-y-1 rounded-lg border border-slate-200 bg-slate-50 py-2 pl-7 pr-3 text-xs text-slate-600">
+          <li>{t("Остання зміна на старій фабриці — {d}; її умови закриються цією датою, нерозісланий графік після неї прибереться", { d: lastDay ? fmtDocDate(lastDay) : "—" })}</li>
+          <li>{t("Нова фабрика стане основною (якщо переводите з основної), фірма — за новою фабрикою")}</li>
+          <li>{t("Документи по старій умові (zaświadczenie, wypowiedzenie) прийдуть задачею — нічого не надсилається само")}</li>
+          <li>{t("ZUS: виреєстрування (ZWUA) — лише якщо змінюється фірма")}</li>
+          <li>{canGenerate ? t("Одразу після збереження відкриється вікно нової умови на нову фабрику") : t("Нову умову на нову фабрику генерує той, хто має право на документи")}</li>
+        </ul>
+        {date > today && <p className="text-xs text-amber-700">{t("Дата в майбутньому: до неї людина лишається на старій фабриці, переведення спрацює автоматично")}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
+          <Button loading={save.isPending} disabled={!from || !target || !date} onClick={() => save.mutate()}><ArrowRightLeft className="h-4 w-4" /> {t("Перевести")}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function TerminationRow({ workerId, date, factoryId, primaryFactoryId, factories, readOnly }: { workerId: number; date: string | null; factoryId: number | null; primaryFactoryId: number | null; factories: Factory[]; readOnly?: boolean }) {
   const t = useT();
   const qc = useQueryClient();
@@ -4851,7 +4982,8 @@ function ChangesTimeline({ workerId, canUndo }: { workerId: number; canUndo?: bo
       if (k === "payoutMethod") return v === "reka" ? t("Готівка") : v;
       return fmtVal(v, t);
     }
-    if (field === "factoryId" || field === "factoryEnded" || field === "factoryAdded") return factories.find(f => String(f.id) === v)?.name ?? v;
+    if (field === "fireNote") return v === "notStarted" ? t("Не приступив до роботи") : v; // нотатка — вільний текст, як є
+    if (field === "factoryId" || field === "factoryEnded" || field === "factoryAdded" || field === "transfer") return factories.find(f => String(f.id) === v)?.name ?? v;
     if (field === "terminationDate") return v.replace(/ @(\d+)$/, (_m, id) => ` · ${factories.find(f => String(f.id) === id)?.name ?? `#${id}`}`);
     if (field === "positionId") return positions.find(p => String(p.id) === v)?.name ?? v;
     // «self 2026-08-20..2026-09-03 @13» / «firma @13» (services/selfTransport.ts journalSelfTransport):
@@ -4881,7 +5013,7 @@ function ChangesTimeline({ workerId, canUndo }: { workerId: number; canUndo?: bo
             {!!c.skippedLocked?.length && <span className="rounded bg-amber-50 px-1.5 text-xs text-amber-700">🔒 {c.skippedLocked.map(s => s.month).join(", ")}</span>}
             <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-slate-400">
               {c.adminName ?? (isQField(c.field) ? t("працівник") : "—")} · {new Date(c.createdAt).toLocaleDateString("uk-UA")}
-              {canUndo && !isQField(c.field) && !["fired", "restored", "fireUndone", "selfTransport", "merged", "fireDate"].includes(c.field) && (
+              {canUndo && !isQField(c.field) && !["fired", "restored", "fireUndone", "selfTransport", "merged", "fireDate", "fireNote", "transfer"].includes(c.field) && (
                 <button type="button"
                   title={t("Видалити зміну: значення повернеться до попереднього, сводні перерахуються, запис зникне з історії")}
                   onClick={async () => {

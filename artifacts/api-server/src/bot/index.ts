@@ -133,6 +133,14 @@ bot.use(async (ctx, next) => {
       const d = (await db.select({ id: driversTable.id, username: driversTable.username }).from(driversTable).where(eq(driversTable.telegramId, tid)))[0];
       if (d && d.username !== uname) await db.update(driversTable).set({ username: uname }).where(eq(driversTable.id, d.id));
     }
+    // @нік працівника для лінка t.me у профілі (#48). Без кешу в памʼяті: один запит по унікальному індексу,
+    // що нічого не пише, коли значення те саме (is distinct from) чи профілю з цим Telegram немає. Кеш тут уже
+    // був помилкою — Telegram привʼязують/перепривʼязують посеред сесії, і нік губився б (ревʼю agy 04.12).
+    if (ctx.from && ctx.chat?.type === "private") {
+      const cur = ctx.from.username ?? null;
+      await db.update(workersTable).set({ telegramUsername: cur })
+        .where(and(eq(workersTable.telegramId, String(ctx.from.id)), sql`${workersTable.telegramUsername} is distinct from ${cur}`));
+    }
   } catch { /* never block on bookkeeping */ }
   return next();
 });
@@ -141,9 +149,11 @@ bot.use(async (ctx, next) => {
 // хендлерів (вони не кличуть next); чужі стани пропускає далі через next() ────
 registerInvoiceScan(bot as any);
 registerPassportScan(bot as any);
+// тижневий облік: відмітки зміни + рапорт за тиждень (до загальних hears/on). Стоїть ПЕРЕД пропусками:
+// його текстовий стан має побачити кнопку меню першим і скинутись — hears «Мої пропуски» далі не кличе next
+const weeklyHours = registerWeeklyHours(bot as any, workerMenuFor);
 // «🚫 Мої пропуски» + пояснення пропуску з довідками — теж до загальних хендлерів
 registerWorkerAbsences(bot as any, workerMenuFor);
-const weeklyHours = registerWeeklyHours(bot as any, workerMenuFor); // тижневий облік: відмітки зміни + рапорт за тиждень (до загальних hears/on)
 // відповіді на запит «підтверди години фабрики» (кнопки; пояснення текстом — у загальному bot.on("text"))
 registerFactoryHoursAck(bot as any, {
   menuFor: workerMenuFor,
@@ -326,7 +336,7 @@ bot.start(async (ctx) => {
             return ctx.reply("❌ Цей Telegram уже прив'язаний до іншого працівника. Зверніться до адміністратора.\n❌ This Telegram is already linked to another worker — please contact your administrator.");
           }
           // Bind + burn the token (single-use): the link stops working once claimed.
-          await db.update(workersTable).set({ telegramId: tid, inviteCode: null }).where(eq(workersTable.id, w.id));
+          await db.update(workersTable).set({ telegramId: tid, telegramUsername: ctx.from.username ?? null, inviteCode: null }).where(eq(workersTable.id, w.id));
         }
         // No language yet (fresh bind) → ask it first; the greeting comes in it (setlang).
         if (!w.language) {
@@ -3831,7 +3841,8 @@ bot.on("text", async (ctx) => {
         clearState(tid);
         return ctx.reply(tb(al, "❌ Цей Telegram ID уже прив'язаний до іншого працівника."), managementMenu(al));
       }
-      await db.update(workersTable).set({ telegramId: newTid }).where(eq(workersTable.id, match.id));
+      // чужий Telegram = чужий @нік: скидаємо, бот запише актуальний при наступній дії людини
+      await db.update(workersTable).set({ telegramId: newTid, ...(newTid !== match.telegramId ? { telegramUsername: null } : {}) }).where(eq(workersTable.id, match.id));
       clearState(tid);
       return ctx.reply(tb(al, "✅ *{name}* прив'язаний до Telegram `{id}`", { name: mdSafe(match.fullName), id: newTid }), { parse_mode: "Markdown", ...managementMenu(al) });
     } else {

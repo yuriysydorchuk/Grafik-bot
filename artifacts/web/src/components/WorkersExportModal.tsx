@@ -24,7 +24,7 @@ type Field = { key: string; header: string; label: string; group: Group; type: F
 type Cond = { k: string; op: string; v?: string | string[] | null };
 type CondGroup = { and: Cond[] };
 type Catalog = { fields: Field[]; defaults: string[]; ops: Record<FieldType, string[]> };
-type Preview = { count: number; docs: number; contracts: number; workersWithFiles: number; columns: { key: string; header: string; label: string }[]; rows: (string | number)[][]; ids: number[] };
+type Preview = { count: number; rowCount?: number; docs: number; contracts: number; workersWithFiles: number; columns: { key: string; header: string; label: string }[]; rows: (string | number)[][]; ids: number[] };
 type Preset = { name: string; kind: Kind; mode: Mode; companyIds: number[]; cities: string[]; factoryIds: number[]; positionIds: number[]; q: string; groups: CondGroup[]; cols: string[] | null; docTypeIds: number[]; withContracts: boolean };
 
 const GROUP_LABEL: Record<Group, string> = { base: "Основне", work: "Робота", legal: "Легалізація", anketa: "Анкета", umowa: "Умова", docs: "Документи" };
@@ -299,7 +299,7 @@ export function WorkersExportModal({ onClose, initial }: {
           <div className="mb-1 flex flex-wrap items-center gap-2 text-sm text-slate-600">
             <Badge color={preview?.count ? "green" : "slate"}>{t("Людей: {n}", { n: preview?.count ?? "…" })}</Badge>
             {kind === "docs" && preview && <Badge color="blue">{t("Файлів: {n} · з умовами: {c} · людей з файлами: {w}", { n: preview.docs, c: preview.contracts, w: preview.workersWithFiles })}</Badge>}
-            {preview && preview.count > preview.rows.length && <span className="text-xs text-slate-400">{t("показано перших {n}", { n: preview.rows.length })}</span>}
+            {preview && (preview.rowCount ?? preview.count) > preview.rows.length && <span className="text-xs text-slate-400">{t("показано перших {n}", { n: preview.rows.length })}</span>}
             {isFetching && <Spinner />}
           </div>
           <div className="max-h-72 overflow-auto rounded-xl border border-slate-200">
@@ -310,7 +310,7 @@ export function WorkersExportModal({ onClose, initial }: {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {preview.rows.map((r, i) => (
-                    <tr key={preview.ids[i] ?? i} className="hover:bg-slate-50">
+                    <tr key={`${preview.ids[i] ?? "r"}-${i}`} className="hover:bg-slate-50">
                       {r.map((v, j) => <td key={j} className="max-w-[18rem] truncate whitespace-nowrap px-2 py-1 text-slate-700" title={String(v)}>{preview.columns[j]?.key === "fullName" ? <a href={`/workers/${preview.ids[i]}`} target="_blank" rel="noreferrer" className="font-medium text-red-700 hover:underline">{String(v)}</a> : String(v)}</td>)}
                     </tr>
                   ))}

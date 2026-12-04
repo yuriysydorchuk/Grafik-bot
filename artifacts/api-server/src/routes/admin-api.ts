@@ -601,6 +601,8 @@ router.patch("/workers/:id", RW, async (req, res) => {
       if (holder && holder.id !== id) return fail(res, 400, `Telegram ID вже привʼязаний до ${holder.fullName} (№${holder.workerCode ?? holder.id}${holder.isActive ? "" : ", звільнений"})`);
     }
     patch.telegramId = tgId;
+    // інший Telegram = чужий @нік: скидаємо, бот запише актуальний при наступній дії людини
+    if (tgId !== (before?.telegramId ?? null)) patch.telegramUsername = null;
   }
   if (workerCode !== undefined) {
     const code = strOrNull(workerCode);
@@ -766,6 +768,23 @@ router.post("/workers/:id/assign-factory", LIFECYCLE, async (req, res) => {
   ok(res, stripWorkerEcho(w, req));
 });
 
+// Переведення на іншу фабрику (#58/#63/#55, 04.12.2026) — services/workerTransfer.ts: нова фабрика з дати,
+// стара закінчується днем раніше (одразу або плановим виповідзенням по фабриці). Скоуп-адмін — лише
+// між фабриками свого доступу. Нову умову генерують окремо (веб відкриває модалку одразу після).
+router.post("/workers/:id/transfer", LIFECYCLE, async (req, res) => {
+  const id = Number(req.params.id);
+  const b = req.body ?? {};
+  const from = Number(b.fromFactoryId), to = Number(b.toFactoryId);
+  if (!Number.isInteger(from) || from <= 0 || !Number.isInteger(to) || to <= 0) return fail(res, 400, "Виберіть фабрики");
+  const trScope = (req as AuthedRequest).admin?.scope;
+  if (trScope && !(factoryInScope(trScope, from) && factoryInScope(trScope, to))) return fail(res, 403, "Перевести можна лише між фабриками вашого доступу");
+  const companyId = b.companyId == null || b.companyId === "" ? null : Number(b.companyId);
+  const { transferWorker } = await import("../services/workerTransfer");
+  const r = await transferWorker({ workerId: id, fromFactoryId: from, toFactoryId: to, companyId, date: String(b.date ?? ""), adminId: (req as AuthedRequest).admin?.adminId ?? null });
+  if (!r.ok) return fail(res, 400, r.error);
+  ok(res, { ...stripWorkerEcho(r.worker, req), transfer: { planned: r.planned, date: r.date, lastDay: r.lastDay, toFactoryId: r.toFactoryId, companyId: r.companyId, closedContracts: r.closedContracts, removedEntries: r.removedEntries } });
+});
+
 // Дата звільнення вже звільненого — services/workerFire.ts changeFireDate (22.10.2026)
 router.put("/workers/:id/fire-date", LIFECYCLE, async (req, res) => {
   const { changeFireDate } = await import("../services/workerFire");
@@ -792,19 +811,22 @@ router.post("/workers/:id/fire", LIFECYCLE, async (req, res) => {
     if (cur && cur.factoryId == null) return fail(res, 400, "У профілю немає фабрики — спершу призначте фабрику, тоді звільняйте");
   }
   const { fireWorker } = await import("../services/workerFire");
-  const r = await fireWorker({ workerId: id, date: rawDate || null, adminId: (req as AuthedRequest).admin?.adminId ?? null, source: "web" });
+  // нотатка до звільнення й «не приступив до роботи» (зголошення #50) — services/workerFire.ts
+  const fireNote = typeof (req.body ?? {}).note === "string" ? String(req.body.note) : null;
+  const notStarted = (req.body ?? {}).notStarted === true;
+  const r = await fireWorker({ workerId: id, date: rawDate || null, adminId: (req as AuthedRequest).admin?.adminId ?? null, source: "web", note: fireNote, notStarted });
   if (!r.ok) return fail(res, 400, r.error);
   const w = r.worker;
   // Farewell report: on the scheduler's request the leaver gets inline month
   // buttons in the bot (entry stays valid 30 days after firing).
   let reportOffered = false;
-  if (offerReport && w?.telegramId) {
+  if (offerReport && !notStarted && w?.telegramId) {
     try {
       const { farewellReportMonths, sendReportOffer } = await import("../bot/notify");
       reportOffered = await sendReportOffer(w.id, { months: await farewellReportMonths(w.id), textKey: "report.firedOffer" });
     } catch (e) { logger.error({ err: e }, "farewell report offer failed"); }
   }
-  ok(res, { ...stripWorkerEcho(w, req), reportOffered });
+  ok(res, { ...stripWorkerEcho(w, req), reportOffered, ...(notStarted ? { notStarted: true, annulledContracts: r.annulledContracts ?? 0, cancelledHireTasks: r.cancelledHireTasks ?? 0, zwuaNeeded: !!r.zwuaNeeded } : {}) });
 });
 
 // Виповідзення: запланована дата звільнення (null = скасувати). Дата ≤ сьогодні звільняє
@@ -1412,6 +1434,7 @@ router.get("/workers/:id", WORKERS_RO, async (req, res) => {
     list.map(i => ({ id: i.id, factoryId, factoryName: facMap.get(factoryId)?.name ?? null, since: i.since, until: i.until })));
   ok(res, {
     id: w.id, fullName: w.fullName, workerCode: w.workerCode, telegramId: w.telegramId,
+    telegramUsername: w.telegramId ? w.telegramUsername : null, // @нік з бота — лінк t.me у профілі
     signupLink: await workerSignupInfo(w.signupLinkId), // «хто привів» (персональний лінк рекрутера) — null, якщо реєстрація не за ним
     factoryCodes: facCodes.map(c => ({ factoryId: c.factoryId, factoryName: facMap.get(c.factoryId)?.name ?? null, code: c.code })),
     factoryId: w.factoryId, factoryName: w.factoryId ? (facMap.get(w.factoryId)?.name ?? null) : null,
@@ -1805,7 +1828,10 @@ router.get("/workers/:id/bank-accounts", async (req, res) => {
     .orderBy(desc(workerBankAccountsTable.id));
   ok(res, rows);
 });
-router.post("/workers/:id/bank-accounts", RW, async (req, res) => {
+// Керувати рахунками може й той, хто веде залічки або бачить ЗП у профілі (зголошення #53/#59/#62, рішення
+// власника 04.12.2026): офіс-менеджер без editData діставав 403 на видиме поле «додати рахунок»
+const BANK_RW = requireAnyCap("editData", "advances", "workerPay");
+router.post("/workers/:id/bank-accounts", BANK_RW, async (req, res) => {
   const workerId = Number(req.params.id);
   const iban = String(req.body?.iban ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (iban.length < 15) return fail(res, 400, "IBAN закороткий");
@@ -1818,7 +1844,7 @@ router.post("/workers/:id/bank-accounts", RW, async (req, res) => {
     ok(res, row);
   } catch { fail(res, 400, "Цей IBAN уже привʼязаний (можливо, до іншого працівника)"); }
 });
-router.post("/worker-bank-accounts/:id/primary", RW, async (req, res) => {
+router.post("/worker-bank-accounts/:id/primary", BANK_RW, async (req, res) => {
   const id = Number(req.params.id);
   const [acc] = await db.select().from(workerBankAccountsTable).where(eq(workerBankAccountsTable.id, id));
   if (!acc) return fail(res, 404, "Не знайдено");
@@ -1829,7 +1855,7 @@ router.post("/worker-bank-accounts/:id/primary", RW, async (req, res) => {
   });
   ok(res, { ok: true });
 });
-router.delete("/worker-bank-accounts/:id", RW, async (req, res) => {
+router.delete("/worker-bank-accounts/:id", BANK_RW, async (req, res) => {
   await db.delete(workerBankAccountsTable).where(eq(workerBankAccountsTable.id, Number(req.params.id)));
   ok(res, { ok: true });
 });

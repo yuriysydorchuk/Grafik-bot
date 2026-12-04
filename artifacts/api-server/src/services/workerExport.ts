@@ -111,6 +111,9 @@ const matchesQ = (q: string, fullName: string, ...vals: (string | null | undefin
   return words.every(w => hay.includes(w));
 };
 
+/** Фірма умови: явна на умові, інакше фірма її фабрики. */
+const firmOfContract = (c: { companyId: number | null; factoryCompanyId: number | null }): number | null => c.companyId ?? c.factoryCompanyId ?? null;
+
 /** Завантажити й відфільтрувати працівників (скоуп адміна — у SELECT). */
 export async function loadExportRows(f: ExportFilters, scope: AdminScope | null | undefined): Promise<ExportRow[]> {
   const today = warsawDateStr();
@@ -181,39 +184,56 @@ export async function loadExportRows(f: ExportFilters, scope: AdminScope | null 
   const out: ExportRow[] = [];
   for (const w of workers) {
     const fac = w.factoryId != null ? facById.get(w.factoryId) : undefined;
-    const coId = w.companyId ?? fac?.companyId ?? null;
+    const profileCo = w.companyId ?? fac?.companyId ?? null;
     const status: ExportRow["status"] = w.doNotHire ? "blacklist" : w.isActive ? "active" : "fired";
     const cache = lgOf.get(w.id);
     const eff = effectiveView({ legalStatus: w.legalStatus, isStudent: w.isStudent }, cache ? { overall: cache.overall, derivedLegalStatus: cache.derivedLegalStatus, legacyMismatchKind: cache.legacyMismatchKind ?? "none" } : null);
     const bd = dstr(w.birthDate);
     const under26 = bd ? isUnder26(bd) : !!w.under26;
     const student = !!eff.isStudent;
-    const um = contracts.find(c => c.workerId === w.id && c.factoryId != null && isUmowa(c.id) && (coId == null || (c.companyId ?? c.factoryCompanyId) === coId)) ?? null;
-    const extras = (extraOf.get(w.id) ?? []).filter(e => e.factoryId !== w.factoryId);
+    const umowy = contracts.filter(c => c.workerId === w.id && c.factoryId != null && isUmowa(c.id));
+    const profileExtras = (extraOf.get(w.id) ?? []).filter(e => e.factoryId !== w.factoryId);
     const q = qOf.get(w.id) ?? null;
     const docs = docsOf.get(w.id) ?? [];
     const pd = docs.find(d => d.code === "passport" && d.status === "present");
+    // Фільтр фірми (#52, 04.12.2026): людина йде окремим рядком на КОЖНУ вибрану фірму, з якою має живу
+    // umowę, а не лише на фірму профілю (людина на двох фірмах випадала з вибірки другої). Рядок «чужої»
+    // для профілю фірми несе фабрику й умову цієї фірми. Без фільтра — один рядок по фірмі профілю, як було.
+    // скоуп-адміну «чужу» фірму дає лише умова на фабриці його скоупу
+    const firmUmowy = scope ? umowy.filter(c => factoryInScope(scope, c.factoryId!)) : umowy;
+    const firmIds: (number | null)[] = f.companyIds.length
+      ? [...new Set([profileCo, ...firmUmowy.map(firmOfContract)])].filter(id => id != null && f.companyIds.includes(id))
+      : [profileCo];
+    for (const coId of firmIds) {
+    const own = coId === profileCo;
+    const um = (own ? umowy : firmUmowy).find(c => coId == null || firmOfContract(c) === coId) ?? null;
+    const firmFacIds = own ? [] : [...new Set(firmUmowy.filter(c => firmOfContract(c) === coId).map(c => c.factoryId!))];
+    const rowFacId = own ? w.factoryId : firmFacIds[0] ?? null;
+    const rowFac = own ? fac : rowFacId != null ? facById.get(rowFacId) : undefined;
+    // у режимі «по фірмах» рядок фірми профілю не тягне додаткові фабрики ІНШОЇ фірми (вони — у її рядку)
+    const ownExtras = f.companyIds.length ? profileExtras.filter(e => { const ec = e.companyId ?? facById.get(e.factoryId)?.companyId ?? null; return ec == null || ec === coId; }) : profileExtras;
+    const extraIds = own ? ownExtras.map(e => e.factoryId) : firmFacIds.slice(1);
     const row: ExportRow = {
       id: w.id, fullName: w.fullName, firstName: w.firstName, middleName: w.middleName, lastName: w.lastName, gratyfikantName: w.gratyfikantName,
       code: w.workerCode, gender: w.gender, birthDate: bd, nationality: w.nationality, pesel: w.pesel ?? null, language: w.language,
       telegram: !!w.telegramId, status, firedAt: dstr(w.firedAt), firstWorkDate: dstr(w.firstWorkDate), employmentStartDate: dstr(w.employmentStartDate), createdAt: dstr(w.createdAt),
       doNotHireReason: w.doNotHireReason, terminationDate: dstr(w.terminationDate),
       companyId: coId, companyName: coId != null ? coById.get(coId)?.name ?? null : null,
-      factoryId: w.factoryId, factoryName: fac?.name ?? null, city: fac?.city ?? null, factoryCompanyName: fac?.companyId != null ? coById.get(fac.companyId)?.name ?? null : null,
-      extraFactories: extras.map(e => facById.get(e.factoryId)?.name ?? `#${e.factoryId}`), extraFactoryIds: extras.map(e => e.factoryId),
+      factoryId: rowFacId, factoryName: rowFac?.name ?? null, city: rowFac?.city ?? null, factoryCompanyName: rowFac?.companyId != null ? coById.get(rowFac.companyId)?.name ?? null : null,
+      extraFactories: extraIds.map(id => facById.get(id)?.name ?? `#${id}`), extraFactoryIds: extraIds,
       positionName: w.positionId != null ? posById.get(w.positionId)?.name ?? null : null,
-      kzisCode: (w.factoryId != null && w.positionId != null ? facPosKzis.get(`${w.factoryId}-${w.positionId}`) : null) || fac?.uaKzisCode || (w.positionId != null ? posById.get(w.positionId)?.kzisCode : null) || null,
+      kzisCode: (rowFacId != null && w.positionId != null ? facPosKzis.get(`${rowFacId}-${w.positionId}`) : null) || rowFac?.uaKzisCode || (w.positionId != null ? posById.get(w.positionId)?.kzisCode : null) || null,
       legalStatus: normalizeProfileLegal(w.legalStatus) ?? w.legalStatus, effectiveLegalStatus: eff.legalStatus, legalSource: eff.legalSource,
       student, stud26: student && under26,
       legality: cache ? { overall: cache.overall, stay: cache.stay, work: cache.work, nextExpiryAt: dstr(cache.nextExpiryAt) } : null,
       umowa: um ? {
         status: um.status, dateFrom: dstr(um.dateFrom), dateTo: dstr(um.dateTo), signedAt: dstr(um.signedAt), companySignedAt: dstr(um.companySignedAt), sentAt: dstr(um.sentAt),
-        factoryName: um.factoryName, companyName: (um.companyId ?? um.factoryCompanyId) != null ? coById.get((um.companyId ?? um.factoryCompanyId)!)?.name ?? null : null,
+        factoryName: um.factoryName, companyName: firmOfContract(um) != null ? coById.get(firmOfContract(um)!)?.name ?? null : null,
         payoutMethod: um.payoutMethod, expired: !!um.dateTo && dstr(um.dateTo)! < today, terminationDate: dstr(um.terminationDate), terminationBy: um.terminationBy,
       } : null,
-      contracts: contracts.filter(c => c.workerId === w.id && c.factoryId != null && isUmowa(c.id)).map(c => ({
+      contracts: umowy.map(c => ({
         status: c.status, dateFrom: dstr(c.dateFrom), dateTo: dstr(c.dateTo), factoryName: c.factoryName,
-        companyName: (c.companyId ?? c.factoryCompanyId) != null ? coById.get((c.companyId ?? c.factoryCompanyId)!)?.name ?? null : null,
+        companyName: firmOfContract(c) != null ? coById.get(firmOfContract(c)!)?.name ?? null : null,
         concludedAt: dstr(c.companySignedAt) ?? dstr(c.signedAt),
       })),
       q, passport: q?.passportNumber || pd ? { number: q?.passportNumber || pd?.number || null, issuedAt: dstr(q?.passportIssuedAt) || pd?.issuedAt || null, expiresAt: dstr(q?.passportExpiresAt) || pd?.expiresAt || null } : null,
@@ -222,10 +242,9 @@ export async function loadExportRows(f: ExportFilters, scope: AdminScope | null 
     // ── фільтри ──
     if (f.ids.length) { if (!f.ids.includes(w.id)) continue; } // вибрані явно — незалежно від режиму
     else if (f.mode !== "all" && status !== f.mode) continue;
-    if (f.factoryIds.length && !(w.factoryId != null && f.factoryIds.includes(w.factoryId)) && !extras.some(e => f.factoryIds.includes(e.factoryId))) continue;
-    if (f.companyIds.length && !(coId != null && f.companyIds.includes(coId))) continue;
+    if (f.factoryIds.length && !(rowFacId != null && f.factoryIds.includes(rowFacId)) && !extraIds.some(id => f.factoryIds.includes(id))) continue;
     if (f.positionIds.length && !(w.positionId != null && f.positionIds.includes(w.positionId))) continue;
-    if (f.cities.length && !(fac?.city && f.cities.includes(fac.city))) continue;
+    if (f.cities.length && !(rowFac?.city && f.cities.includes(rowFac.city))) continue;
     if (f.gender && w.gender !== f.gender) continue;
     if (f.telegram && (f.telegram === "yes") !== row.telegram) continue;
     if (f.legal) {
@@ -268,6 +287,7 @@ export async function loadExportRows(f: ExportFilters, scope: AdminScope | null 
     if (f.docNumber && !docs.some(d => contains(d.number, f.docNumber))) continue;
     if (f.q && !matchesQ(f.q, w.fullName, w.workerCode, w.gratyfikantName, w.firstName, w.lastName)) continue;
     out.push(row);
+    }
   }
   return out;
 }
@@ -627,18 +647,26 @@ const extOf = (fileName: string | null, mime: string | null, fallback: string) =
   return fallback;
 };
 
-export interface DocsZipOptions { docTypeIds: number[]; includeContracts: boolean; scope?: AdminScope | null; factoryIds?: number[] }
+// companyIds — фільтр фірми вибірки (#52): рядок = людина×фірма, тож у теку фірми йдуть лише її умови й
+// документи «по фірмі» (employer_company_id); особисті документи — у кожну
+export interface DocsZipOptions { docTypeIds: number[]; includeContracts: boolean; scope?: AdminScope | null; factoryIds?: number[]; companyIds?: number[] }
+const firmSplit = (opts: DocsZipOptions) => !!opts.companyIds?.length;
 
 /** Скільки файлів поїде (превʼю в модалці). */
 export async function countDocsForZip(rows: ExportRow[], opts: DocsZipOptions): Promise<{ docs: number; contracts: number; workersWithFiles: number }> {
   const ids = rows.map(r => r.id);
   if (!ids.length) return { docs: 0, contracts: 0, workersWithFiles: 0 };
-  const withFile = rows.flatMap(r => r.docs.filter(d => d.hasFile && (!opts.docTypeIds.length || (d.typeId != null && opts.docTypeIds.includes(d.typeId)))).map(() => r.id));
-  // умови — лише фабрик у скоупі адміна (як lookupAllowed для /contracts/:id/files; ревʼю codex 28.10.2026)
-  const contracts = (opts.includeContracts ? await db.select({ workerId: contractsTable.workerId, factoryId: contractsTable.factoryId }).from(contractsTable)
-    .innerJoin(contractFilesTable, eq(contractFilesTable.contractId, contractsTable.id))
+  const split = firmSplit(opts);
+  const withFile = rows.flatMap(r => r.docs.filter(d => d.hasFile && (!opts.docTypeIds.length || (d.typeId != null && opts.docTypeIds.includes(d.typeId)))
+    && (!split || d.employerCompanyId == null || d.employerCompanyId === r.companyId)).map(() => r.id));
+  // масовий ZIP — умови лише фабрик у скоупі адміна (ревʼю codex 28.10.2026); перегляд ОКРЕМОЇ умови своєї людини
+  // дозволений і на чужій фабриці (lookup contractRead, #55) — на пакетне вивантаження це не поширюємо
+  const all = (opts.includeContracts ? await db.select({ workerId: contractsTable.workerId, factoryId: contractsTable.factoryId, companyId: contractsTable.companyId, factoryCompanyId: factoriesTable.companyId }).from(contractsTable)
+    .innerJoin(contractFilesTable, eq(contractFilesTable.contractId, contractsTable.id)).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
     .where(and(inArray(contractsTable.workerId, ids), eq(contractsTable.status, "signed"))) : [])
     .filter(c => !opts.scope || c.factoryId == null || factoryInScope(opts.scope, c.factoryId));
+  // рядок = людина (або людина×фірма при фільтрі фірми) — файл умови рахується в кожному рядку, куди ляже
+  const contracts = split ? rows.flatMap(r => all.filter(c => c.workerId === r.id && firmOfContract(c) === r.companyId)) : all;
   const ws = new Set([...withFile, ...contracts.map(c => c.workerId)]);
   return { docs: withFile.length, contracts: contracts.length, workersWithFiles: ws.size };
 }
@@ -662,6 +690,7 @@ export async function streamDocsZip(rows: ExportRow[], opts: DocsZipOptions, res
   const typeById = new Map(types.map(t => [t.id, t]));
   const files = (opts.includeContracts && ids.length ? await db.select({
     workerId: contractsTable.workerId, contractId: contractsTable.id, factoryId: contractsTable.factoryId, dateFrom: contractsTable.dateFrom, factoryName: factoriesTable.name,
+    companyId: contractsTable.companyId, factoryCompanyId: factoriesTable.companyId,
     title: contractFilesTable.title, signedPath: contractFilesTable.signedPath, sortOrder: contractFilesTable.sortOrder,
   }).from(contractsTable).innerJoin(contractFilesTable, eq(contractFilesTable.contractId, contractsTable.id)).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
     .where(and(inArray(contractsTable.workerId, ids), eq(contractsTable.status, "signed"))) : [])
@@ -674,6 +703,7 @@ export async function streamDocsZip(rows: ExportRow[], opts: DocsZipOptions, res
   zip.on("error", (err: Error) => { logger.error({ err }, "docs zip failed"); if (!res.headersSent) res.status(500).end(); else res.end(); });
   zip.pipe(res);
   let added = 0;
+  const split = firmSplit(opts);
   for (const r of rows) {
     const person = safeName(nameCaps(r.fullName));
     let facIds = [...new Set([...(r.factoryId != null ? [r.factoryId] : []), ...r.extraFactoryIds])];
@@ -685,6 +715,7 @@ export async function streamDocsZip(rows: ExportRow[], opts: DocsZipOptions, res
     const uniq = (name: string) => { let n = name, i = 2; while (used.has(n.toLowerCase())) { const e = path.extname(name); n = `${name.slice(0, name.length - e.length)} (${i++})${e}`; } used.add(n.toLowerCase()); return n; };
     for (const d of docs.filter(x => x.workerId === r.id)) {
       if (!d.filePath) continue;
+      if (split && d.employerCompanyId != null && d.employerCompanyId !== r.companyId) continue;
       const abs = safeAbs(d.filePath);
       if (!abs) { logger.warn({ docId: d.id, filePath: d.filePath }, "docs zip: path outside uploads root blocked"); continue; }
       if (!fs.existsSync(abs)) { logger.warn({ docId: d.id, filePath: d.filePath }, "docs zip: file missing on disk"); continue; }
@@ -696,6 +727,7 @@ export async function streamDocsZip(rows: ExportRow[], opts: DocsZipOptions, res
     }
     for (const f of files.filter(x => x.workerId === r.id)) {
       if (!f.signedPath) continue;
+      if (split && firmOfContract(f) !== r.companyId) continue;
       const abs = safeAbs(f.signedPath);
       if (!abs) { logger.warn({ contractId: f.contractId, signedPath: f.signedPath }, "docs zip: path outside uploads root blocked"); continue; }
       if (!fs.existsSync(abs)) { logger.warn({ contractId: f.contractId, signedPath: f.signedPath }, "docs zip: contract file missing on disk"); continue; }

@@ -107,11 +107,16 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
       .filter(f => !settings.legacyBefore || (dateStr(f.firedAt) ?? "") >= settings.legacyBefore);
     // «ZWUA вже є» = ZWUA саме ЦЬОГО звільнення (zusPairs.zwuaCoversFiring): старий ZWUA людини, яку взяли
     // знову й звільнили вдруге, нову задачу не гасить (зголошення #16). Пари — одним запитом на всіх.
-    const { loadZusPairsMany, zwuaCoversFiring } = await import("./zusPairs");
+    const { loadZusPairsMany, zwuaCoversFiring, openRegistrations } = await import("./zusPairs");
     const firedZus = await loadZusPairsMany(fired.map(f => f.id));
+    // звільнення «не приступив до роботи» (#50, журнал fireNote=notStarted): людину не зголошували — виреєстровувати
+    // нікого; задача потрібна лише за чинного зголошення (її одразу ставить fireWorker → startZwuaOnly)
+    const notStarted = new Set(fired.length ? (await db.select({ workerId: workerChangesTable.workerId, d: workerChangesTable.effectiveDate }).from(workerChangesTable)
+      .where(and(inArray(workerChangesTable.workerId, fired.map(f => f.id)), eq(workerChangesTable.field, "fireNote"), eq(workerChangesTable.oldValue, "notStarted")))).map(r => `${r.workerId}:${String(r.d)}`) : []);
     for (const f of fired) {
       const fireDate = dateStr(f.firedAt)!;
       if (zwuaCoversFiring(firedZus.get(f.id) ?? [], { fireDate, companyId: null })) continue;
+      if (notStarted.has(`${f.id}:${fireDate}`) && !openRegistrations(firedZus.get(f.id) ?? [], null).length) continue;
       const due = addDaysStr(fireDate, lead);
       const { zwuaTaskDescription } = await import("./terminationFlow");
       out.push({ sourceKey: `zwua:${f.id}`, rule: "termination_zus", title: `Виреєструвати з ZUS (ZWUA): ${f.fullName}`, description: await zwuaTaskDescription(f.id, fireDate, null), priority: diffDays(due, today) < 0 ? "urgent" : "high", dueAt: due,

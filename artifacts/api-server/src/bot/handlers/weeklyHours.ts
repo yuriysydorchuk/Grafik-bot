@@ -14,7 +14,7 @@ import { setState, getState, clearState } from "../state";
 import { getWorker } from "../roles";
 import { t, trAll, asLang, dayShort, type Lang } from "../i18n";
 import { mdSafe } from "../display";
-import { cancelKb } from "../menus";
+import { cancelKb, WORKER_MENU_TEXTS } from "../menus";
 import { notifyByType, notifyAbsentWorker } from "../notify";
 import {
   getLog, startLog, endLog, markAbsent, sendEndPrompt, startPickRange, endPickRange, timeOptions, wallHHMM, shiftTimeOn, shiftLabel,
@@ -293,6 +293,9 @@ export function registerWeeklyHours(bot: Telegraf, menuFor: MenuFor) {
     const d = st.data; const lang = asLang(d.lang);
     const text = ctx.message.text.trim();
     if (trAll("hr.cancel").includes(text) || trAll("menu.back").includes(text)) return next(); // глобальне «Скасувати»
+    // кнопка меню посеред рапорту (стан лишився від старого запиту, а клавіатура — вже меню): раніше вона
+    // читалась як «години» → «Вкажіть число годин…» і меню не працювало, доки не скасуєш (04.12.2026)
+    if (WORKER_MENU_TEXTS.has(text)) { clearState(tid); return next(); }
     if (st.action === S_PHOTO) return ctx.reply(t(lang, "report.needPhoto"), { parse_mode: "Markdown", ...cancelKb(lang) });
     const hours = parseFloat(text.replace(",", ".").replace(/[^\d.]/g, ""));
     if (!Number.isFinite(hours) || hours < 0 || hours > 120) return ctx.reply(t(lang, "wkr.badTotal"));

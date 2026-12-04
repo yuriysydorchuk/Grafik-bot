@@ -28,7 +28,9 @@ const dayOf = (d: string) => DAYS[((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) 
 
 before(() => { if (hasTestDb) ensureUploadDirs(); });
 beforeEach(async () => { if (hasTestDb) { await resetDb(); await ensureAutoRules(); } });
-after(async () => { if (hasTestDb) { await closeBrowser(); await closeDb(); } });
+// фоновий ланцюжок документів останнього тесту ще може запускати Chromium — без паузи він стартував уже ПІСЛЯ
+// closeBrowser і тримав процес живим (файл «зависав» після зелених тестів; 04.12.2026)
+after(async () => { if (hasTestDb) { await new Promise(r => setTimeout(r, 2500)); await closeBrowser(); await closeDb(); } });
 
 async function seed(sameCompany = false) {
   const sig = (k: string) => `<div style="width:200px;height:60px;border:1px dashed #999;">{%${k}%}</div>`;

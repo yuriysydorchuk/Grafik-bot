@@ -19,6 +19,7 @@ const FILES = requireAnyCap("editData", "workerDocs", "legalization");
 const canAnketa = (req: AuthedRequest) => hasCap(req.admin?.role, req.admin?.caps, "workerDocs");
 
 const zipOpts = (q: Record<string, unknown>, scope?: AdminScope | null) => ({
+  companyIds: parseExportFilters(q).companyIds,
   docTypeIds: String(q.docTypeIds ?? "").split(",").map(Number).filter(n => Number.isInteger(n) && n > 0),
   includeContracts: q.contracts === "1" || q.contracts === "true",
   scope: scope ?? null,
@@ -48,7 +49,7 @@ router.get("/workers/export/preview", LIST, async (req, res) => {
   const files = await countDocsForZip(rows, zipOpts(q, (req as AuthedRequest).admin?.scope));
   const cols = await resolveCols(colKeys(q), canAnketa(req as AuthedRequest));
   const limit = Math.max(1, Math.min(500, Number(q.limit) || 200));
-  res.json({ count: rows.length, ...files, columns: cols.map(c => ({ key: c.key, header: c.header, label: c.label })), rows: renderCells(rows.slice(0, limit), cols), ids: rows.slice(0, limit).map(r => r.id) });
+  res.json({ count: new Set(rows.map(r => r.id)).size, rowCount: rows.length, ...files, columns: cols.map(c => ({ key: c.key, header: c.header, label: c.label })), rows: renderCells(rows.slice(0, limit), cols), ids: rows.slice(0, limit).map(r => r.id) });
 });
 
 router.get("/workers/export/xlsx", LIST, async (req, res) => {

@@ -1,7 +1,7 @@
 import { Markup } from "telegraf";
 import { db, factoriesTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
-import { t, tb, type Lang } from "./i18n";
+import { t, tb, trAll, type Lang } from "./i18n";
 
 // Пункти меню фільтруються за capability адміна (opts.* — див. adminMenuFor у
 // ./roles, єдине джерело правди, звідки ці прапорці рахуються). Дефолт кожного
@@ -135,4 +135,8 @@ export const workerMenuFor = async (worker?: { factoryId?: number | null } | nul
 // Клавіатура стану вводу: лише «✖️ Скасувати» (глобальний hears повертає в меню).
 // Стани вводу НЕ прибирають клавіатуру (removeKeyboard) — інакше покинутий діалог
 // лишає людину без меню до /start (правило CLAUDE.md; аудит 02.10.2026).
+// Кнопки меню працівника / «Скасувати» будь-якою мовою: текстовий стан діалогу не має приймати їх за ввід —
+// стан скидається, а натискання йде далі до звичайного хендлера кнопки.
+export const WORKER_MENU_KEYS = ["hr.cancel", "menu.schedule", "menu.availability", "menu.factoryInfo", "menu.myHours", "menu.absence", "menu.myAbsences", "menu.myInfo", "menu.referral", "menu.report", "menu.advance", "menu.language"];
+export const WORKER_MENU_TEXTS = new Set(WORKER_MENU_KEYS.flatMap(k => trAll(k)));
 export const cancelKb = (lang: Lang) => Markup.keyboard([[t(lang, "hr.cancel")]]).resize();

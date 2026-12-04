@@ -116,11 +116,39 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
   } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id }, "termination documents failed"); }
 }
 
+// Лише задача(-і) ZWUA, без документів звільнення — звільнення «не приступив» (#50), коли людину ВЖЕ зголосили
+// до ZUS: умови анульовано, zaświadczenie/wypowiedzenie не потрібні, але виреєструвати треба. По фірмі зголошення.
+export async function startZwuaOnly(worker: Worker, fireDate: string, actorAdminId: number | null, companyIds: (number | null)[]): Promise<number> {
+  let n = 0;
+  // ключ — як у startTerminationFlow: одна фірма → zwua:<worker> (той самий, що в нічного синку — без дубля),
+  // кілька → по задачі на фірму
+  const perCompany = companyIds.length > 1;
+  for (const companyId of companyIds) {
+    const zwuaKey = perCompany && companyId != null ? `zwua:${worker.id}:${companyId}` : `zwua:${worker.id}`;
+    const [ex] = await db.select({ id: tasksTable.id, status: tasksTable.status }).from(tasksTable).where(eq(tasksTable.sourceKey, zwuaKey));
+    if (ex && OPEN_STATUSES.includes(ex.status as any)) continue;
+    // закрита задача попереднього звільнення тримає unique source_key — звільняємо його (як hireRegistration)
+    if (ex) await db.update(tasksTable).set({ sourceKey: `${zwuaKey}:${ex.id}` }).where(eq(tasksTable.id, ex.id));
+    const [co] = companyId != null ? await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId)) : [undefined];
+    const coLabel = companyId != null ? (co?.name ?? `фірма #${companyId}`) : null;
+    await createTask({
+      kind: "task", title: `Виреєструвати з ZUS (ZWUA${coLabel ? `, ${coLabel}` : ""}): ${worker.fullName}`,
+      description: `⚠ Не приступив до роботи, але зголошення до ZUS уже внесене — потрібне виреєстрування.\n${await zwuaTaskDescription(worker.id, fireDate, companyId)}`,
+      priority: "high", dueAt: addDaysStr(fireDate, 7), assigneeAdminId: await resolveAssignee({ factoryId: null, ruleCode: "termination_zus" }),
+      workerId: worker.id, factoryId: worker.factoryId, source: "auto:termination_zus", sourceKey: zwuaKey,
+      autoParams: { workerName: worker.fullName, fireDate, docTypeCode: "zus_zwua", notStarted: true, ...(companyId != null ? { companyId } : {}) },
+      checklist: normalizeChecklist([{ id: "", text: `Подати ZUS ZWUA (Płatnik / PUE ZUS)${coLabel ? ` — ${coLabel}` : ""}`, done: false }, { id: "", text: "Внести підтвердження ZWUA в профіль", done: false, auto: "entered" }]),
+    }, actorAdminId);
+    n++;
+  }
+  return n;
+}
+
 // Виповідзення ПО ФАБРИЦІ (11.09.2026, після workerFire.endWorkerAtFactory): людина лишається
 // активною на решті фабрик. Документи — лише по умовах цієї фабрики; ZUS ZWUA — по фірмі
 // (contracts.company_id ?? фірма фабрики) і лише якщо в людини не лишається чинної підписаної
 // умови з тією самою фірмою на інших фабриках (ключ zwua:<worker>:<company>).
-export async function startFactoryEndFlow(worker: Worker, factoryId: number, endDate: string, actorAdminId: number | null, earlyContractIds: number[] = []): Promise<void> {
+export async function startFactoryEndFlow(worker: Worker, factoryId: number, endDate: string, actorAdminId: number | null, earlyContractIds: number[] = [], opts: { continuesCompanyId?: number | null } = {}): Promise<void> {
   const legacyBefore = (await loadTaskSettings()).legacyBefore;
   if (!(legacyBefore && endDate < legacyBefore)) {
     const ended = await db.select({ companyId: sql<number | null>`coalesce(${contractsTable.companyId}, ${factoriesTable.companyId})` })
@@ -128,6 +156,9 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
       .where(and(eq(contractsTable.workerId, worker.id), eq(contractsTable.factoryId, factoryId), eq(contractsTable.status, "signed"), sql`${contractsTable.data}->>'_endedAtFactory' = ${endDate}`));
     const { eventContractIds } = await import("./contractEndDocs");
     for (const companyId of new Set(ended.map(r => r.companyId).filter((x): x is number => x != null))) {
+      // переведення на іншу фабрику ТІЄЇ Ж фірми (workerTransfer.ts): людина лишається в платника — ZWUA не потрібна,
+      // хоча нова умова ще не підписана
+      if (opts.continuesCompanyId != null && companyId === opts.continuesCompanyId) continue;
       const remaining = await db.select({ id: contractsTable.id })
         .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
         .where(and(eq(contractsTable.workerId, worker.id), eq(contractsTable.status, "signed"), ne(contractsTable.factoryId, factoryId),

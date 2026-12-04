@@ -64,8 +64,8 @@ export default function Workers() {
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["workers"] });
   const fire = useMutation({
-    mutationFn: (v: { id: number; offerReport: boolean; date?: string }) => post<{ reportOffered?: boolean }>(`/workers/${v.id}/fire`, { offerReport: v.offerReport, date: v.date }),
-    onSuccess: (r) => { invalidate(); setFiring(null); toast.success(t("Працівника звільнено"), { description: r?.reportOffered ? t("Пропозицію здати рапорт надіслано в бот") : undefined }); },
+    mutationFn: (v: { id: number; offerReport: boolean; date?: string } & FireExtra) => post<FireResponse>(`/workers/${v.id}/fire`, { offerReport: v.offerReport, date: v.date, note: v.note, notStarted: v.notStarted }),
+    onSuccess: (r) => { invalidate(); setFiring(null); toast.success(t("Працівника звільнено"), { description: fireToastText(r, t) }); },
     onError: (e: any) => toast.error(e.message),
   });
   const restore = useMutation({
@@ -273,7 +273,7 @@ export default function Workers() {
 
       {(adding || edit) && <WorkerModal worker={edit} factories={factories} companies={companies} isOwner={isOwner} onClose={() => { setAdding(false); setEdit(null); }} onSaved={() => { invalidate(); setAdding(false); setEdit(null); }} />}
 
-      {firing && <FireModal worker={firing} loading={fire.isPending} onClose={() => setFiring(null)} onFire={(offerReport, date) => fire.mutate({ id: firing.id, offerReport, date })} />}
+      {firing && <FireModal worker={firing} loading={fire.isPending} onClose={() => setFiring(null)} onFire={(offerReport, date, extra) => fire.mutate({ id: firing.id, offerReport, date, ...extra })} />}
 
       {restoreAsk && (
         <Modal open onClose={() => setRestoreAsk(null)} title={t("Відновити працівника?")}>
@@ -429,21 +429,48 @@ function NewWorkerLinksModal({ onClose }: { onClose: () => void }) {
 
 // Firing confirm with the "offer a farewell report" option: the leaver gets inline
 // month buttons in the bot and can submit within 30 days after firing.
-export function FireModal({ worker, loading, onClose, onFire }: { worker: { fullName: string; telegramId: string | null }; loading: boolean; onClose: () => void; onFire: (offerReport: boolean, date: string) => void }) {
+// Зголошення #50: нотатка до звільнення (журнал `fireNote`) і «не приступив до роботи» — умови анулюються,
+// задачі зголошення до ZUS скасовуються, документів звільнення немає (services/workerFire.ts fireNotStarted).
+export type FireExtra = { note?: string; notStarted?: boolean };
+export type FireResponse = { reportOffered?: boolean; notStarted?: boolean; annulledContracts?: number; cancelledHireTasks?: number; zwuaNeeded?: boolean };
+export function fireToastText(r: FireResponse | undefined, t: (s: string, v?: Record<string, string | number>) => string): string | undefined {
+  if (r?.notStarted) return [
+    t("умов анульовано: {n}", { n: r.annulledContracts ?? 0 }),
+    r.cancelledHireTasks ? t("задач зголошення скасовано: {n}", { n: r.cancelledHireTasks }) : null,
+    r.zwuaNeeded ? t("людину вже зголошено до ZUS — створено задачу виреєстрування") : null,
+  ].filter(Boolean).join(" · ");
+  return r?.reportOffered ? t("Пропозицію здати рапорт надіслано в бот") : undefined;
+}
+export function FireModal({ worker, loading, onClose, onFire }: { worker: { fullName: string; telegramId: string | null }; loading: boolean; onClose: () => void; onFire: (offerReport: boolean, date: string, extra: FireExtra) => void }) {
   const t = useT();
   const [offerReport, setOfferReport] = useState(!!worker.telegramId);
   const [date, setDate] = useState(new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" }));
+  const [notStarted, setNotStarted] = useState(false);
+  const [note, setNote] = useState("");
+  const canReport = !!worker.telegramId && !notStarted;
   return (
     <Modal open onClose={onClose} title={t("Звільнити {name}?", { name: worker.fullName })}>
       <div className="space-y-4">
         <p className="text-sm text-slate-600">{t("Працівник стане неактивним і не потраплятиме в графік.")}</p>
         <label className="block text-sm"><span className="mb-1 block text-xs text-slate-500">{t("Дата звільнення (можна минулим числом)")}</span><input type="date" value={date} onChange={e => setDate(e.target.value)} className="rounded-lg border border-slate-200 px-2 py-1 text-sm" /></label>
-        <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${worker.telegramId ? "border-slate-200" : "border-slate-100 bg-slate-50 opacity-60"}`}>
-          <input type="checkbox" className="mt-0.5" disabled={!worker.telegramId} checked={offerReport} onChange={e => setOfferReport(e.target.checked)} />
+        <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${notStarted ? "border-amber-300 bg-amber-50" : "border-slate-200"}`}>
+          <input type="checkbox" className="mt-0.5" checked={notStarted} onChange={e => setNotStarted(e.target.checked)} />
+          <span>
+            <span className="font-medium text-slate-700">{t("Не приступив до роботи")}</span>
+            <span className="block text-xs text-slate-500">{t("Людина оформилась, але не вийшла жодного дня: умови анулюються, задачі зголошення до ZUS скасовуються, документи звільнення не створюються")}</span>
+          </span>
+        </label>
+        <label className="block text-sm">
+          <span className="mb-1 block text-xs text-slate-500">{notStarted ? t("Нотатка — що сталося (обовʼязково)") : t("Нотатка до звільнення (необовʼязково)")}</span>
+          <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={500} className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm" placeholder={t("напр. не вийшов на першу зміну, на звʼязок не виходить")} />
+        </label>
+        <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${canReport ? "border-slate-200" : "border-slate-100 bg-slate-50 opacity-60"}`}>
+          <input type="checkbox" className="mt-0.5" disabled={!canReport} checked={offerReport && canReport} onChange={e => setOfferReport(e.target.checked)} />
           <span>
             <span className="font-medium text-slate-700">{t("Запропонувати здати рапорт у боті")}</span>
             <span className="block text-xs text-slate-500">
-              {worker.telegramId
+              {notStarted ? t("не приступив — рапорту немає")
+                : worker.telegramId
                 ? t("Працівник отримає кнопку «здати рапорт» за відпрацьований місяць — діє 30 днів")
                 : t("працівник не підключений до бота")}
             </span>
@@ -451,7 +478,7 @@ export function FireModal({ worker, loading, onClose, onFire }: { worker: { full
         </label>
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-          <Button variant="danger" loading={loading} disabled={!date} onClick={() => onFire(offerReport && !!worker.telegramId, date)}>
+          <Button variant="danger" loading={loading} disabled={!date || (notStarted && !note.trim())} onClick={() => onFire(offerReport && canReport, date, { note: note.trim() || undefined, notStarted: notStarted || undefined })}>
             <UserX className="h-4 w-4" /> {t("Звільнити")}
           </Button>
         </div>

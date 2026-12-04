@@ -12,7 +12,7 @@
 import { db, workersTable, workerChangesTable, contractsTable, scheduleEntriesTable, scheduleWeeksTable, workerFactoriesTable, factoriesTable } from "@workspace/db";
 import type { Worker } from "@workspace/db";
 import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
-import { entryDateStr } from "../lib/dates";
+import { entryDateStr, addDaysStr } from "../lib/dates";
 import { logger } from "../lib/logger";
 
 const warsawToday = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
@@ -23,8 +23,37 @@ export type FireOpts = {
   date?: string | null;          // YYYY-MM-DD, дозволено минулим числом; без дати — сьогодні
   adminId: number | null;        // хто звільнив (журнал); null = крон
   source: "web" | "bot" | "cron" | "hours";
+  note?: string | null;          // нотатка до звільнення → журнал `fireNote` (зголошення #50)
+  // «Не приступив до роботи» (#50): людина оформилась, але не вийшла жодного дня. Умови цього найму
+  // АНУЛЮЮТЬСЯ (cancelled), а не закриваються датою; задачі «зголосити до ZUS» скасовуються; документи
+  // звільнення (zaświadczenie / wypowiedzenie) не створюються; ZWUA — лише якщо людину вже зголосили.
+  notStarted?: boolean;
 };
-export type FireResult = { ok: true; worker: Worker; removedEntries: number; closedContracts: number } | { ok: false; error: string };
+export type FireResult =
+  | { ok: true; worker: Worker; removedEntries: number; closedContracts: number; annulledContracts?: number; cancelledHireTasks?: number; zwuaNeeded?: boolean }
+  | { ok: false; error: string };
+
+const NOT_STARTED_LIVE = ["draft", "pending_approval", "approved", "sent", "viewed", "worker_signed", "signed"];
+
+// Підтверджена робота в межах поточного найму (після останнього повернення): явка present або день >0 год
+// у файлі фабрики. Розіслана минула зміна без відмітки — ще не факт (людина могла не прийти).
+async function confirmedWorkDate(workerId: number): Promise<string | null> {
+  const { restoredSince } = await import("./firstWorkDate");
+  const { factoryHoursTable } = await import("@workspace/db");
+  const floor = (await restoredSince([workerId])).get(workerId) ?? null;
+  let min: string | null = null;
+  const take = (d: string) => { if (floor && d < floor) return; if (!min || d < min) min = d; };
+  const present = await db.select({ day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
+    .from(scheduleEntriesTable).innerJoin(scheduleWeeksTable, eq(scheduleEntriesTable.weekId, scheduleWeeksTable.id))
+    .where(and(eq(scheduleEntriesTable.workerId, workerId), eq(scheduleEntriesTable.status, "present")));
+  for (const r of present) take(entryDateStr(String(r.weekStart), r.day));
+  const hours = await db.select({ days: factoryHoursTable.days }).from(factoryHoursTable).where(eq(factoryHoursTable.workerId, workerId));
+  for (const h of hours) for (const [d, v] of Object.entries((h.days ?? {}) as Record<string, number | Record<string, number>>)) {
+    const sum = typeof v === "object" && v ? Object.values(v).reduce((a, x) => a + (Number(x) || 0), 0) : Number(v);
+    if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d) && sum > 0) take(d);
+  }
+  return min;
+}
 
 // Дата звільнення ВЖЕ звільненого (22.10.2026, власник: «останній робочий день — це і є день
 // звільнення»; раніше дату можна було задати лише в момент звільнення — Okafor звільнили
@@ -105,13 +134,27 @@ export async function fireWorker(opts: FireOpts): Promise<FireResult> {
   if (!w.isActive) return { ok: false, error: "Профіль уже неактивний" };
   const fireDate = isDate(opts.date) ? opts.date : warsawToday();
   const firedAt = new Date(`${fireDate}T12:00:00`);
+  const note = typeof opts.note === "string" ? opts.note.trim().slice(0, 500) : "";
+  const notStarted = !!opts.notStarted;
+  if (notStarted) {
+    if (!note) return { ok: false, error: "Для «не приступив» потрібна нотатка — що сталося" };
+    const worked = await confirmedWorkDate(w.id);
+    if (worked) return { ok: false, error: `У людини є підтверджена робота (перший день ${worked}) — «не приступив» не підходить, звільніть звичайним способом` };
+  }
 
   const [fired] = await db.update(workersTable)
-    .set({ isActive: false, status: "fired", firedAt, terminationDate: null, terminationFactoryId: null })
+    // не приступив → «перший робочий день» (міг стати з розісланої, але невідпрацьованої зміни) знімається:
+    // від нього рахуються обовʼязки роботодавця (powiadomienie), яких тут не виникло
+    .set({ isActive: false, status: "fired", firedAt, terminationDate: null, terminationFactoryId: null, ...(notStarted ? { firstWorkDate: null } : {}) })
     .where(eq(workersTable.id, w.id)).returning();
   await db.insert(workerChangesTable).values({
     workerId: w.id, field: "fired", oldValue: "active", newValue: "fired", effectiveDate: fireDate, adminId: opts.adminId,
   }).catch(err => logger.error({ err }, "worker change journal failed"));
+  if (note || notStarted) await db.insert(workerChangesTable).values({
+    workerId: w.id, field: "fireNote", oldValue: notStarted ? "notStarted" : null, newValue: note || null, effectiveDate: fireDate, adminId: opts.adminId,
+  }).catch(err => logger.error({ err }, "worker change journal failed"));
+
+  if (notStarted) return fireNotStarted(fired!, fireDate, note, opts);
 
   // чинні умови закриваються датою звільнення (date_to порожнє або пізніше за дату) — саме вони
   // «раніше кінця» → wypowiedzenie від працівника (terminationFlow → contractEndDocs)
@@ -137,6 +180,54 @@ export async function fireWorker(opts: FireOpts): Promise<FireResult> {
   import("./terminationFlow").then(m => m.startTerminationFlow(fired!, fireDate, opts.adminId, closed.map(c => c.id))).catch(err => logger.warn({ err: String(err), workerId: w.id }, "termination flow failed"));
   logger.info({ workerId: w.id, fireDate, source: opts.source, adminId: opts.adminId, removedEntries: toRemove.length, closedContracts: closed.length }, "worker fired");
   return { ok: true, worker: fired!, removedEntries: toRemove.length, closedContracts: closed.length };
+}
+
+// Хвіст звільнення «не приступив» (#50): анулювати умови цього найму, прибрати нерозісланий графік, скасувати
+// задачі «зголосити до ZUS»; ZWUA — лише якщо зголошення вже внесене (тоді людину треба виреєструвати).
+async function fireNotStarted(fired: Worker, fireDate: string, note: string, opts: FireOpts): Promise<FireResult> {
+  const { tasksTable } = await import("@workspace/db");
+  const { restoredSince } = await import("./firstWorkDate");
+  const floor = (await restoredSince([fired.id])).get(fired.id) ?? null; // умови попереднього найму не чіпаємо
+  const annulled = await db.update(contractsTable)
+    .set({
+      status: "cancelled", declineReason: `не приступив до роботи: ${note}`, updatedAt: new Date(),
+      data: sql`coalesce(${contractsTable.data}, '{}'::jsonb) || jsonb_build_object('_annulledNotStarted', ${fireDate}::text, '_statusBeforeAnnul', ${contractsTable.status}::text)`,
+    })
+    .where(and(eq(contractsTable.workerId, fired.id), inArray(contractsTable.status, NOT_STARTED_LIVE),
+      or(isNull(contractsTable.dateTo), sql`${contractsTable.dateTo} >= ${fireDate}::date`),
+      // ДУЖКИ обовʼязкові: and() drizzle не бере сирий sql у дужки, і «… or …» без них розірвав би весь WHERE
+      // (зачепив би умови ІНШИХ працівників) — ревʼю codex/agy 04.12.2026
+      floor ? sql`(coalesce(${contractsTable.generatedAt}, ${contractsTable.signedAt}) is null or coalesce(${contractsTable.generatedAt}, ${contractsTable.signedAt}) >= ${floor}::date)` : undefined))
+    .returning({ id: contractsTable.id });
+
+  const future = await db.select({ id: scheduleEntriesTable.id, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
+    .from(scheduleEntriesTable).innerJoin(scheduleWeeksTable, eq(scheduleEntriesTable.weekId, scheduleWeeksTable.id))
+    .where(and(eq(scheduleEntriesTable.workerId, fired.id), eq(scheduleEntriesTable.status, "scheduled"), isNull(scheduleEntriesTable.sentAt), sql`${scheduleWeeksTable.weekStart} >= ${fireDate}::date - interval '6 days'`));
+  const toRemove = future.filter(e => entryDateStr(String(e.weekStart), e.day) > fireDate).map(e => e.id);
+  if (toRemove.length) await db.delete(scheduleEntriesTable).where(inArray(scheduleEntriesTable.id, toRemove));
+
+  // задачі «зголосити нового працівника» — зголошувати нікого; ключ звільняємо суфіксом (source_key unique)
+  const hire = await db.update(tasksTable)
+    .set({ status: "cancelled", completedAt: new Date(), completedById: opts.adminId, resolutionNote: `не приступив до роботи: ${note}`, sourceKey: sql`${tasksTable.sourceKey} || ':ns:' || ${tasksTable.id}::text`, updatedAt: new Date() })
+    .where(and(eq(tasksTable.workerId, fired.id), eq(tasksTable.source, "auto:hire_zus"), inArray(tasksTable.status, ["open", "in_progress", "review"])))
+    .returning({ id: tasksTable.id });
+
+  // уже зголошений до ZUS (є чинне зголошення) → виреєструвати все одно треба
+  let zwuaNeeded = false;
+  try {
+    const { loadZusPairs, openRegistrations } = await import("./zusPairs");
+    const open = openRegistrations(await loadZusPairs(fired.id), null);
+    if (open.length) {
+      zwuaNeeded = true;
+      const { startZwuaOnly } = await import("./terminationFlow");
+      await startZwuaOnly(fired, fireDate, opts.adminId, [...new Set(open.map(r => r.companyId))]);
+    }
+  } catch (err) { logger.warn({ err: String(err), workerId: fired.id }, "not-started ZWUA check failed"); }
+
+  import("./tasks").then(m => m.workerTrigger("worker_fired", fired)).catch(() => {});
+  import("./documentEvents").then(m => m.workerLegalityChanged(fired.id)).catch(() => {});
+  logger.info({ workerId: fired.id, fireDate, source: opts.source, adminId: opts.adminId, annulled: annulled.length, hireTasks: hire.length, zwuaNeeded }, "worker fired — not started");
+  return { ok: true, worker: fired, removedEntries: toRemove.length, closedContracts: 0, annulledContracts: annulled.length, cancelledHireTasks: hire.length, zwuaNeeded };
 }
 
 // Фабрики, де людина працює станом на дату: основна (workers.factory_id) + додаткові
@@ -180,6 +271,20 @@ export async function endWorkerAtFactory(opts: FactoryEndOpts): Promise<FactoryE
     return r.ok ? { ok: true, worker: r.worker, firedWhole: true, removedEntries: r.removedEntries, closedContracts: r.closedContracts, promotedFactoryId: null } : r;
   }
 
+  // Переведення (services/workerTransfer.ts): журнал `transfer` з цієї фабрики, де перший день на новій —
+  // наступний після endDate. Нова фабрика стає основною (якщо йде з основної), а ZWUA по її фірмі не
+  // потрібна — людина лишається в того самого платника. Маркер у журналі, бо планове переведення
+  // закінчує стару фабрику крон (fireDueTerminations), без параметрів.
+  const [tr] = await db.select({ to: workerChangesTable.newValue }).from(workerChangesTable)
+    .where(and(eq(workerChangesTable.workerId, w.id), eq(workerChangesTable.field, "transfer"), eq(workerChangesTable.oldValue, String(opts.factoryId)), eq(workerChangesTable.effectiveDate, addDaysStr(endDate, 1))))
+    .orderBy(desc(workerChangesTable.id)).limit(1);
+  const transferTo = tr ? others.find(f => String(f.factoryId) === tr.to) ?? null : null;
+  let continuesCompanyId: number | null = null;
+  if (transferTo) {
+    const [tf] = await db.select({ companyId: factoriesTable.companyId }).from(factoriesTable).where(eq(factoriesTable.id, transferTo.factoryId));
+    continuesCompanyId = transferTo.companyId ?? tf?.companyId ?? null;
+  }
+
   // умови ЦІЄЇ фабрики: відкриті/довші за дату → закрити датою (це «раніше кінця» → wypowiedzenie);
   // маркер на всіх підписаних умовах фабрики — кінець вирішено, contract_end мовчить
   const closed = await db.update(contractsTable)
@@ -204,7 +309,8 @@ export async function endWorkerAtFactory(opts: FactoryEndOpts): Promise<FactoryE
   if (me.primary) {
     // основною стає перша чинна додаткова: уже почата — пріоритет, серед них — без дати «до», далі за valid_from/id
     const started = others.filter(f => !f.validFrom || f.validFrom <= endDate);
-    const next = started.find(f => !f.validTo) ?? started[0] ?? others.find(f => !f.validTo) ?? others[0]!;
+    // переведення — основною стає саме фабрика, на яку перевели
+    const next = transferTo ?? started.find(f => !f.validTo) ?? started[0] ?? others.find(f => !f.validTo) ?? others[0]!;
     const [nf] = await db.select({ companyId: factoriesTable.companyId }).from(factoriesTable).where(eq(factoriesTable.id, next.factoryId));
     patch.factoryId = next.factoryId;
     patch.companyId = next.companyId ?? nf?.companyId ?? null;
@@ -227,7 +333,7 @@ export async function endWorkerAtFactory(opts: FactoryEndOpts): Promise<FactoryE
   await db.insert(workerChangesTable).values({ workerId: w.id, field: "factoryEnded", oldValue: String(opts.factoryId), newValue: endDate, effectiveDate: endDate, adminId: opts.adminId }).catch(err => logger.error({ err }, "worker change journal failed"));
 
   import("./documentEvents").then(m => m.workerLegalityChanged(w.id)).catch(() => {});
-  import("./terminationFlow").then(m => m.startFactoryEndFlow(updated!, opts.factoryId, endDate, opts.adminId, closed.map(c => c.id))).catch(err => logger.warn({ err: String(err), workerId: w.id }, "factory end flow failed"));
+  import("./terminationFlow").then(m => m.startFactoryEndFlow(updated!, opts.factoryId, endDate, opts.adminId, closed.map(c => c.id), { continuesCompanyId })).catch(err => logger.warn({ err: String(err), workerId: w.id }, "factory end flow failed"));
   logger.info({ workerId: w.id, factoryId: opts.factoryId, endDate, source: opts.source, adminId: opts.adminId, removedEntries: toRemove.length, closedContracts: closed.length, promotedFactoryId }, "worker ended at factory");
   return { ok: true, worker: updated!, firedWhole: false, removedEntries: toRemove.length, closedContracts: closed.length, promotedFactoryId };
 }

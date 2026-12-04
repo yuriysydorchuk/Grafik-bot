@@ -189,7 +189,7 @@ type Check =
   | { kind: "svodniRowIds" }                          // body.rowIds — кожен рядок у скоупі
   | { kind: "requireIds"; field: string };            // body[field] — непорожній масив (вибіркова дія; людей звіряє хендлер)
 
-type LookupTable = "doc" | "badania" | "bank" | "wf" | "contract" | "advance" | "clothing" | "entry" | "unplanned" | "factoryCode" | "shiftLog" | "dispute" | "absenceReq" | "change" | "payoutRule";
+type LookupTable = "doc" | "badania" | "bank" | "wf" | "contract" | "contractRead" | "advance" | "clothing" | "entry" | "unplanned" | "factoryCode" | "shiftLog" | "dispute" | "absenceReq" | "change" | "payoutRule";
 type Rule = { methods: string[]; re: RegExp; check: Check };
 const R = (methods: string, re: RegExp, check: Check): Rule => ({ methods: methods.split(","), re, check });
 const ANY = "GET,POST,PUT,PATCH,DELETE";
@@ -215,6 +215,10 @@ const SCOPE_RULES: Rule[] = [
   R(ANY, /^\/worker-badania\/(\d+)$/, { kind: "lookup", table: "badania" }),
   R(ANY, /^\/worker-bank-accounts\/(\d+)(?:\/.*)?$/, { kind: "lookup", table: "bank" }),
   R(ANY, /^\/worker-factories\/(\d+)$/, { kind: "lookup", table: "wf" }),
+  // ПЕРЕГЛЯД умови й її файлів — достатньо працівника у скоупі, навіть якщо умова на фабриці іншого міста
+  // (зголошення #55, рішення власника 04.12.2026: регіональний директор не бачив файлів умови своєї людини);
+  // будь-яка ЗМІНА умови — як і раніше лише на фабриці скоупу (правило нижче)
+  R("GET", /^\/contracts\/(\d+)(?:\/.*)?$/, { kind: "lookup", table: "contractRead" }),
   R(ANY, /^\/contracts\/(\d+)(?:\/.*)?$/, { kind: "lookup", table: "contract" }),
   R("GET", /^\/clothing$/, { kind: "queryWorker" }),
   // Бадання й одяг (08.10.2026, cap advances): списки «до зняття» фільтрує хендлер; видача/ручний запис —
@@ -320,6 +324,10 @@ async function lookupAllowed(scope: AdminScope, table: LookupTable, id: number):
   if (table === "dispute" || table === "absenceReq") {
     const t = table === "dispute" ? hoursDisputesTable : absenceRequestsTable;
     const [r] = await db.select({ workerId: t.workerId }).from(t).where(eq(t.id, id));
+    return workerInScope(scope, r?.workerId ?? null);
+  }
+  if (table === "contractRead") {
+    const [r] = await db.select({ workerId: contractsTable.workerId }).from(contractsTable).where(eq(contractsTable.id, id));
     return workerInScope(scope, r?.workerId ?? null);
   }
   if (table === "wf" || table === "contract") {

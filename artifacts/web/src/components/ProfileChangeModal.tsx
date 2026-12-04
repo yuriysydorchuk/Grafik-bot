@@ -26,8 +26,8 @@ export const CHANGE_FIELD_LABEL: Record<string, string> = {
   agramCashBonus: "Бонус Agram: нал", hourlyRate: "Ставка брутто", hourlyRateNetto: "Ставка нетто",
   isStudent: "Студент", payoutPrefKind: "Побажання по виплаті", payoutPrefValue: "Значення побажання",
   fired: "Звільнення", restored: "Поновлення", fireUndone: "Звільнення скасовано (помилкове)", doNotHire: "Чорний список", nationality: "Національність", telegramId: "Telegram",
-  terminationDate: "Виповідзення", selfTransport: "Транспорт", terminationEmail: "Лист роботодавцю про виповідзення", factoryEnded: "Кінець роботи на фабриці", factoryAdded: "Фабрика додана в профіль (з графіку/посадки)",
-  merged: "Обʼєднано з дублем", fireDate: "Дата звільнення",
+  terminationDate: "Виповідзення", selfTransport: "Транспорт", terminationEmail: "Лист роботодавцю про виповідзення", factoryEnded: "Кінець роботи на фабриці", transfer: "Переведення на іншу фабрику", factoryAdded: "Фабрика додана в профіль (з графіку/посадки)",
+  merged: "Обʼєднано з дублем", fireDate: "Дата звільнення", fireNote: "Нотатка звільнення",
 };
 export const DIFF_KEY_LABEL: Record<string, string> = {
   hoursNotified: "Год. повід.", rateBrutto: "Ставка брутто", rateNetto: "Ставка нетто",
