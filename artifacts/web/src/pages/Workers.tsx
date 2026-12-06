@@ -119,7 +119,7 @@ export default function Workers() {
   // заводили дубль) — вони йдуть після активних з позначкою «звільнений» / «чорний список».
   const filtered = useMemo(() => (workers ?? []).filter(w =>
     (mode === "blacklist" ? !!w.doNotHire : mode === "fired" ? (!w.isActive && !w.doNotHire) : mode === "all" ? !w.doNotHire : (w.isActive || !!q.trim())) &&
-    (!facFilter || String(w.factoryId) === facFilter) &&
+    (!facFilter || String(w.factoryId) === facFilter || (w.extraFactoryIds ?? []).some(id => String(id) === facFilter)) &&
     (!coFilter || String(w.companyId) === coFilter) &&
     (!posFilter || String(w.positionId) === posFilter) &&
     (!legFilter ||
@@ -250,7 +250,13 @@ export default function Workers() {
                   <td className="px-4 py-2.5">{w.positionName ? <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${badgeClass(w.positionColor ?? "slate")}`}><span className={`h-1.5 w-1.5 rounded-full ${dotClass(w.positionColor ?? "slate")}`} />{w.positionName}</span> : <span className="text-slate-300">—</span>}</td>
                   <td className="px-4 py-2.5"><LegalizationCell w={w} /></td>
                   <td className="px-4 py-2.5">{w.companyName ? <Badge color="blue">{w.companyName}</Badge> : <span className="text-slate-300">—</span>}</td>
-                  <td className="px-4 py-2.5">{w.factoryName ? <Badge color="red">{w.factoryName}</Badge> : <span className="text-slate-300">—</span>}</td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {w.factoryName ? <Badge color="red">{w.factoryName}</Badge> : <span className="text-slate-300">—</span>}
+                      {/* додаткові фабрики — інакше при фільтрі по другій фабриці незрозуміло, чому людина в списку */}
+                      {(w.extraFactoryIds ?? []).map(id => <Badge key={id} color="slate">+{factories.find(f => f.id === id)?.name ?? `#${id}`}</Badge>)}
+                    </div>
+                  </td>
                   <td className="px-4 py-2.5">{w.telegramId ? <Badge color="green">✓</Badge> : <Badge color="amber">{t("не приєднаний")}</Badge>}</td>
                   <td className="px-4 py-2.5 text-right">
                     <div className="flex justify-end gap-1">

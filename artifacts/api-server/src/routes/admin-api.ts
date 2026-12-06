@@ -398,6 +398,15 @@ router.get("/workers", WORKERS_RO, async (req, res) => {
     };
   };
   const selfMapAll = await loadSelfTransport();
+  // чинні додаткові фабрики (worker_factories, як liveFactoriesOf: без valid_to або valid_to після сьогодні) —
+  // фільтр фабрики у списку шукав лише за основною, і людину «з двох фабрик» на другій не знаходили (06.12.2026)
+  const extraFacOf = new Map<number, number[]>();
+  for (const x of await db.select({ workerId: workerFactoriesTable.workerId, factoryId: workerFactoriesTable.factoryId }).from(workerFactoriesTable)
+    .where(sql`(${workerFactoriesTable.validTo} is null or ${workerFactoriesTable.validTo} > ${todayStr}::date)`)) {
+    const l = extraFacOf.get(x.workerId) ?? [];
+    if (!l.includes(x.factoryId)) l.push(x.factoryId);
+    extraFacOf.set(x.workerId, l);
+  }
   const rows = (await db
     .select({
       id: workersTable.id, fullName: workersTable.fullName, workerCode: workersTable.workerCode, referralCode: workersTable.referralCode,
@@ -436,6 +445,7 @@ router.get("/workers", WORKERS_RO, async (req, res) => {
       return {
         ...r,
         selfTransport: !!selfIv, selfTransportSince: selfIv?.since ?? null,
+        extraFactoryIds: r.isActive ? (extraFacOf.get(r.id) ?? []).filter(id => id !== r.factoryId && factoryInScope(scopeOf(req), id)) : [], // скоуп-адміну — лише свої фабрики
         legalStatus,
         effectiveLegalStatus: eff.legalStatus, legalSource: eff.legalSource,
         student: s26.isStudent,
@@ -447,7 +457,7 @@ router.get("/workers", WORKERS_RO, async (req, res) => {
         positionColor: r.positionId ? (posMap.get(r.positionId)?.color ?? null) : null,
       };
     });
-  const filtered = rows.filter(r => factoryId == null || r.factoryId === factoryId);
+  const filtered = rows.filter(r => factoryId == null || r.factoryId === factoryId || r.extraFactoryIds.includes(factoryId));
   // payroll fields are financial — owner only
   if (!canFinance(req)) {
     return ok(res, filtered.map(({ hourlyRate, isStudent, under26, ...rest }) => rest));
