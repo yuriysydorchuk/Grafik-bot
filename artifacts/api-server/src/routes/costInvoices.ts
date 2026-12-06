@@ -690,11 +690,9 @@ router.get("/cost-invoices/pay-suggestions", async (req, res) => {
 router.post("/cost-invoices/ksef/:id/match", async (req, res) => {
   const id = Number(req.params.id), txnId = Number(req.body?.txnId);
   if (!Number.isInteger(id) || !Number.isInteger(txnId)) return fail(res, 400, "id, txnId");
-  const hit = await confirmPurchasePayment(id, txnId);
-  if (!hit) return res.status(409).json({ error: "підказка вже не актуальна", code: "stale" });
   const adm = (req as AuthedRequest).admin;
-  await logInvoiceAudit("ksef", id, "updated", { adminId: adm?.adminId, name: adm?.name },
-    [{ field: "paidDate", from: null, to: hit.date }, { field: "paidMatch", from: null, to: `переказ ${hit.date} · ${hit.amount.toFixed(2)} zł${hit.title ? ` · ${hit.title.slice(0, 80)}` : ""}` }]);
+  const hit = await confirmPurchasePayment(id, txnId, { adminId: adm?.adminId, name: adm?.name }); // журнал — тією ж транзакцією
+  if (!hit) return res.status(409).json({ error: "підказка вже не актуальна", code: "stale" });
   ok(res, { ok: true, paidDate: hit.date });
 });
 

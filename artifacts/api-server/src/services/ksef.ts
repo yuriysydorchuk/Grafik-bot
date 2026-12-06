@@ -8,7 +8,7 @@
 // transfer title of the same firm; plus manual override from the UI.
 import crypto from "node:crypto";
 import { db } from "@workspace/db";
-import { ksefInvoicesTable, companiesTable, pnlEntriesTable, factoriesTable, settingsTable } from "@workspace/db";
+import { ksefInvoicesTable, companiesTable, pnlEntriesTable, factoriesTable, settingsTable, invoiceAuditTable } from "@workspace/db";
 import { and, eq, sql } from "drizzle-orm";
 import { logger } from "../lib/logger";
 
@@ -542,11 +542,13 @@ export function numberAnchored(titleNs: string, numNs: string): boolean {
     from = i + 1;
   }
 }
-export async function suggestPurchasePayments(invoiceIds: number[]): Promise<Map<number, PaySuggestion[]>> {
+// runner — зʼєднання, яким читати: підтвердження передає свою транзакцію (друге зʼєднання з пулу під
+// замком могло б вичерпати пул при багатьох одночасних підтвердженнях).
+export async function suggestPurchasePayments(invoiceIds: number[], runner: Pick<typeof db, "execute"> = db): Promise<Map<number, PaySuggestion[]>> {
   const out = new Map<number, PaySuggestion[]>();
   const ids = [...new Set(invoiceIds.filter(n => Number.isInteger(n) && n > 0))];
   if (!ids.length) return out;
-  const r: any = await db.execute(sql`
+  const r: any = await runner.execute(sql`
     SELECT i.id AS inv_id, i.gross, i.company_id AS inv_company,
            t.id AS txn_id, t.value_date::text AS value_date, t.amount, t.title, t.counterparty, t.company_id AS txn_company,
            ${NUM_NS} AS num_ns, ${TITLE_NS} AS title_ns,
@@ -588,15 +590,22 @@ export async function suggestPurchasePayments(invoiceIds: number[]): Promise<Map
 // Підтвердити підказку: переказ мусить і зараз бути серед підказок цієї фактури (стан міг змінитись).
 // Замок на переказ: два підтвердження одного переказу для різних фактур ідуть по черзі, і друге вже бачить його зайнятим.
 const PAY_LOCK_NS = 7412; // простір pg_advisory_xact_lock(ns, txnId)
-export async function confirmPurchasePayment(invoiceId: number, txnId: number): Promise<PaySuggestion | null> {
+// Запис «хто підтвердив» іде тією ж транзакцією: оплата без автора в журналі не лишається.
+export async function confirmPurchasePayment(invoiceId: number, txnId: number, actor: { adminId?: number | null; name?: string | null } = {}): Promise<PaySuggestion | null> {
   return db.transaction(async tx => {
     await tx.execute(sql`select pg_advisory_xact_lock(${PAY_LOCK_NS}, ${txnId})`);
-    const hit = (await suggestPurchasePayments([invoiceId])).get(invoiceId)?.find(sg => sg.txnId === txnId) ?? null;
+    const hit = (await suggestPurchasePayments([invoiceId], tx)).get(invoiceId)?.find(sg => sg.txnId === txnId) ?? null;
     if (!hit) return null;
     const res: any = await tx.execute(sql`
       UPDATE ksef_invoices SET paid_date = ${hit.date}, paid_txn_id = ${txnId}, paid_via = 'confirmed'
       WHERE id = ${invoiceId} AND kind = 'purchase' AND paid_date IS NULL AND manual_status IS NULL`);
-    return Number(res.rowCount ?? 0) ? hit : null;
+    if (!Number(res.rowCount ?? 0)) return null;
+    await tx.insert(invoiceAuditTable).values({
+      origin: "ksef", invoiceId, action: "updated", adminId: actor.adminId ?? null, adminName: actor.name ?? null,
+      changes: [{ field: "paidDate", from: null, to: hit.date },
+        { field: "paidMatch", from: null, to: `переказ ${hit.date} · ${hit.amount.toFixed(2)} zł${hit.title ? ` · ${hit.title.slice(0, 80)}` : ""}` }],
+    });
+    return hit;
   });
 }
 
