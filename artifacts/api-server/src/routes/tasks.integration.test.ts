@@ -148,6 +148,50 @@ test("автозадачі: документ спливає → задача в�
   assert.equal(p.body.escalationDays, 1);
 });
 
+test("задачі по документах людини йдуть тому, хто веде її документи: останній за 90 днів, з workerDocs і людиною у своєму доступі", opts, async () => {
+  const { documentAuditTable } = await import("../test/harness.ts");
+  await seedRole("office", ["workerDocs"], ["/workers", "/tasks"]);
+  await seedRole("nodocs", ["editData"], ["/workers", "/tasks"]);
+  const main = await seedAdmin({ role: "owner", name: "Main", isMain: true });
+  const lublin = await seedAdmin({ role: "office", name: "Lublin" });
+  const lodz = await seedAdmin({ role: "office", name: "Lodz" });
+  const nodocs = await seedAdmin({ role: "nodocs", name: "NoDocs" });
+  const resp = await seedAdmin({ role: "office", name: "Resp" });
+  await db.update(adminsTable).set({ scopeCities: ["Lublin"] }).where(eq(adminsTable.id, lublin.adminId));
+  await db.update(adminsTable).set({ scopeCities: ["Łódź"] }).where(eq(adminsTable.id, lodz.adminId));
+  const [fa] = await db.insert(factoriesTable).values({ name: "AGRAM", city: "Lublin" }).returning();
+  const [fo] = await db.insert(factoriesTable).values({ name: "OWNED", city: "Lublin", responsibleAdminId: resp.adminId }).returning();
+  const [trc] = await db.select().from(documentTypesTable).where(eq(documentTypesTable.code, "trc"));
+  const mk = async (name: string, factoryId: number) => {
+    const [w] = await db.insert(workersTable).values({ fullName: name, factoryId, isActive: true, nationality: "ukraine" }).returning();
+    const [d] = await db.insert(workerDocumentsTable).values({ workerId: w!.id, docTypeId: trc!.id, title: "TRC", status: "present", expiresAt: addDaysStr(today, 10) }).returning();
+    return { w: w!.id, d: d!.id };
+  };
+  const audit = (x: { w: number; d: number }, adminId: number, daysAgo: number) => db.insert(documentAuditTable)
+    .values({ documentId: x.d, workerId: x.w, action: "verified", adminId, createdAt: new Date(Date.now() - daysAgo * 86400000) });
+  const a = await mk("A Handled", fa!.id);      // вела Lublin (у доступі) → їй
+  await audit(a, lublin.adminId, 5);
+  const b = await mk("B Foreign", fa!.id);      // останньою торкалась Lodz (людина поза її містом), раніше — Lublin → Lublin
+  await audit(b, lublin.adminId, 20); await audit(b, lodz.adminId, 2);
+  const c = await mk("C Old", fa!.id);          // давніше 90 днів → запасний виконавець правила / головний
+  await audit(c, lublin.adminId, 120);
+  const d = await mk("D NoCap", fa!.id);        // торкався адмін без workerDocs і сам головний → не вони
+  await audit(d, nodocs.adminId, 1); await audit(d, main.adminId, 1);
+  const e = await mk("E Owned", fo!.id);        // фабрика з відповідальним — ланцюжок веде на нього, як і раніше
+  await audit(e, lublin.adminId, 1);
+  await runAutoTasks(today);
+  const who = async (x: { w: number }) => (await db.select().from(tasksTable).where(eq(tasksTable.workerId, x.w))).find(t => t.source === "auto:doc_expiring")?.assigneeAdminId;
+  assert.equal(await who(a), lublin.adminId);
+  assert.equal(await who(b), lublin.adminId, "людина поза містом останнього — бере попередній з доступом");
+  assert.equal(await who(c), main.adminId, "давня робота з документами не рахується");
+  assert.equal(await who(d), main.adminId, "без workerDocs і головний — не кандидати");
+  assert.equal(await who(e), resp.adminId, "відповідальний фабрики сильніший");
+  // наявна задача виконавця не міняє: документи людини підхопив інший — задача лишається, де була
+  await audit(c, lublin.adminId, 0);
+  await runAutoTasks(today);
+  assert.equal(await who(c), main.adminId);
+});
+
 test("масові випадки згортаються в одну задачу на фабрику (поріг groupAbove), малі — по одному", opts, async () => {
   const { workerLegalityTable } = await import("../test/harness.ts");
   await seedAdmin({ role: "owner", name: "Main", isMain: true });

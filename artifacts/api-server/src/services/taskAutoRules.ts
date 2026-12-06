@@ -11,7 +11,7 @@ import {
 import { and, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from "drizzle-orm";
 import { entryDateStr, addDaysStr, DAYS } from "../lib/dates";
 import {
-  createTask, logTaskEvent, resolveAssignee, priorityForDays, loadTaskSettings, warsawToday, diffDays, dateStr, fmtDate, mdEsc,
+  createTask, logTaskEvent, resolveAssignee, DOC_HANDLER_RULES, priorityForDays, loadTaskSettings, warsawToday, diffDays, dateStr, fmtDate, mdEsc,
   mainAdminId, adminName, taskContextButtons, taskPanelUrl, OPEN_STATUSES, type TaskPriority,
 } from "./tasks";
 import { defaultChecklist } from "./taskResolve";
@@ -424,7 +424,7 @@ export async function ensurePendingDocTask(documentId: number): Promise<Task | n
   const [w] = await db.select({ id: workersTable.id, fullName: workersTable.fullName, factoryId: workersTable.factoryId }).from(workersTable).where(eq(workersTable.id, d.workerId));
   if (!w) return null;
   const ty = d.docTypeId ? (await db.select().from(documentTypesTable).where(eq(documentTypesTable.id, d.docTypeId)))[0] : undefined;
-  const assignee = await resolveAssignee({ factoryId: w.factoryId, ruleCode: "pending_doc", prefer: d.requestedBy ?? null });
+  const assignee = await resolveAssignee({ factoryId: w.factoryId, ruleCode: "pending_doc", prefer: d.requestedBy ?? null, docsWorkerId: w.id });
   const { defaultChecklist: dc } = await import("./taskResolve");
   return createTask({ kind: "task", title: `Перевірити завантажений документ: ${ty?.name ?? d.title}`, priority: "high", dueAt: addDaysStr(warsawToday(), 2), assigneeAdminId: assignee, workerId: w.id, factoryId: w.factoryId, documentId: d.id,
     source: "auto:pending_doc", sourceKey, autoParams: { workerName: w.fullName, source: d.source }, checklist: dc("pending_doc", null) }, null);
@@ -480,7 +480,7 @@ export async function runAutoTasks(today = warsawToday()): Promise<AutoRunStats>
     seen.add(c.sourceKey);
     const ex = byKey.get(c.sourceKey);
     if (!ex) {
-      const assignee = await resolveAssignee({ factoryId: c.assign.factoryId, ruleCode: c.rule, prefer: c.assign.prefer, useScheduler: c.assign.useScheduler });
+      const assignee = await resolveAssignee({ factoryId: c.assign.factoryId, ruleCode: c.rule, prefer: c.assign.prefer, useScheduler: c.assign.useScheduler, docsWorkerId: DOC_HANDLER_RULES.has(c.rule) ? c.workerId ?? null : null });
       await createTask({ kind: "task", title: c.title, description: c.description ?? null, priority: c.priority, dueAt: c.dueAt, assigneeAdminId: assignee, workerId: c.workerId, factoryId: c.factoryId, documentId: c.documentId, contractId: c.contractId, candidateId: c.candidateId, source: `auto:${c.rule}`, sourceKey: c.sourceKey, autoParams: c.autoParams, checklist: c.autoParams.grouped ? [] : defaultChecklist(c.rule, c.autoParams) }, null);
       stats.created++;
       // «Документ прострочений: копія головному» (макет) — коли виконавець не головний

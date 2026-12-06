@@ -86,14 +86,47 @@ export async function adminName(id: number | null): Promise<string> {
   return a?.name ?? `#${id}`;
 }
 
+// Правила «по документах людини» (06.12.2026, рішення власника): задача йде тому, хто веде документи саме
+// цієї людини, — журнали показали, що запасний виконавець правила збирав усе на одному адміні, а документи
+// реально вносять і перевіряють офіс-менеджери своїх міст.
+export const DOC_HANDLER_RULES: ReadonlySet<string> = new Set(["doc_expiring", "doc_expired", "pending_doc", "required_missing", "review_required", "nationality_missing"]);
+const DOC_HANDLER_DAYS = 90;
+// Останній, хто за DOC_HANDLER_DAYS днів працював з документами цієї людини (запит, внесення, файл, перевірка):
+// активний, не головний, роль з workerDocs, людина досі в його доступі (скоуп міг змінитись).
+export async function docHandlerFor(workerId: number): Promise<number | null> {
+  const r: any = await db.execute(sql`
+    SELECT a.id, a.scope_cities AS cities, a.scope_factory_ids AS factory_ids
+    FROM (SELECT da.admin_id, max(da.created_at) AS last_at FROM document_audit da
+          WHERE da.worker_id = ${workerId} AND da.admin_id IS NOT NULL
+            AND da.action IN ('requested', 'verified', 'created', 'file', 'updated')
+            AND da.created_at >= now() - make_interval(days => ${DOC_HANDLER_DAYS})
+          GROUP BY da.admin_id) h
+    JOIN admins a ON a.id = h.admin_id
+    JOIN roles ro ON ro.key = a.role
+    WHERE a.deactivated_at IS NULL AND NOT a.is_main AND ro.caps ? 'workerDocs'
+    ORDER BY h.last_at DESC`); // без ліміту: кандидатів не більше, ніж адмінів, а доступ перевіряється далі по черзі
+  const rows = (r?.rows ?? r ?? []) as { id: number; cities: string[] | null; factory_ids: number[] | null }[];
+  if (!rows.length) return null;
+  const { resolveScope, workerInScope } = await import("../lib/scope");
+  for (const a of rows) {
+    if (await workerInScope(await resolveScope(a.cities, a.factory_ids), workerId)) return Number(a.id);
+  }
+  return null;
+}
+
 // Ланцюжок відповідальних (D7): явно вказаний → відповідальний фабрики (для «графікових»
-// джерел — графікова фабрики, потім відповідальний) → фолбек правила → головний адмін.
-export async function resolveAssignee(opts: { factoryId?: number | null; ruleCode?: string | null; prefer?: number | null; useScheduler?: boolean }): Promise<number | null> {
+// джерел — графікова фабрики, потім відповідальний) → для правил по документах людини — той, хто веде її
+// документи (docsWorkerId) → фолбек правила → головний адмін.
+export async function resolveAssignee(opts: { factoryId?: number | null; ruleCode?: string | null; prefer?: number | null; useScheduler?: boolean; docsWorkerId?: number | null }): Promise<number | null> {
   if (opts.prefer) return opts.prefer;
   if (opts.factoryId) {
     const [f] = await db.select({ r: factoriesTable.responsibleAdminId, s: factoriesTable.schedulerAdminId }).from(factoriesTable).where(eq(factoriesTable.id, opts.factoryId));
     const pick = opts.useScheduler ? (f?.s ?? f?.r ?? null) : (f?.r ?? null);
     if (pick) return pick;
+  }
+  if (opts.docsWorkerId) {
+    const handler = await docHandlerFor(opts.docsWorkerId).catch(() => null); // збій пошуку не має лишити задачу без виконавця
+    if (handler) return handler;
   }
   if (opts.ruleCode) {
     const [r] = await db.select({ fb: taskAutoRulesTable.fallbackAdminId }).from(taskAutoRulesTable).where(eq(taskAutoRulesTable.code, opts.ruleCode));
