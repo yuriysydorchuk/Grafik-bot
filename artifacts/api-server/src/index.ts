@@ -94,13 +94,13 @@ async function main() {
   process.once("SIGINT", () => {
     logger.info("SIGINT received, shutting down");
     stopScheduler();
-    void import("./services/adminActivity").then(m => m.drainActivity()).catch(() => {});
+    void import("./lib/batchWriter").then(m => m.drainBatchWriters()).catch(() => {});
     bot.stop("SIGINT");
   });
   process.once("SIGTERM", () => {
     logger.info("SIGTERM received, shutting down");
     stopScheduler();
-    void import("./services/adminActivity").then(m => m.drainActivity()).catch(() => {});
+    void import("./lib/batchWriter").then(m => m.drainBatchWriters()).catch(() => {});
     bot.stop("SIGTERM");
   });
 }

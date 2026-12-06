@@ -116,11 +116,15 @@ import { registerFactoryHoursAck, ackAfterMonthlyReport, handleFhDisputeNote } f
 import { registerTaskActions } from "./handlers/tasks";
 import { registerPracaGov } from "./handlers/pracaGov";
 import { registerFeedback } from "./handlers/feedback";
+import { botActivityMiddleware } from "../services/botActivity";
 import { registerRehire, offerRehire, completeNameSignup, S_PENDING as REHIRE_PENDING } from "./handlers/rehire";
 import { registerSmsCampaign, handleSmsStart } from "./handlers/smsCampaign";
 import { loadSelfTransport, isSelfOn } from "../services/selfTransport";
 import { worksAtFactorySql } from "../lib/factoryPeople";
 import { entryDateStr } from "../lib/dates";
+
+// Журнал подій бота (services/botActivity.ts) — першим, щоб міряти повний час обробки апдейта.
+bot.use(botActivityMiddleware);
 
 bot.use(async (ctx, next) => {
   try {

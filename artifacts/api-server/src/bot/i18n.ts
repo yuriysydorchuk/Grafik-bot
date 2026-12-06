@@ -1200,3 +1200,16 @@ export function tb(lang: Lang, uk: string, params?: Record<string, string | numb
 export function bhears(uk: string): string[] {
   return [...new Set([uk, BOT_EN[uk] ?? uk, BOT_RU[uk] ?? uk])];
 }
+
+// Усі статичні тексти бота всіма мовами. Журнал подій (services/botActivity.ts) зберігає текст
+// повідомлення лише тоді, коли він точно збігається з одним із них (тобто це кнопка), — усе
+// інше є введеним людиною і в журнал не йде.
+let knownTexts: Set<string> | null = null;
+export function isKnownBotText(text: string): boolean {
+  if (!knownTexts) {
+    knownTexts = new Set<string>();
+    for (const row of Object.values(D)) for (const v of Object.values(row)) knownTexts.add(v);
+    for (const dict of [BOT_EN, BOT_RU]) for (const [k, v] of Object.entries(dict)) { knownTexts.add(k); knownTexts.add(v); }
+  }
+  return knownTexts.has(text);
+}

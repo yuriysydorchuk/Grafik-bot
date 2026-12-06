@@ -15,8 +15,14 @@ let recTimer: ReturnType<typeof setTimeout> | null = null;
 let installed = false;
 const listeners = new Set<(on: boolean) => void>();
 
+// Підписники на кожну крихту — постійний запис дій (lib/activity.ts) слухає тут, а не дублює слухачі.
+const crumbListeners = new Set<(c: Crumb) => void>();
+export function onCrumb(fn: (c: Crumb) => void): () => void { crumbListeners.add(fn); return () => { crumbListeners.delete(fn); }; }
+
 export function record(c: Omit<Crumb, "t">): void {
-  buf.push({ t: new Date().toISOString(), ...c });
+  const crumb: Crumb = { t: new Date().toISOString(), ...c };
+  buf.push(crumb);
+  for (const fn of crumbListeners) { try { fn(crumb); } catch { /* ignore */ } }
   if (buf.length > MAX) buf.splice(0, buf.length - MAX);
 }
 

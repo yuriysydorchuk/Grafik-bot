@@ -47,6 +47,7 @@ import signupLinksRouter from "./signupLinks";
 import pracaGovRouter from "./pracaGov";
 import pracaGovReferenceRouter from "./pracaGovReference";
 import feedbackRouter from "./feedback";
+import activityRouter from "./activity";
 
 const router: IRouter = Router();
 
@@ -98,6 +99,7 @@ router.use(ksefRouter);
 router.use(cleaningRouter);
 router.use(fuelRouter);
 router.use(securityRouter);
+router.use(activityRouter); // /activity/ui — запис дій в інтерфейсі панелі (усі залогінені)
 router.use(feedbackRouter); // /feedback — зголошення проблем/побажань з панелі (усі ролі; /feedback/admin — головний)
 router.use(contractsRouter);
 router.use(documentTemplatesRouter);

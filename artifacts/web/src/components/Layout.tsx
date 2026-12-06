@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import {
   LayoutDashboard, CalendarRange, ClipboardList, CheckSquare, ListTodo, CalendarDays,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { cn, Logo } from "./ui";
 import { useNavTracking } from "../lib/nav";
+import { startActivity, stopActivity } from "../lib/activity";
 import { FeedbackWidget } from "./FeedbackWidget";
 import { useQuery } from "@tanstack/react-query";
 import { get, post, type Me } from "../lib/api";
@@ -153,6 +154,7 @@ function Brand({ rail = false }: { rail?: boolean }) {
 export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   const [loc] = useLocation();
   useNavTracking(); // стек «назад» + відновлення скролу при поверненні (lib/nav.ts)
+  useEffect(() => { startActivity(); return stopActivity; }, []); // постійний запис дій у панелі (lib/activity.ts) — лише для залогінених
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("navCollapsed") === "1"; } catch { return false; }

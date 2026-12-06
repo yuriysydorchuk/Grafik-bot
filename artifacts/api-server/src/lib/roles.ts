@@ -48,6 +48,7 @@ export function isReadOnly(role: Role | null | undefined, caps: string[] | null 
 // «читальні» POST (АІ-аналіз CFO лише формує висновок, даних не змінює).
 export const READ_ONLY_ALLOWED_PATHS = [
   "/auth/web-lang", "/auth/web-prefs", "/notifications/read", "/cost-invoices/new/ack", "/cfo/analyze",
+  "/activity/ui", // запис власних дій в інтерфейсі (routes/activity.ts) — даних не змінює
 ] as const;
 // Префікси, дозволені read-only ролі цілком: зголошення проблем/побажань (routes/feedback.ts) —
 // створити/голосувати/коментувати може кожен залогінений; адмінські мутації там і так за requireMainAdmin.

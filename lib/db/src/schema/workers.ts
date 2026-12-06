@@ -2166,6 +2166,42 @@ export const adminActivityTable = pgTable("admin_activity", {
   index("admin_activity_admin_at_idx").on(t.adminId, t.at),
 ]);
 
+// Дії в інтерфейсі панелі (06.12.2026): кліки, переходи, зміни select/checkbox, помилки JS і
+// «активний час» по сторінках — те, чого не видно із запитів до API. Шле web/src/lib/activity.ts
+// пачками; значень текстових полів тут немає (їх не збирають «хлібні крихти»).
+export const adminUiEventsTable = pgTable("admin_ui_events", {
+  id: serial("id").primaryKey(),
+  at: timestamp("at").notNull().defaultNow(),
+  adminId: integer("admin_id").notNull(),
+  sessionId: text("session_id"),
+  tab: text("tab"),                            // випадковий id вкладки браузера
+  type: text("type").notNull(),                // click | nav | input | error | rec | active
+  text: text("text"),                          // підпис елемента / шлях / текст помилки
+  page: text("page"),
+  ms: integer("ms"),                           // для type=active: активний час на сторінці за інтервал
+}, (t) => [
+  index("admin_ui_events_at_idx").on(t.at),
+  index("admin_ui_events_admin_at_idx").on(t.adminId, t.at),
+]);
+
+// Події бота (06.12.2026): рядок на кожен апдейт у приватному чаті — хто (працівник/водій/офіс),
+// що натиснув (кнопка меню, команда, шаблон callback) і скільки тривала обробка. Вільний текст
+// людини НЕ зберігається — лише позначка «[текст:N]». Пише services/botActivity.ts.
+export const botEventsTable = pgTable("bot_events", {
+  id: serial("id").primaryKey(),
+  at: timestamp("at").notNull().defaultNow(),
+  telegramId: text("telegram_id").notNull(),
+  actor: text("actor").notNull(),              // admin | driver | worker | unknown
+  actorId: integer("actor_id"),                // id у відповідній таблиці
+  kind: text("kind").notNull(),                // text | command | callback | photo | document | contact | location | other
+  label: text("label"),
+  ms: integer("ms").notNull(),
+  ok: boolean("ok").notNull().default(true),   // false — обробник кинув помилку
+}, (t) => [
+  index("bot_events_at_idx").on(t.at),
+  index("bot_events_actor_at_idx").on(t.actor, t.actorId, t.at),
+]);
+
 // Types
 export type Worker = typeof workersTable.$inferSelect;
 export type Position = typeof positionsTable.$inferSelect;
