@@ -231,8 +231,11 @@ test("powiadomienie UA: графікова подає сама з задачі �
   assert.equal((await db.select().from(tasksTable).where(and(eq(tasksTable.source, UA_SOURCE), like(tasksTable.sourceKey, `ua2:%`)))).length, 0, "Владі нічого не пішло");
 });
 
-test("звільнення: świadectwo НЕ видається навіть з активним шаблоном (рішення 10.09.2026); zaświadczenie на підписану умову → задача send_sign → лінк у Telegram, статус sent", opts, async () => {
+test("звільнення: świadectwo НЕ видається навіть з активним шаблоном (рішення 10.09.2026); zaświadczenie на підписану умову → задача send_sign → лінк у Telegram, статус sent", opts, async (t) => {
   ensureUploadDirs();
+  const prevUrl = process.env.WEB_APP_URL;
+  process.env.WEB_APP_URL = "https://panel.test"; // лінк на підпис будується з адреси панелі
+  t.after(() => { if (prevUrl === undefined) delete process.env.WEB_APP_URL; else process.env.WEB_APP_URL = prevUrl; });
   const { adminId: schedulerId, cookie } = await seedAdmin({ name: "Grafikowa" });
   const [es] = await db.insert(companiesTable).values({ name: "ES", legalName: "Eurosupport Group Sp. z o.o.", nip: "1111111111", street: "Lipowa", houseNumber: "1", postalCode: "20-000", city: "Lublin" } as any).returning();
   const [f] = await db.insert(factoriesTable).values({ name: "AGRAM", shiftCount: 2, schedulerAdminId: schedulerId, companyId: es!.id, contractDuties: "pakowanie" }).returning();

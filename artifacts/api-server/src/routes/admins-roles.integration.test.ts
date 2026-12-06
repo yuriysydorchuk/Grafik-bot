@@ -48,7 +48,7 @@ test("the head admin can never be demoted from owner", opts, async () => {
   assert.equal(row!.role, "owner");
 });
 
-test("DELETE /admins/:id: main admin protected; a user who logged in still deletes (FK cleanup)", opts, async () => {
+test("DELETE /admins/:id: main admin protected; a user who logged in is deactivated, not deleted; a never-used invite deletes", opts, async () => {
   const main = await seedMainAndRoles();
   const victim = await seedAdmin({ role: "owner", name: "Victim" }); // has an admin_sessions row
   await db.insert(loginEventsTable).values({ adminId: victim.adminId, event: "success" }); // and an audit row
@@ -56,13 +56,15 @@ test("DELETE /admins/:id: main admin protected; a user who logged in still delet
   const delMain = await request(app).delete(`/api/admins/${main.adminId}`).set("Cookie", main.cookie).set(H);
   assert.equal(delMain.status, 400); // main admin — never deletable (also covers "self" for the caller)
 
-  // Deleting a user who has a session + a login event must NOT fail on FK constraints.
-  const delOther = await request(app).delete(`/api/admins/${victim.adminId}`).set("Cookie", main.cookie).set(H);
-  assert.equal(delOther.status, 200);
-  assert.equal((await db.select().from(adminsTable).where(eq(adminsTable.id, victim.adminId))).length, 0);
-  // The audit row survives but is unlinked (admin_id → null), not deleted.
-  const events = await db.select().from(loginEventsTable).where(eq(loginEventsTable.adminId, victim.adminId));
-  assert.equal(events.length, 0, "no login_events should still point at the deleted admin");
+  // Хто вже заходив (сесія / подія входу) — не видаляється: такого адміна деактивують (11.10.2026).
+  const delLogged = await request(app).delete(`/api/admins/${victim.adminId}`).set("Cookie", main.cookie).set(H);
+  assert.equal(delLogged.status, 400);
+  assert.equal((await db.select().from(adminsTable).where(eq(adminsTable.id, victim.adminId))).length, 1);
+  // Запрошений, який жодного разу не заходив, видаляється.
+  const [fresh] = await db.insert(adminsTable).values({ name: "Never Logged", role: "owner" }).returning({ id: adminsTable.id });
+  const delFresh = await request(app).delete(`/api/admins/${fresh!.id}`).set("Cookie", main.cookie).set(H);
+  assert.equal(delFresh.status, 200);
+  assert.equal((await db.select().from(adminsTable).where(eq(adminsTable.id, fresh!.id))).length, 0);
 });
 
 test("reset-web bumps token_version → the target's live session dies", opts, async () => {

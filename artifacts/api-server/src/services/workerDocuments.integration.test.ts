@@ -71,7 +71,7 @@ test("кілька фото → один PDF; append дописує сторін
   await applyWorkerDocumentUpload(workerId, docTypeId, [{ buffer: REAL_PNG, name: "c.png" }], "c.png", {}, { append: true });
   [doc] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.id, documentId));
   assert.equal(await pages(doc!.filePath!), 3, "третя сторінка дописана");
-  assert.equal(fs.existsSync(path.join(UPLOADS_ROOT, firstPath)), false, "старий файл прибрано — його сторінки в новому PDF");
+  assert.equal(fs.existsSync(path.join(UPLOADS_ROOT, firstPath)), true, "попередній файл лишається попередньою версією документа (рішення 26.10.2026)");
 
   // офіс підтвердив → «ще фото» вже не дописує в перевірений документ, а замінює файл
   await db.update(workerDocumentsTable).set({ status: "present", source: "office" }).where(eq(workerDocumentsTable.id, documentId));

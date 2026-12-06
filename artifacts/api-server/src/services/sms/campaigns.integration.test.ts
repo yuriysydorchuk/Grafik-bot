@@ -72,25 +72,29 @@ test("відправка: поза вікном нічого, у вікні ба
   process.env.SMS_LINK_BASE = "https://es-job.pl";
   const prov = mockProvider({ failPhones: ["+48573000299"], delivered: ["m-1", "m-2"] });
   setSmsProviderForTests(prov);
-  const c = await createCampaign({ name: "Хвиля", texts: { uk: "{імʼя}, робота: {лінк}", en: "{name}, job: {link}" }, schedule: { days: [2], from: "10:00", to: "14:00", dailyLimit: 3, batchSize: 2 } }, null);
+  // день відправки — сьогодні (статуси доставки опитуються лише за останні 72 год: сталі дати з минулого їх не бачать)
+  const DAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Warsaw" }).format(new Date());
+  const noon = new Date(`${DAY}T12:00:00Z`);
+  const PREV = new Date(noon.getTime() - 86400000).toISOString().slice(0, 10);
+  const c = await createCampaign({ name: "Хвиля", texts: { uk: "{імʼя}, робота: {лінк}", en: "{name}, job: {link}" }, schedule: { days: [noon.getUTCDay() || 7], /* пн=1 … нд=7 */ from: "10:00", to: "14:00", dailyLimit: 3, batchSize: 2 } }, null);
   await importRecipients(c.id, [
     { phone: "+48573000201", name: "Oksana One", lang: "uk" }, { phone: "+48573000202", name: "Two Person", lang: "en" },
     { phone: "+48573000203", name: "Three Person", lang: "uk" }, { phone: "+48573000299", name: "Bad Number", lang: "uk" },
   ]);
   await db.update(smsRecipientsTable).set({ status: "queued" }).where(eq(smsRecipientsTable.campaignId, c.id));
   const cSending = { ...c, status: "sending" as const };
-  // поза вікном (понеділок)
-  assert.deepEqual(await sendCampaignBatch(cSending, { now: new Date("2026-10-19T09:30:00Z") }), { sent: 0, failed: 0, remaining: -1 });
+  // поза вікном (учора — не день відправки)
+  assert.deepEqual(await sendCampaignBatch(cSending, { now: new Date(`${PREV}T09:30:00Z`) }), { sent: 0, failed: 0, remaining: -1 });
   assert.equal(prov.sent.length, 0);
-  // вівторок у вікні: батч 2
-  const r1 = await sendCampaignBatch(cSending, { now: new Date("2026-10-20T09:30:00Z") });
+  // день відправки, у вікні: батч 2
+  const r1 = await sendCampaignBatch(cSending, { now: new Date(`${DAY}T09:30:00Z`) });
   assert.equal(r1.sent, 2); assert.equal(r1.remaining, 2);
   assert.match(prov.sent[0]!.text, /^Oksana, робота: https:\/\/es-job\.pl\/r\/[0-9A-Z]{8}$/);
   assert.equal(prov.sent[1]!.text.startsWith("Two, job: "), true);
   // денний ліміт 3 → лише 1 у наступному батчі; один з них падає
-  const r2 = await sendCampaignBatch(cSending, { now: new Date("2026-10-20T10:30:00Z") });
+  const r2 = await sendCampaignBatch(cSending, { now: new Date(`${DAY}T10:30:00Z`) });
   assert.equal(r2.sent + r2.failed, 1);
-  const r3 = await sendCampaignBatch(cSending, { now: new Date("2026-10-20T11:30:00Z") });
+  const r3 = await sendCampaignBatch(cSending, { now: new Date(`${DAY}T11:30:00Z`) });
   assert.equal(r3.sent, 0); // ліміт вичерпано
   const rows = await db.select().from(smsRecipientsTable).where(eq(smsRecipientsTable.campaignId, c.id));
   assert.equal(rows.filter((r) => r.status === "sent").length + rows.filter((r) => r.status === "failed").length, 3);
