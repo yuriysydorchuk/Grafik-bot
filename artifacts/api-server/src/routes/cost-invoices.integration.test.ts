@@ -2,7 +2,7 @@ import { test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
 import { app, hasTestDb, resetDb, closeDb, seedAdmin, seedRole, db, companiesTable } from "../test/harness.ts";
-import { invoicesTable, ksefInvoicesTable } from "@workspace/db";
+import { invoicesTable, ksefInvoicesTable, invoiceSellerPrefsTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 // Фактури коштові: спосіб оплати (переказ/готівка, ручний ?? авто), «рапорт
@@ -19,6 +19,7 @@ beforeEach(async () => {
   if (!hasTestDb) return;
   await resetDb();
   // invoices/ksef_invoices/invoice_audit не входять у стандартний resetDb — чистимо самі
+  await db.delete(invoiceSellerPrefsTable);
   await db.execute(sql.raw("TRUNCATE invoices, ksef_invoices, invoice_audit RESTART IDENTITY CASCADE"));
   await seedRole("buch", ["costInvoices"], ["/cost-invoices"]);
   buch = (await seedAdmin({ role: "buch", name: "Кшєнгова" })).cookie;
@@ -148,4 +149,38 @@ test("аудит: PATCH пише історію з іменем адміна, GE
   assert.equal(la.body.entries.length, 1);
   assert.equal(la.body.entries[0].action, "created");
   assert.equal(la.body.entries[0].adminName, "Кшєнгова");
+});
+
+test("запамʼятаний спосіб постачальника: дає авто-спосіб без ручного й без банку, забувається", opts, async () => {
+  const plain = await insertKsef({ sellerNip: "521-000-11-22", paymentMethodXml: "przelew", invoiceNumber: "A1" });
+  const manual = await insertKsef({ sellerNip: "5210001122", paymentMethod: "przelew", invoiceNumber: "A2" });
+  const banked = await insertKsef({ sellerNip: "5210001122", paidVia: "bank", paidTxnId: 77, paidDate: "2026-08-20", invoiceNumber: "A3" });
+  const other = await insertKsef({ sellerNip: "7770002233", paymentMethodXml: "przelew", invoiceNumber: "A4" });
+
+  for (const nip of ["12", {}, null]) {
+    const bad = await request(app).put("/api/cost-invoices/seller-prefs").set("Cookie", buch).set(H).send({ nip, paymentMethod: "gotowka" });
+    assert.equal(bad.status, 400);
+  }
+  // з префіксом країни й дефісами — той самий ключ, що й «голий» NIP у фактурі
+  const put = await request(app).put("/api/cost-invoices/seller-prefs").set("Cookie", buch).set(H).send({ nip: "PL 521-000-11-22", paymentMethod: "gotowka" });
+  assert.equal(put.status, 200);
+  assert.equal(put.body.nip, "5210001122");
+
+  let r = await request(app).get(`/api/cost-invoices?month=${MONTH}`).set("Cookie", buch);
+  const byId = (id: number) => r.body.rows.find((x: any) => x.origin === "ksef" && x.id === id);
+  assert.equal(byId(plain).paymentMethod, "gotowka", "запамʼятане сильніше за XML");
+  assert.equal(byId(plain).paymentMethodSource, "auto");
+  assert.equal(byId(plain).methodBySeller, true);
+  assert.equal(byId(manual).paymentMethod, "przelew", "ручний вибір у рядку не перебивається");
+  assert.equal(byId(manual).methodBySeller, false);
+  assert.equal(byId(banked).paymentMethod, "przelew", "банківський матч — факт, сильніший за запамʼятане");
+  assert.equal(byId(banked).methodBySeller, false);
+  assert.equal(byId(other).paymentMethod, "przelew", "інший постачальник не зачеплений");
+  assert.deepEqual(r.body.sellerMethods, { "5210001122": "gotowka" });
+
+  const del = await request(app).put("/api/cost-invoices/seller-prefs").set("Cookie", buch).set(H).send({ nip: "5210001122", paymentMethod: null });
+  assert.equal(del.status, 200);
+  r = await request(app).get(`/api/cost-invoices?month=${MONTH}`).set("Cookie", buch);
+  assert.equal(byId(plain).paymentMethod, "przelew", "після «забути» — знову з XML");
+  assert.deepEqual(r.body.sellerMethods, {});
 });

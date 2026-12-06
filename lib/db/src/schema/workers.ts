@@ -1340,6 +1340,15 @@ export const workerBankAccountsTable = pgTable("worker_bank_accounts", {
   uniqueIndex("worker_bank_accounts_primary_uniq").on(t.workerId).where(sql`${t.isPrimary}`),
 ]);
 
+// Запамʼятаний спосіб оплати постачальника (сторінка фактур): NIP → przelew|gotowka.
+// Дає «авто»-спосіб новим фактурам цього постачальника (після банківського матчу, перед XML).
+export const invoiceSellerPrefsTable = pgTable("invoice_seller_prefs", {
+  sellerNip: text("seller_nip").primaryKey(),   // нормалізований: лише цифри/латиниця, верхній регістр
+  paymentMethod: text("payment_method").notNull(),
+  updatedBy: integer("updated_by").references(() => adminsTable.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
 // Counterparty → category rules: re-categorize all (past and future) transactions
 // of a counterparty at once. Never applied to owner-payout transactions.
 export const counterpartyRulesTable = pgTable("counterparty_rules", {

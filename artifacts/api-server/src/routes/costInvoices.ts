@@ -9,7 +9,7 @@ import path from "node:path";
 import fs from "node:fs";
 import multer from "multer";
 import { db , vehiclesTable } from "@workspace/db";
-import { invoicesTable, ksefInvoicesTable, companiesTable, hostelsTable, adminsTable, cleaningProjectsTable, counterpartyRulesTable, agreementConditionsTable, agreementChargesTable, settingsTable } from "@workspace/db";
+import { invoicesTable, ksefInvoicesTable, companiesTable, hostelsTable, adminsTable, cleaningProjectsTable, counterpartyRulesTable, agreementConditionsTable, agreementChargesTable, settingsTable, invoiceSellerPrefsTable } from "@workspace/db";
 import { and, eq, gt, ne, desc, sql } from "drizzle-orm";
 import { authRequired, requireAnyCap, type AuthedRequest } from "../lib/auth";
 import { logger } from "../lib/logger";
@@ -44,6 +44,14 @@ const todayStr = () => {
 // FormaPlatnosci з XML KSeF або текст статусу старого реєстру («Gotówka»/«Przelew»)
 export type PayMethod = "przelew" | "gotowka" | null;
 const validMethod = (v: any): v is PayMethod => v === null || v === "przelew" || v === "gotowka";
+// NIP постачальника для запамʼятаного способу оплати: лише цифри/латиниця (PL-NIP приходить і з дефісами,
+// і з префіксом країни); порожній/закороткий — запамʼятовувати нема за чим
+// «PL5210001122» і «521-000-11-22» — той самий постачальник: польський префікс знімаємо
+const normNip = (v: unknown): string | null => {
+  if (typeof v !== "string" && typeof v !== "number") return null;
+  const n = String(v).toUpperCase().replace(/[^0-9A-Z]/g, "").replace(/^PL(?=\d{10}$)/, "");
+  return n.length >= 8 && n.length <= 15 ? n : null;
+};
 const methodFromText = (s: string | null | undefined): PayMethod =>
   /got[óo]wk/i.test(s ?? "") ? "gotowka" : /przelew/i.test(s ?? "") ? "przelew" : null;
 
@@ -101,6 +109,7 @@ export type CostInvoiceRow = {
   paymentMethodSource: "manual" | "auto" | null;
   cashReport: boolean;        // «рапорт готівковий» — чекбокс кшєнгової
   cleaning: boolean;          // видаток бізнесу прибирання (розділ /cleaning; KSeF — segment='cleaning')
+  methodBySeller: boolean;    // «авто»-спосіб узято із запамʼятаного для постачальника (invoice_seller_prefs)
   cleaningProjectId: number | null; // вспульнота видатку (NULL = загальний видаток прибирання)
   overdue: boolean;           // не оплачена і термін минув
   driveFileId: string | null; // файл в архіві Google Drive (KSeF: XML)
@@ -146,11 +155,17 @@ router.get("/cost-invoices", async (req, res) => {
     invoiceCats("invoices", localRows.map(l => l.id), LOCAL_HAY),
   ]);
 
+  // запамʼятаний спосіб оплати постачальника (NIP → спосіб)
+  const sellerMethods = new Map((await db.select().from(invoiceSellerPrefsTable)).map(p => [p.sellerNip, p.paymentMethod as PayMethod]));
+  const sellerMethod = (nip: string | null): PayMethod => { const n = normNip(nip); return n ? sellerMethods.get(n) ?? null : null; };
+
   const rows: CostInvoiceRow[] = [];
   for (const k of ksefRows) {
     const paid = k.manualStatus ? k.manualStatus === "paid" : k.paidDate != null;
-    // авто-метод: банківський матч = переказ, інакше FormaPlatnosci з XML фактури
-    const autoMethod: PayMethod = k.paidVia === "bank" && k.paidTxnId ? "przelew" : (k.paymentMethodXml as PayMethod) ?? null;
+    // авто-метод: банківський матч = переказ (факт), інакше запамʼятаний для постачальника, інакше FormaPlatnosci з XML
+    const byBank = k.paidVia === "bank" && !!k.paidTxnId;
+    const bySeller = byBank ? null : sellerMethod(k.sellerNip);
+    const autoMethod: PayMethod = byBank ? "przelew" : bySeller ?? (k.paymentMethodXml as PayMethod) ?? null;
     const method: PayMethod = (k.paymentMethod as PayMethod) ?? autoMethod;
     rows.push({
       key: `k${k.id}`, origin: "ksef", id: k.id, source: "ksef",
@@ -164,6 +179,7 @@ router.get("/cost-invoices", async (req, res) => {
       paidSource: k.manualStatus ? "manual" : k.paidDate ? k.paidVia ?? "bank" : null,
       note: k.note, hasFile: false, dupOfKsefId: null, hostelId: null, vehicleId: null, city: null, serviceMonth: null,
       paymentMethod: method, paymentMethodSource: k.paymentMethod ? "manual" : method ? "auto" : null,
+      methodBySeller: !k.paymentMethod && !!bySeller,
       cashReport: k.cashReport, cleaning: k.segment === "cleaning", cleaningProjectId: k.cleaningProjectId,
       overdue: !paid && !!k.dueDate && k.dueDate < today,
       // на Диск їде лише PDF (26.08) — «залито» для KSeF-рядка означає «є PDF»
@@ -176,7 +192,8 @@ router.get("/cost-invoices", async (req, res) => {
   for (const l of localRows) {
     const paid = l.manualStatus ? l.manualStatus === "paid" : !l.unpaid;
     const dup = ksefByNum.get(normNumber(l.number))?.find(x => Math.abs(x.gross - l.amount) <= 0.05) ?? null;
-    const autoMethod = methodFromText(l.statusRaw);
+    const bySeller = sellerMethod(l.sellerNip);
+    const autoMethod = bySeller ?? methodFromText(l.statusRaw);
     const method: PayMethod = (l.paymentMethod as PayMethod) ?? autoMethod;
     rows.push({
       key: `l${l.id}`, origin: "local", id: l.id,
@@ -191,6 +208,7 @@ router.get("/cost-invoices", async (req, res) => {
       paidSource: l.manualStatus ? "manual" : paid ? "sheet" : null,
       note: l.note, hasFile: !!l.filePath, dupOfKsefId: dup?.id ?? null, hostelId: l.hostelId, vehicleId: l.vehicleId, city: l.city, serviceMonth: l.serviceMonth,
       paymentMethod: method, paymentMethodSource: l.paymentMethod ? "manual" : method ? "auto" : null,
+      methodBySeller: !l.paymentMethod && !!bySeller,
       cashReport: l.cashReport, cleaning: l.cleaning, cleaningProjectId: l.cleaningProjectId,
       overdue: !paid && !!l.dueDate && l.dueDate < today,
       driveFileId: l.driveFileId, drivePdfId: null, driveError: l.driveError,
@@ -224,6 +242,7 @@ router.get("/cost-invoices", async (req, res) => {
       note: a.note ?? c.note, hasFile: !!c.filePath, dupOfKsefId: null,
       hostelId: null, vehicleId: null, city: c.city, serviceMonth: a.month,
       paymentMethod: method, paymentMethodSource: a.paymentMethod ? "manual" : method ? "auto" : null,
+      methodBySeller: false,
       cashReport: a.cashReport, cleaning: false, cleaningProjectId: null,
       overdue: false,
       driveFileId: c.driveFileId, drivePdfId: null, driveError: c.driveError,
@@ -267,7 +286,24 @@ router.get("/cost-invoices", async (req, res) => {
     // словник категорій — бухгалтерія (cap costInvoices) не має доступу до /bank/categories
     categories: (await getExpenseCats()).map(c => ({ key: c.key, label: c.label, icon: c.icon, color: c.color })),
     ksefSync: await lastSyncStatus(),
+    sellerMethods: Object.fromEntries(sellerMethods),
   });
+});
+
+// Запамʼятати / забути спосіб оплати постачальника (NIP). paymentMethod null — забути.
+// Діє на всі фактури цього постачальника без ручного способу й без банківського матчу (минулі теж):
+// це лише позначка сторінки фактур — у P&L, касу й банк спосіб оплати не йде.
+router.put("/cost-invoices/seller-prefs", async (req, res) => {
+  const nip = normNip(req.body?.nip);
+  if (!nip) return fail(res, 400, "nip: NIP постачальника");
+  const m = req.body?.paymentMethod ?? null;
+  if (!validMethod(m)) return fail(res, 400, "paymentMethod: przelew | gotowka | null");
+  if (m === null) await db.delete(invoiceSellerPrefsTable).where(eq(invoiceSellerPrefsTable.sellerNip, nip));
+  else {
+    const set = { paymentMethod: m, updatedBy: (req as AuthedRequest).admin?.adminId ?? null, updatedAt: new Date() };
+    await db.insert(invoiceSellerPrefsTable).values({ sellerNip: nip, ...set }).onConflictDoUpdate({ target: invoiceSellerPrefsTable.sellerNip, set });
+  }
+  ok(res, { nip, paymentMethod: m });
 });
 
 // KSeF-синк + довантаження архіву на Drive з цієї сторінки (кшєнгова не має /ksef).

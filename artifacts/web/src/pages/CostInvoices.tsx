@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, FileText, CheckCircle2, AlertCircle, Receipt, ExternalLink, Pencil, Trash2, ScanLine, RefreshCw, Banknote, Landmark, Clock, UploadCloud, History, FolderClock, Ban, CalendarPlus, BellRing, Eye } from "lucide-react";
-import { get, post, patch, del, upload } from "../lib/api";
+import { get, post, patch, put, del, upload } from "../lib/api";
 import { shrinkImageFile } from "../lib/shrinkFile";
 import { Card, Spinner, Select, Empty, Button, Input, Modal } from "../components/ui";
 import { ZoomImage } from "../components/ZoomImage";
@@ -33,6 +33,7 @@ interface Row {
   note: string | null; hasFile: boolean; dupOfKsefId: number | null;
   hostelId: number | null; vehicleId: number | null; city: string | null; serviceMonth: string | null;
   paymentMethod: PayMethod; paymentMethodSource: "manual" | "auto" | null;
+  methodBySeller: boolean; // «авто»-спосіб узято із запамʼятаного для постачальника
   cashReport: boolean; cleaning: boolean; cleaningProjectId: number | null; overdue: boolean;
   driveFileId: string | null; drivePdfId: string | null; driveError: string | null;
   addedBy: string | null; addedAt: string | null;
@@ -55,6 +56,7 @@ interface NewResp { rows: NewInvoiceRow[]; count: number; pastMonthCount: number
 
 interface Resp {
   month: string; rows: Row[]; cities: string[];
+  sellerMethods?: Record<string, PayMethod>; // запамʼятаний спосіб оплати постачальника (NIP → спосіб)
   totals: {
     count: number; gross: number; paidGross: number; unpaidGross: number; unpaidCount: number;
     przelewGross: number; przelewCount: number; gotowkaGross: number; gotowkaCount: number;
@@ -256,14 +258,19 @@ export default function CostInvoices() {
     return [...acc.entries()].sort((a, b) => b[1].gross - a[1].gross);
   }, [d]);
 
-  const patchRow = async (r: Row, body: Record<string, unknown>) => {
+  const bulkRunning = useRef(false);
+  // true — зміну збережено. Поки йде масова дія, поодинокі правки рядків не приймаємо: відкладений
+  // запит масової черги інакше затер би щойно зроблену ручну зміну.
+  const patchRow = async (r: Row, body: Record<string, unknown>): Promise<boolean> => {
+    if (bulkRunning.current) { toast(t("Зачекай — триває масова зміна")); return false; }
     try {
       const url = r.origin === "ksef" ? `/cost-invoices/ksef/${r.id}`
         : r.origin === "agreement" ? `/agreements/charges/${r.id}`
         : `/cost-invoices/${r.id}`;
       await patch(url, body);
       invalidate();
-    } catch (e: any) { toast.error(e?.message || "error"); }
+      return true;
+    } catch (e: any) { toast.error(e?.message || "error"); return false; }
   };
   const togglePaid = (r: Row) => patchRow(r, { paid: !r.paid });
   // швидка нотатка — інлайн-редагування прямо в рядку (не window.prompt — той
@@ -278,13 +285,104 @@ export default function CostInvoices() {
     r.origin === "agreement"
       ? { kind: "agreement", entity: "charge", id: r.id, label: `${agreementDisplayName(r)} · ${r.serviceMonth ?? ""}` }
       : { kind: "invoice", origin: r.origin, id: r.id, label: r.number ?? "" };
+  // ── запамʼятаний спосіб оплати постачальника (NIP → спосіб): нові фактури цього постачальника
+  // одразу показують його як «авто». Ключ NIP — як на сервері (normNip у routes/costInvoices.ts).
+  const nipKey = (v: string | null) => { const n = (v ?? "").toUpperCase().replace(/[^0-9A-Z]/g, "").replace(/^PL(?=\d{10}$)/, ""); return n.length >= 8 && n.length <= 15 ? n : null; };
+  const methodLabel = (m: PayMethod) => m === "gotowka" ? `💵 ${t("готівка")}` : `🏦 ${t("переказ")}`;
+  const setSellerMethod = async (nip: string, m: PayMethod, seller: string | null) => {
+    try {
+      await put("/cost-invoices/seller-prefs", { nip, paymentMethod: m });
+      await invalidate();
+      toast.success(m ? t("Запамʼятано: {s} — {m}", { s: seller ?? nip, m: methodLabel(m) }) : t("Спосіб для {s} більше не запамʼятовано", { s: seller ?? nip }));
+    } catch (e: any) { toast.error(e?.message || "error"); }
+  };
+  // після ручної зміни способу — пропозиція запамʼятати його для постачальника (якщо ще не такий)
+  const offerRemember = (sellerNip: string | null, seller: string | null, m: PayMethod) => {
+    const nip = nipKey(sellerNip);
+    if (!nip || !m || d?.sellerMethods?.[nip] === m) return;
+    toast(t("{s}: завжди {m}?", { s: seller ?? nip, m: methodLabel(m) }), {
+      description: t("Нові фактури цього постачальника одразу матимуть цей спосіб оплати."),
+      action: { label: t("Запамʼятати"), onClick: () => void setSellerMethod(nip, m, seller) }, duration: 9000,
+    });
+  };
   // клік по способу оплати: авто → переказ → готівка → назад на авто
-  const cycleMethod = (r: Row) => {
+  const cycleMethod = async (r: Row) => {
     const next: PayMethod = r.paymentMethodSource !== "manual"
       ? (r.paymentMethod === "przelew" ? "gotowka" : "przelew")
       : r.paymentMethod === "przelew" ? "gotowka" : null;
-    void patchRow(r, { paymentMethod: next });
+    if (await patchRow(r, { paymentMethod: next })) offerRemember(r.sellerNip, r.seller, next);
   };
+
+  // ── масові дії: галочки в рядках (Shift — діапазон) і одна дія на всі вибрані.
+  // Кожен рядок іде тим самим PATCH, що й одиночний клік, тож журнал змін фактури
+  // лишається порядковим; рядок, схований фільтром, не зачіпається.
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState<{ done: number; total: number } | null>(null);
+  const lastSelKey = useRef<string | null>(null);
+  useEffect(() => { setSelected(new Set()); lastSelKey.current = null; }, [month, companyId, section]);
+  // рядок, що зник з таблиці (фільтр, пошук, зміна після дії), втрачає галочку — щоб не «повернувся вибраним» згодом
+  useEffect(() => {
+    setSelected(prev => { if (!prev.size) return prev; const vis = new Set(rows.map(r => r.key)); const next = new Set([...prev].filter(k => vis.has(k))); return next.size === prev.size ? prev : next; });
+  }, [rows]);
+  const selRows = useMemo(() => rows.filter(r => selected.has(r.key)), [rows, selected]);
+  const allSelected = rows.length > 0 && selRows.length === rows.length;
+  const toggleSel = (idx: number, shift: boolean) => {
+    const key = rows[idx]!.key;
+    const from = shift && lastSelKey.current ? rows.findIndex(r => r.key === lastSelKey.current) : -1;
+    setSelected(prev => {
+      const next = new Set(prev);
+      const on = !prev.has(key);
+      const [a, b] = from >= 0 ? [Math.min(from, idx), Math.max(from, idx)] : [idx, idx];
+      for (let i = a; i <= b; i++) { const k = rows[i]!.key; if (on) next.add(k); else next.delete(k); }
+      return next;
+    });
+    lastSelKey.current = key;
+  };
+  const toggleSelAll = () => { setSelected(allSelected ? new Set() : new Set(rows.map(r => r.key))); lastSelKey.current = null; };
+  // bodyOf повертає null для рядка, якого дія не стосується або який уже в потрібному стані
+  // повертає, скільки рядків реально змінено
+  const bulkApply = async (bodyOf: (r: Row) => Record<string, unknown> | null, confirmText?: (n: number) => string): Promise<number> => {
+    if (bulkRunning.current) return 0;
+    const jobs = selRows.flatMap(r => { const body = bodyOf(r); return body ? [{ r, body }] : []; });
+    const skipped = selRows.length - jobs.length;
+    if (!jobs.length) { toast(t("Нема що міняти — вибрані рядки вже такі")); return 0; }
+    if (confirmText && !confirm(confirmText(jobs.length))) return 0;
+    bulkRunning.current = true;
+    setBulkBusy({ done: 0, total: jobs.length });
+    let done = 0, failed = 0, cursor = 0;
+    const worker = async () => {
+      while (cursor < jobs.length) {
+        const j = jobs[cursor++]!;
+        try {
+          await patch(j.r.origin === "ksef" ? `/cost-invoices/ksef/${j.r.id}` : j.r.origin === "agreement" ? `/agreements/charges/${j.r.id}` : `/cost-invoices/${j.r.id}`, j.body);
+        } catch { failed++; }
+        setBulkBusy({ done: ++done, total: jobs.length });
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, jobs.length) }, worker));
+      await invalidate();
+    } finally { bulkRunning.current = false; setBulkBusy(null); }
+    const msg = `${t("Змінено: {n}", { n: jobs.length - failed })}${skipped ? ` · ${t("без змін: {n}", { n: skipped })}` : ""}`;
+    if (failed) toast.error(`${msg} · ${t("не вдалося: {n}", { n: failed })}`); else toast.success(msg);
+    return jobs.length - failed;
+  };
+  const bulkColor = (c: string | null) => bulkApply(r => (r.color ?? null) === c ? null : { color: c });
+  // «авто» знімає лише ручний вибір; переказ/готівка — пропускає рядки, де спосіб уже такий
+  const bulkMethod = async (m: PayMethod) => {
+    // усі вибрані — від одного постачальника → після зміни пропонуємо запамʼятати спосіб для нього
+    const nips = new Set(selRows.map(r => nipKey(r.sellerNip) ?? `?${r.key}`));
+    const one = nips.size === 1 ? selRows[0]! : null;
+    const changed = await bulkApply(r => m === null
+      ? (r.paymentMethodSource === "manual" ? { paymentMethod: null } : null)
+      : (r.paymentMethod === m ? null : { paymentMethod: m }));
+    if (one && changed > 0) offerRemember(one.sellerNip, one.seller, m);
+  };
+  // оплату, підтверджену витягом банку, масове «не оплачено» не чіпає — таку знімають лише в рядку
+  const bulkPaid = (p: boolean) => bulkApply(
+    r => r.paid === p || (!p && r.paidSource === "bank") ? null : { paid: p },
+    n => p ? t("Позначити оплаченими: {n}?", { n }) : t("Зняти оплату: {n}?", { n }));
+  const bulkCashReport = (v: boolean) => bulkApply(r => r.paymentMethod === "gotowka" && r.cashReport !== v ? { cashReport: v } : null);
 
   // разовий пуш однієї фактури на Drive (хмарка в рядку) — KSeF-рядку заодно
   // підтягує термін оплати з XML
@@ -544,6 +642,11 @@ export default function CostInvoices() {
             {!rows.length ? <Empty>{t("Нічого не знайдено")}</Empty> : (
               <table className="w-full text-sm">
                 <thead><tr className="border-b border-slate-200 text-left text-xs uppercase text-slate-400">
+                  <th className="w-6 pl-2">
+                    <input type="checkbox" className="h-3.5 w-3.5 rounded border-slate-300 align-middle" checked={allSelected}
+                      ref={el => { if (el) el.indeterminate = selRows.length > 0 && !allSelected; }}
+                      onChange={toggleSelAll} title={t("Вибрати всі рядки (з урахуванням фільтрів)")} />
+                  </th>
                   <th className="w-6 pl-2" title={t("колір рядка")} />
                   <SortTh label={t("Дата")} k="issueDate" sort={sort} onSort={onSort} className="px-3 py-2.5" title={t("дата виставлення")} />
                   <SortTh label={t("Вплив")} k="receivedDate" sort={sort} onSort={onSort} className="px-2 py-2.5" title={t("дата впливу: KSeF — прийняття в KSeF, внесені вручну/скан — день внесення")} />
@@ -560,10 +663,15 @@ export default function CostInvoices() {
                   <th className="px-2 py-2.5" />
                 </tr></thead>
                 <tbody>
-                  {rows.map(r => {
+                  {rows.map((r, idx) => {
                     const isAgreement = r.origin === "agreement";
                     return (
                     <tr key={r.key} className={`border-b border-slate-100 hover:brightness-95 ${r.dupOfKsefId ? "opacity-50" : ""} ${r.color ? rowColorClass(r.color) : !r.driveFileId ? "bg-rose-50/60" : r.overdue ? "bg-orange-50/60" : ""}`}>
+                      <td className="pl-2 pr-0 py-1.5 align-middle">
+                        <input type="checkbox" className="h-3.5 w-3.5 rounded border-slate-300 align-middle" checked={selected.has(r.key)}
+                          onChange={e => toggleSel(idx, (e.nativeEvent as MouseEvent).shiftKey === true)}
+                          title={t("Вибрати рядок (Shift — діапазон)")} />
+                      </td>
                       <td className="pl-2 pr-0 py-1.5 align-middle">
                         <InvoiceColorPicker value={r.color} open={colorPickerKey === r.key} onOpen={o => setColorPickerKey(o ? r.key : null)}
                           onPick={c => void patchRow(r, { color: c })} />
@@ -685,11 +793,16 @@ export default function CostInvoices() {
                       <td className="whitespace-nowrap px-2 py-1.5">
                         {(
                           <>
-                            <button onClick={() => cycleMethod(r)}
+                            <button onClick={() => void cycleMethod(r)}
                               className={`rounded px-1.5 py-0.5 text-sm ${r.paymentMethod === "gotowka" ? "bg-emerald-50 hover:bg-emerald-100" : r.paymentMethod === "przelew" ? "bg-sky-50 hover:bg-sky-100" : "bg-slate-100 text-slate-400 hover:bg-slate-200"}`}
-                              title={`${r.paymentMethod === "gotowka" ? t("готівка") : r.paymentMethod === "przelew" ? t("переказ") : "—"}${r.paymentMethod && r.paymentMethodSource === "auto" ? ` (${t("авто")})` : ""} · ${t("клік — змінити: переказ → готівка → авто")}`}>
+                              title={`${r.paymentMethod === "gotowka" ? t("готівка") : r.paymentMethod === "przelew" ? t("переказ") : "—"}${r.paymentMethod && r.paymentMethodSource === "auto" ? ` (${r.methodBySeller ? t("запамʼятано для постачальника") : t("авто")})` : ""} · ${t("клік — змінити: переказ → готівка → авто")}`}>
                               {r.paymentMethod === "gotowka" ? "💵" : r.paymentMethod === "przelew" ? "🏦" : "—"}
                             </button>
+                            {nipKey(r.sellerNip) && d.sellerMethods?.[nipKey(r.sellerNip)!] && (
+                              <button onClick={() => { if (confirm(t("Забути запамʼятаний спосіб оплати для {s}?", { s: r.seller ?? "" }))) void setSellerMethod(nipKey(r.sellerNip)!, null, r.seller); }}
+                                className="ml-0.5 align-middle text-[10px] opacity-50 hover:opacity-100"
+                                title={`${t("Для цього постачальника запамʼятано")}: ${methodLabel(d.sellerMethods[nipKey(r.sellerNip)!]!)} · ${t("клік — забути")}`}>📌</button>
+                            )}
                             {r.paymentMethod === "gotowka" && (
                               <label className="mt-0.5 flex cursor-pointer items-center gap-1 text-[10px] text-slate-500" title={t("відмітка кшєнгової: фактура внесена в готівковий рапорт")}>
                                 <input type="checkbox" className="h-3.5 w-3.5 rounded border-slate-300" checked={r.cashReport}
@@ -761,6 +874,48 @@ export default function CostInvoices() {
               </table>
             )}
           </Card>
+          {selRows.length > 0 && (
+            <div data-bulk-bar className="pointer-events-none sticky bottom-4 z-30 mt-3 flex justify-center">
+              <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs shadow-xl">
+                <span className="whitespace-nowrap font-semibold text-slate-700">
+                  {t("Вибрано: {n}", { n: selRows.length })} · {zl(selRows.reduce((a, r) => a + r.gross, 0))}
+                </span>
+                <span className="flex items-center gap-1 border-l border-slate-200 pl-3" title={t("Колір рядка")}>
+                  {INVOICE_COLORS.map(c => (
+                    <button key={c.key} type="button" disabled={!!bulkBusy} title={t(c.label)} onClick={() => void bulkColor(c.key)}
+                      className={`h-5 w-5 rounded-full ${c.dot} hover:scale-110 disabled:opacity-50`} />
+                  ))}
+                  <button type="button" disabled={!!bulkBusy} title={t("без кольору")} onClick={() => void bulkColor(null)}
+                    className="h-5 w-5 rounded-full border border-slate-300 text-[10px] leading-none text-slate-400 hover:border-slate-500 hover:text-slate-600 disabled:opacity-50">×</button>
+                </span>
+                <span className="flex items-center gap-1 border-l border-slate-200 pl-3">
+                  <span className="text-slate-400">{t("Спосіб")}</span>
+                  <button type="button" disabled={!!bulkBusy} onClick={() => void bulkMethod("przelew")} className="rounded bg-sky-50 px-1.5 py-0.5 hover:bg-sky-100 disabled:opacity-50">🏦 {t("переказ")}</button>
+                  <button type="button" disabled={!!bulkBusy} onClick={() => void bulkMethod("gotowka")} className="rounded bg-emerald-50 px-1.5 py-0.5 hover:bg-emerald-100 disabled:opacity-50">💵 {t("готівка")}</button>
+                  <button type="button" disabled={!!bulkBusy} onClick={() => void bulkMethod(null)} className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-500 hover:bg-slate-200 disabled:opacity-50"
+                    title={t("зняти ручний вибір — спосіб знову визначається автоматично")}>{t("авто")}</button>
+                </span>
+                <span className="flex items-center gap-1 border-l border-slate-200 pl-3">
+                  <span className="text-slate-400">{t("Оплата")}</span>
+                  <button type="button" disabled={!!bulkBusy} onClick={() => void bulkPaid(true)} className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50">✓ {t("оплачено")}</button>
+                  <button type="button" disabled={!!bulkBusy} onClick={() => void bulkPaid(false)} className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700 hover:bg-amber-100 disabled:opacity-50"
+                    title={t("оплату, підтверджену витягом банку, масова дія не знімає")}>✗ {t("не оплачено")}</button>
+                </span>
+                {selRows.some(r => r.paymentMethod === "gotowka") && (
+                  <span className="flex items-center gap-1 border-l border-slate-200 pl-3" title={t("відмітка кшєнгової: фактура внесена в готівковий рапорт")}>
+                    <span className="text-slate-400">{t("рапорт")}</span>
+                    <button type="button" disabled={!!bulkBusy} onClick={() => void bulkCashReport(true)} className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 hover:bg-slate-200 disabled:opacity-50">✓ {t("так")}</button>
+                    <button type="button" disabled={!!bulkBusy} onClick={() => void bulkCashReport(false)} className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700 hover:bg-slate-200 disabled:opacity-50">✗ {t("ні")}</button>
+                  </span>
+                )}
+                <span className="border-l border-slate-200 pl-3">
+                  {bulkBusy
+                    ? <span className="whitespace-nowrap text-slate-500">{bulkBusy.done} / {bulkBusy.total}…</span>
+                    : <button type="button" className="text-slate-400 underline hover:text-slate-600" onClick={() => setSelected(new Set())}>{t("зняти вибір")}</button>}
+                </span>
+              </div>
+            </div>
+          )}
           <p className="mt-3 text-xs text-slate-400">
             {t("KSeF-фактури приходять автоматично; «вручну» — внесені тут; «скан» — з бота (кнопка «📄 Фактура») або кнопкою «Скан». Оплата «витяг» проставляється банківським матчингом сама.")}
             {" "}{t("Усі фактури архівуються PDF-ами на Google Drive (Faktury kosztowe → рік → місяць → фірма), імʼя файла = номер + постачальник. Червоний рядок = файла ще немає на Drive (причина — в бейджі).")}
