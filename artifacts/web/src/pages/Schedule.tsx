@@ -27,6 +27,7 @@ type SchedResp = {
   entries: ScheduleEntry[];
   reserve: Record<string, ReserveItem[]>;
   available: Record<string, ReserveItem[]>;
+  peopleIds?: number[]; // люди фабрики в цей тиждень (основна ∪ чинна в тижні додаткова)
   approved: boolean;
   factory: { shiftCount: number; usesAvailability: boolean; genMode?: string; usesPositions?: boolean; usesGender?: boolean; shiftTimes?: { start: string; end: string }[] } | null;
   assignments: Record<string, { driverId: number; driverName: string | null }[]>;
@@ -98,7 +99,13 @@ export default function Schedule() {
   const reload = () => qc.invalidateQueries({ queryKey: ["schedule"] });
   // All active workers of this factory — for manually adding someone (e.g. found out after the shift).
   const { data: allWorkers = [] } = useQuery<Worker[]>({ queryKey: ["workers"], queryFn: () => get("/workers"), enabled: !!factoryId });
-  const factoryWorkers = allWorkers.filter(w => w.isActive && String(w.factoryId) === factoryId);
+  // люди фабрики = основна ∪ додаткова, чинна в ТИЖНІ графіку (peopleIds з GET /schedule): минулий тиждень бачить
+  // фабрику, що вже закінчилась, а заплановане на потім переведення ще «чуже» (сервер попросить підтвердження);
+  // extraFactoryIds з GET /workers (чинні сьогодні) — лише поки графік вантажиться
+  const weekPeople = useMemo(() => new Set(data?.peopleIds ?? []), [data?.peopleIds]);
+  const ofFactory = (w: Worker) => String(w.factoryId) === factoryId
+    || (data?.peopleIds ? weekPeople.has(w.id) : (w.extraFactoryIds ?? []).some(id => String(id) === factoryId));
+  const factoryWorkers = allWorkers.filter(w => w.isActive && ofFactory(w));
 
   const factory = factories.find(f => String(f.id) === factoryId);
   const facName = factory?.name ?? "";
@@ -769,7 +776,7 @@ export default function Schedule() {
         // чужі (інша основна фабрика) — лише при пошуку від 2 символів, з позначкою фабрики; сервер попросить
         // підтвердити додавання фабрики в профіль (409 factory_not_in_profile)
         const others = q.length >= 2 ? allWorkers
-          .filter(w => w.isActive && String(w.factoryId) !== factoryId && !inShiftIds.has(w.id))
+          .filter(w => w.isActive && !ofFactory(w) && !inShiftIds.has(w.id))
           .filter(w => !terminatedOn(w, factoryId ? Number(factoryId) : null, cellDate))
           .filter(w => w.fullName.toLowerCase().includes(q) || (w.workerCode ?? "").includes(q))
           .sort((a, b) => a.fullName.localeCompare(b.fullName, "pl"))

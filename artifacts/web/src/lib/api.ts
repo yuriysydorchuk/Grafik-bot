@@ -230,6 +230,7 @@ export interface Worker {
   referralCode?: string | null; // «ES-XXXXX» — код «приведи друга» (deep-link / по телефону), не секрет
   factoryId: number | null; factoryName: string | null;
   extraFactoryIds?: number[]; // чинні додаткові фабрики (активний працівник) — фільтр фабрики шукає і по них
+  extraCompanyIds?: number[]; // фірми цих фабрик, відмінні від фірми профілю — фільтр «Фірма» шукає і по них
   companyId?: number | null; companyName?: string | null;
   positionId?: number | null; positionName?: string | null; positionColor?: string | null;
   gender?: Gender | null; fixedShift?: string | null; selfTransport?: boolean;

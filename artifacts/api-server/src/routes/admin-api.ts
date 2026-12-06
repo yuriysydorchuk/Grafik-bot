@@ -45,6 +45,7 @@ import { fixedShiftForWeek, mondayOf } from "../lib/fixedShift";
 import { DAYS, entryDateStr, weekFromForMonth, addDaysStr } from "../lib/dates";
 import { quotaMap, normAvailabilityMode } from "../services/availabilityQuotas";
 import { terminatedOn } from "../lib/termination";
+import { worksAtFactorySql } from "../lib/factoryPeople";
 import { workerQuestionnairesTable } from "@workspace/db";
 import { DEFAULT_ABSENCE_PENALTY, absencePenaltyOf } from "../lib/absences";
 import { randomInviteCode, ensureWorkerInviteCode, workerInviteLink } from "../lib/invite";
@@ -398,14 +399,19 @@ router.get("/workers", WORKERS_RO, async (req, res) => {
     };
   };
   const selfMapAll = await loadSelfTransport();
-  // чинні додаткові фабрики (worker_factories, як liveFactoriesOf: без valid_to або valid_to після сьогодні) —
+  // чинні додаткові фабрики (worker_factories, як liveFactoriesOf: без valid_to або valid_to після сьогодні;
+  // рядок з майбутнім початком теж іде — заплановане переведення видно у фільтрі нової фабрики заздалегідь) —
   // фільтр фабрики у списку шукав лише за основною, і людину «з двох фабрик» на другій не знаходили (06.12.2026)
+  // фірма додаткової фабрики — з рядка worker_factories, інакше фірма фабрики (фільтр «Фірма» теж шукає по них)
   const extraFacOf = new Map<number, number[]>();
-  for (const x of await db.select({ workerId: workerFactoriesTable.workerId, factoryId: workerFactoriesTable.factoryId }).from(workerFactoriesTable)
+  const extraFirmOf = new Map<string, number | null>(); // `${workerId}|${factoryId}` → фірма
+  for (const x of await db.select({ workerId: workerFactoriesTable.workerId, factoryId: workerFactoriesTable.factoryId, companyId: workerFactoriesTable.companyId, factoryCompanyId: factoriesTable.companyId })
+    .from(workerFactoriesTable).leftJoin(factoriesTable, eq(workerFactoriesTable.factoryId, factoriesTable.id))
     .where(sql`(${workerFactoriesTable.validTo} is null or ${workerFactoriesTable.validTo} > ${todayStr}::date)`)) {
     const l = extraFacOf.get(x.workerId) ?? [];
     if (!l.includes(x.factoryId)) l.push(x.factoryId);
     extraFacOf.set(x.workerId, l);
+    extraFirmOf.set(`${x.workerId}|${x.factoryId}`, x.companyId ?? x.factoryCompanyId ?? null);
   }
   const rows = (await db
     .select({
@@ -442,10 +448,12 @@ router.get("/workers", WORKERS_RO, async (req, res) => {
       const legalStatus = normalizeProfileLegal(r.legalStatus) ?? r.legalStatus;
       const eff = effectiveView({ legalStatus: r.legalStatus, isStudent: r.isStudent }, lgOverall ? { overall: lgOverall, derivedLegalStatus: lgDerived, legacyMismatchKind: lgMismatch ?? "none" } : null);
       const s26 = stud26Of({ isStudent: eff.isStudent, legalStatus: eff.legalStatus, birthDate, under26: r.under26 });
+      const extraFactoryIds = r.isActive ? (extraFacOf.get(r.id) ?? []).filter(id => id !== r.factoryId && factoryInScope(scopeOf(req), id)) : []; // скоуп-адміну — лише свої фабрики
+      const extraCompanyIds = [...new Set(extraFactoryIds.map(id => extraFirmOf.get(`${r.id}|${id}`)).filter((c): c is number => c != null && c !== r.companyId))];
       return {
         ...r,
         selfTransport: !!selfIv, selfTransportSince: selfIv?.since ?? null,
-        extraFactoryIds: r.isActive ? (extraFacOf.get(r.id) ?? []).filter(id => id !== r.factoryId && factoryInScope(scopeOf(req), id)) : [], // скоуп-адміну — лише свої фабрики
+        extraFactoryIds, extraCompanyIds,
         legalStatus,
         effectiveLegalStatus: eff.legalStatus, legalSource: eff.legalSource,
         student: s26.isStudent,
@@ -2047,8 +2055,11 @@ router.post("/broadcast", RW, async (req, res) => {
     .from(workersTable).where(eq(workersTable.isActive, true));
   let targets = workers;
   if (target === "factory") {
-    if (!factoryId) return fail(res, 400, "Оберіть фабрику");
-    targets = workers.filter(w => w.factoryId === Number(factoryId));
+    if (!factoryId || !Number.isInteger(Number(factoryId))) return fail(res, 400, "Оберіть фабрику");
+    // люди фабрики = основна ∪ чинна додаткова (lib/factoryPeople.ts)
+    const mine = new Set((await db.select({ id: workersTable.id }).from(workersTable)
+      .where(and(eq(workersTable.isActive, true), worksAtFactorySql(Number(factoryId), warsawToday())))).map(w => w.id));
+    targets = workers.filter(w => mine.has(w.id));
   } else if (target === "selected") {
     const ids: number[] = Array.isArray(workerIds) ? workerIds.map(Number) : [];
     if (!ids.length) return fail(res, 400, "Оберіть працівників");
@@ -3123,6 +3134,7 @@ router.get("/schedule", async (req, res) => {
   // Reserve pool: workers who filled availability for a day+shift but aren't assigned that day
   const reserve: Record<string, { workerId: number; name: string; code: string | null; positionId: number | null; gender: string | null }[]> = {};
   const available: Record<string, { workerId: number; name: string; code: string | null; positionId: number | null; gender: string | null }[]> = {};
+  let peopleIds: number[] = []; // люди фабрики В ЦЕЙ тиждень (основна ∪ чинна в тижні додаткова) — веб-пікер «Додати людину»
   let factoryInfo: { shiftCount: number; usesAvailability: boolean; genMode: string; usesPositions: boolean; usesGender: boolean; shiftTimes: { start: string; end: string }[] } | null = null;
   if (factoryId != null) {
     // who is assigned each day (any shift) / each day+shift
@@ -3163,7 +3175,8 @@ router.get("/schedule", async (req, res) => {
     const activeWorkers = await db
       .select({ id: workersTable.id, name: workersTable.fullName, code: workersTable.workerCode, positionId: effectivePositionSql(workersTable.id, sql`${factoryId}`, workersTable.positionId), gender: workersTable.gender })
       .from(workersTable)
-      .where(and(eq(workersTable.factoryId, factoryId), eq(workersTable.isActive, true)));
+      .where(and(worksAtFactorySql(factoryId, weekStart, addDaysStr(weekStart, 6)), eq(workersTable.isActive, true)));
+    peopleIds = activeWorkers.map(w => w.id);
     for (const day of DAYS) {
       const assigned = assignedThatDay.get(day);
       const inReserve = reserveThatDay.get(day);
@@ -3326,7 +3339,7 @@ router.get("/schedule", async (req, res) => {
     }
   }
 
-  ok(res, { week: week ? { id: week.id, weekStart: week.weekStart, status: week.status } : null, entries, reserve, available, approved, factory: factoryInfo, assignments, drivers, orders, orderReq, positions, unplanned, absenceByWorker, substituteFor, cancelledCells, shiftOverrides, workerNotes, noContract });
+  ok(res, { week: week ? { id: week.id, weekStart: week.weekStart, status: week.status } : null, entries, reserve, available, peopleIds, approved, factory: factoryInfo, assignments, drivers, orders, orderReq, positions, unplanned, absenceByWorker, substituteFor, cancelledCells, shiftOverrides, workerNotes, noContract });
 });
 
 // Link a driver-typed unplanned worker to a real worker from the base.
@@ -5765,7 +5778,7 @@ async function substitutesFor(weekStart: string, day: DayOfWeek, shift: Shift, f
     scheduled = new Set(sch.map(s => s.wid));
   }
   const cands = await db.select({ id: workersTable.id, name: workersTable.fullName }).from(workersTable)
-    .where(and(eq(workersTable.isActive, true), eq(workersTable.factoryId, factoryId)));
+    .where(and(eq(workersTable.isActive, true), worksAtFactorySql(factoryId, entryDateStr(weekStart, day))));
   return cands.filter(c => availIds.has(c.id) && !scheduled.has(c.id) && c.id !== requesterId)
     .map(c => ({ id: c.id, name: c.name })).slice(0, 8);
 }

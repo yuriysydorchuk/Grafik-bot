@@ -119,6 +119,8 @@ import { registerFeedback } from "./handlers/feedback";
 import { registerRehire, offerRehire, completeNameSignup, S_PENDING as REHIRE_PENDING } from "./handlers/rehire";
 import { registerSmsCampaign, handleSmsStart } from "./handlers/smsCampaign";
 import { loadSelfTransport, isSelfOn } from "../services/selfTransport";
+import { worksAtFactorySql } from "../lib/factoryPeople";
+import { entryDateStr } from "../lib/dates";
 
 bot.use(async (ctx, next) => {
   try {
@@ -1605,7 +1607,11 @@ async function reportMonthFactories(worker: ReportWorker, reportMonth: string): 
     .leftJoin(factoriesTable, eq(scheduleEntriesTable.factoryId, factoriesTable.id))
     .where(and(
       eq(scheduleEntriesTable.workerId, worker.id),
-      eq(scheduleWeeksTable.status, "approved"),
+      // тиждень обліку (затверджений, а без нього — найновіший draft, як «Облік годин»): «Затвердити день» лише
+      // розсилає, і фабрика, де людина працювала в такому тижні (напр. додаткова), не зʼявлялась у виборі рапорту.
+      // У draft-тижні — лише розіслані зміни або фактичні явки, чернетку графіку людина не бачила.
+      accountingWeekSql,
+      sql`(${scheduleWeeksTable.status} = 'approved' or ${scheduleEntriesTable.sentAt} is not null or ${scheduleEntriesTable.status} = 'present')`,
       gte(scheduleWeeksTable.weekStart, ymd(weekFromDate)),
       lt(scheduleWeeksTable.weekStart, monthEnd),
     ));
@@ -3703,7 +3709,7 @@ bot.on("text", async (ctx) => {
       .leftJoin(factoriesTable, eq(workersTable.factoryId, factoriesTable.id))
       .where(
         factoryId
-          ? and(eq(workersTable.isActive, true), eq(workersTable.factoryId, factoryId))
+          ? and(eq(workersTable.isActive, true), worksAtFactorySql(factoryId, warsawDateStr())) // основна ∪ чинна додаткова
           : eq(workersTable.isActive, true),
       )
       .orderBy(workersTable.fullName);
@@ -4179,7 +4185,7 @@ bot.on("text", async (ctx) => {
     if (text === "📋 Уся база фабрики") {
       const assigned = await getAssignedWorkerIds(data.weekId, data.factoryId, data.day, data.shift);
       const base = await db.select().from(workersTable)
-        .where(and(eq(workersTable.isActive, true), eq(workersTable.factoryId, data.factoryId)));
+        .where(and(eq(workersTable.isActive, true), worksAtFactorySql(data.factoryId, entryDateStr(String(data.weekStart), data.day)))); // основна ∪ чинна додаткова
       const avail = base.filter(w => !assigned.includes(w.id));
       if (avail.length === 0) return ctx.reply("Усі працівники фабрики вже в цій зміні.");
       setState(tid, "sched_edit:from_base", data);
@@ -4572,7 +4578,7 @@ bot.on("text", async (ctx) => {
       ?? (await db.select({ f: workersTable.factoryId }).from(workersTable).where(eq(workersTable.id, data.workerId)))[0]?.f
       ?? null;
     const allWorkers = await db.select().from(workersTable).where(
-      absFactoryId != null ? and(eq(workersTable.isActive, true), eq(workersTable.factoryId, absFactoryId)) : eq(workersTable.isActive, true)
+      absFactoryId != null ? and(eq(workersTable.isActive, true), worksAtFactorySql(absFactoryId, entryDateStr(String(data.weekStart), data.day))) : eq(workersTable.isActive, true)
     );
     const substituteCandidates = allWorkers.filter(w =>
       !inScheduleIds.includes(w.id) &&

@@ -16,6 +16,8 @@ import { sendLongMessage } from "./notify";
 import { setState, clearState } from "./state";
 import { nowWarsaw, shiftAnchor, factoryShiftStart, factoryShifts } from "./time";
 import { loadWeekShiftOverrides, overrideFor } from "../services/shiftOverrides";
+import { worksAtFactorySql } from "../lib/factoryPeople";
+import { entryDateStr } from "../lib/dates";
 
 export async function getMenuDriverFactory(factoryId: number) {
   return (await db.select().from(factoriesTable).where(eq(factoriesTable.id, factoryId)))[0];
@@ -130,8 +132,9 @@ export async function getReserveForShift(weekStart: string, weekId: number, fact
     .from(availabilityTable)
     .where(and(eq(availabilityTable.weekStart, weekStart), eq(availabilityTable.dayOfWeek, day), eq(availabilityTable.shift, shift)));
   const assigned = await getAssignedWorkerIds(weekId, factoryId, day, shift);
+  // люди фабрики = основна ∪ чинна додаткова (services/workerFactories.ts)
   const factoryWorkers = await db.select().from(workersTable)
-    .where(and(eq(workersTable.isActive, true), eq(workersTable.factoryId, factoryId)));
+    .where(and(eq(workersTable.isActive, true), worksAtFactorySql(factoryId, entryDateStr(weekStart, day))));
   // Match availability names to factory workers not already assigned
   const reserve = factoryWorkers.filter(w =>
     !assigned.includes(w.id) &&

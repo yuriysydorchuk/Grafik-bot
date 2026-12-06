@@ -120,7 +120,7 @@ export default function Workers() {
   const filtered = useMemo(() => (workers ?? []).filter(w =>
     (mode === "blacklist" ? !!w.doNotHire : mode === "fired" ? (!w.isActive && !w.doNotHire) : mode === "all" ? !w.doNotHire : (w.isActive || !!q.trim())) &&
     (!facFilter || String(w.factoryId) === facFilter || (w.extraFactoryIds ?? []).some(id => String(id) === facFilter)) &&
-    (!coFilter || String(w.companyId) === coFilter) &&
+    (!coFilter || String(w.companyId) === coFilter || (w.extraCompanyIds ?? []).some(id => String(id) === coFilter)) &&
     (!posFilter || String(w.positionId) === posFilter) &&
     (!legFilter ||
       (legFilter === "problem" ? (!w.legalStatus || w.legalStatus === "oczekuje")
@@ -249,7 +249,13 @@ export default function Workers() {
                   <td className="px-4 py-2.5 font-mono text-slate-500">{w.workerCode ?? "—"}</td>
                   <td className="px-4 py-2.5">{w.positionName ? <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${badgeClass(w.positionColor ?? "slate")}`}><span className={`h-1.5 w-1.5 rounded-full ${dotClass(w.positionColor ?? "slate")}`} />{w.positionName}</span> : <span className="text-slate-300">—</span>}</td>
                   <td className="px-4 py-2.5"><LegalizationCell w={w} /></td>
-                  <td className="px-4 py-2.5">{w.companyName ? <Badge color="blue">{w.companyName}</Badge> : <span className="text-slate-300">—</span>}</td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      {w.companyName ? <Badge color="blue">{w.companyName}</Badge> : <span className="text-slate-300">—</span>}
+                      {/* фірми додаткових фабрик — інакше при фільтрі по другій фірмі незрозуміло, чому людина в списку */}
+                      {(w.extraCompanyIds ?? []).map(id => <Badge key={id} color="slate">+{companies.find(c => c.id === id)?.name ?? `#${id}`}</Badge>)}
+                    </div>
+                  </td>
                   <td className="px-4 py-2.5">
                     <div className="flex flex-wrap items-center gap-1">
                       {w.factoryName ? <Badge color="red">{w.factoryName}</Badge> : <span className="text-slate-300">—</span>}

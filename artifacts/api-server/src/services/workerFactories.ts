@@ -32,6 +32,9 @@ export async function factoryInProfile(workerId: number, factoryId: number, date
   return (!from || from <= date) && (!to || to > date);
 }
 
+// «Люди фабрики» (основна ∪ чинна додаткова) для списків — lib/factoryPeople.ts (легкий, без залежностей сервісів)
+export { worksAtFactorySql } from "../lib/factoryPeople";
+
 // Додати фабрику в профіль як додаткову (ідемпотентно). Рядок, закритий раніше (valid_to у минулому —
 // людину «виповіли» з цієї фабрики), відкривається знову. Фірма роботодавця не вгадується:
 // одноконтрактна фабрика — фірма фабрики (движок бере сам), мультифірмова — движок попросить
