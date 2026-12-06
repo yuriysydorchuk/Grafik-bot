@@ -21,7 +21,7 @@ import {
   db, passportScanTokensTable, workersTable, workerQuestionnairesTable, workerDocumentsTable,
   documentTypesTable, factoriesTable, adminsTable, candidatesTable,
 } from "@workspace/db";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import { UPLOADS_ROOT, WORKER_DOCS_DIR, PASSPORT_SCAN_TMP_DIR, makeStoredName, sniffDocMime, deleteStoredFile, compressUploadImage } from "../lib/uploads";
 import {
   processPassport, passportOcrConfigured, mrzNationalityToCatalog, mrzDiagnostics, mrzToPassportDraft, trustedPassportDraft,
@@ -38,6 +38,8 @@ import { ensureDocumentType, applyWorkerDocumentUpload } from "../services/worke
 import { requestRehire } from "../bot/handlers/rehire";
 import { validatePassport, validateQuestionnaire, passportIssuedError, trimStr, CONSENTS_VERSION } from "../lib/questionnaireRules";
 import { companiesTable } from "@workspace/db";
+import { OWNER } from "../lib/roles";
+import { resolveScope, workerInScope } from "../lib/scope";
 
 const router: IRouter = Router();
 const ok = (res: any, data: any) => res.json(data);
@@ -60,6 +62,42 @@ router.use("/passport-scan", scanLimiter);
 
 const SCAN_MIME_WHITELIST = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic"]);
 const uploadScan = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
+
+// Наявний профіль тієї самої людини для ОФІСНОГО скану (06.12.2026, зголошення #64):
+// той самий номер паспорта в анкеті або те саме ім'я (findLikelyDuplicate) без
+// розбіжності в даті народження. Звільнені теж — саме їх не видно в списку активних,
+// тож людину заводили вдруге.
+async function officeDuplicate(fullName: string, birthDate: string | null, passportNumber: string | null) {
+  const all = await db.select().from(workersTable);
+  // офісна анкета зберігає номер як вписали («AB 1234567», «AB-1234567») — порівнюємо без роздільників
+  const no = (passportNumber ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (no) {
+    const q = await db.select({ workerId: workerQuestionnairesTable.workerId }).from(workerQuestionnairesTable)
+      .where(sql`regexp_replace(upper(${workerQuestionnairesTable.passportNumber}), '[^A-Z0-9]', '', 'g') = ${no}`);
+    const ids = new Set(q.map(r => r.workerId));
+    const hit = all.filter(w => ids.has(w.id));
+    if (hit.length) return hit.find(w => w.isActive) ?? hit[0]!;
+  }
+  return findLikelyDuplicate(fullName, all.filter(w => !w.birthDate || !birthDate || w.birthDate === birthDate));
+}
+// Що сторінка показує про наявний профіль. Лінк публічний (його могли передати самій
+// людині), тож мінімум: імʼя, код і «активний/звільнений» — як rehireCandidate; дату
+// звільнення бачить лише автор лінка в боті (firedAt тут — для того повідомлення).
+// Профіль поза скоупом автора (або лінк без чинного автора) — без id і коду: лише
+// «така людина вже є, зверніться до головного офісу» (скоуп-адмін його й так не відкриє).
+async function duplicateInfo(dup: typeof workersTable.$inferSelect, createdBy: number | null) {
+  let inScope = false;
+  if (createdBy) {
+    const [a] = await db.select({ isMain: adminsTable.isMain, role: adminsTable.role, scopeCities: adminsTable.scopeCities, scopeFactoryIds: adminsTable.scopeFactoryIds, deactivatedAt: adminsTable.deactivatedAt })
+      .from(adminsTable).where(eq(adminsTable.id, createdBy));
+    if (a && !a.deactivatedAt) inScope = await workerInScope(a.isMain || a.role === OWNER ? null : await resolveScope(a.scopeCities, a.scopeFactoryIds), dup.id);
+  }
+  const firedAt = dup.isActive || !dup.firedAt ? null : dup.firedAt.toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const pub = inScope
+    ? { id: dup.id as number | null, fullName: dup.fullName, workerCode: dup.workerCode, isActive: !!dup.isActive, inScope }
+    : { id: null, fullName: dup.fullName, workerCode: null, isActive: !!dup.isActive, inScope };
+  return { pub, firedAt };
+}
 
 async function loadValidToken(token: string) {
   const [row] = await db.select().from(passportScanTokensTable).where(eq(passportScanTokensTable.token, token));
@@ -247,6 +285,36 @@ router.post("/passport-scan/:token/confirm", async (req, res) => {
     if (row.purpose === "self" && !isExistingWorker && !forceNew) {
       const dup = findLikelyDuplicate([lastName, firstName].join(" "), await db.select().from(workersTable));
       if (dup && !dup.isActive) return ok(res, { rehireCandidate: { id: dup.id, fullName: dup.fullName, workerCode: dup.workerCode } });
+    }
+    // Офісний лінк (06.12.2026, #64): профіль цієї людини вже є → нічого не створюємо,
+    // сторінка питає «та сама людина чи інша». force = «інша, створити»; sameAsExisting =
+    // «та сама»: профіль не створюється, автору лінка — підказка в бот (раз на токен).
+    // Лінк із картки кандидата сюди не йде: звірку зі звільненими вже зробив
+    // POST /candidates/:id/convert (409 formerWorker).
+    if (row.purpose === "office" && !row.candidateId && !isExistingWorker && !forceNew) {
+      const dup = await officeDuplicate([lastName, firstName].join(" "), birthDate, passportNumber);
+      if (dup) {
+        const { pub: info, firedAt } = await duplicateInfo(dup, row.createdBy);
+        if (req.body?.sameAsExisting !== true) return ok(res, { duplicateCandidate: info });
+        // раз на токен×профіль: мітку ставимо атомарно ДО відправки (подвійний клік не шле двічі)
+        if (row.createdBy) try {
+          const claimed = await db.update(passportScanTokensTable)
+            .set({ draftJson: sql`coalesce(${passportScanTokensTable.draftJson}, '{}'::jsonb) || ${JSON.stringify({ existingNotified: dup.id })}::jsonb` })
+            .where(and(eq(passportScanTokensTable.id, row.id), sql`(${passportScanTokensTable.draftJson}->>'existingNotified') is distinct from ${String(dup.id)}`))
+            .returning({ id: passportScanTokensTable.id });
+          const [admin] = claimed.length ? await db.select().from(adminsTable).where(eq(adminsTable.id, row.createdBy)) : [];
+          if (admin?.telegramId && !admin.deactivatedAt) {
+            const fired = firedAt ? ` ${firedAt.split("-").reverse().join(".")}` : "";
+            await bot.telegram.sendMessage(admin.telegramId, !info.inScope
+              ? `ℹ️ Скан паспорта: ${dup.fullName} уже є в базі, але поза вашим доступом. Новий профіль не створено — зверніться до головного офісу.`
+              : `ℹ️ Скан паспорта: ${dup.fullName} (№${dup.workerCode ?? dup.id}) уже є в базі — ${dup.isActive ? "профіль активний" : `звільнений${fired}`}. Новий профіль не створено.`
+                + (dup.isActive ? "" : "\nЩоб людина знову працювала — відкрийте цей профіль у панелі (Працівники → «Звільнені» або пошук) і натисніть «Відновити»."));
+          }
+        } catch (e) { logger.warn({ err: e, tokenId: row.id }, "passport-scan existing-profile notify failed"); }
+        return ok(res, { existingWorker: info });
+      }
+      // «та сама людина» = «не створювати»: профіль тим часом змінили/злили — не падаємо в створення
+      if (req.body?.sameAsExisting === true) return fail(res, 409, "Наявний профіль уже не знаходиться за цими даними. Перевірте дані й підтвердіть ще раз.");
     }
     if (isExistingWorker) {
       const [existing] = await db.select().from(workersTable).where(eq(workersTable.id, rehireTarget?.id ?? row.workerId!));

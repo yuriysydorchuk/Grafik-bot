@@ -16,6 +16,7 @@ import { COUNTRY_NAMES, COUNTRY_NAMES_TOP, canonicalCountry } from "../lib/count
 import { NFZ_BRANCHES } from "../lib/nfzBranches";
 
 type Lang = "uk" | "en" | "es" | "ru" | "pl";
+type DupInfo = { id: number | null; fullName: string; workerCode: string | null; isActive: boolean; inScope: boolean };
 const STR: Record<string, Record<Lang, string>> = {
   loading: { uk: "Завантаження…", en: "Loading…", es: "Cargando…", ru: "Загрузка…", pl: "Ładowanie…" },
   invalidTitle: { uk: "Лінк недійсний", en: "Invalid link", es: "Enlace no válido", ru: "Ссылка недействительна", pl: "Nieprawidłowy link" },
@@ -64,6 +65,23 @@ const STR: Record<string, Record<Lang, string>> = {
   rehireText: { uk: "Знайдено профіль {name} (№{code}). Це ви?", en: "We found a profile {name} (No. {code}). Is that you?", es: "Encontramos un perfil {name} (nº {code}). ¿Eres tú?", ru: "Найден профиль {name} (№{code}). Это вы?", pl: "Znaleziono profil {name} (nr {code}). To Ty?" },
   rehireHint: { uk: "Якщо це ви — старий профіль відновлять після підтвердження офісу (з цим Telegram), а анкету заповните зараз. Повідомимо в боті.", en: "If it's you, the office will restore your old profile (with this Telegram) after confirmation; fill in the questionnaire now. We'll let you know in the bot.", es: "Si eres tú, la oficina restaurará tu perfil antiguo (con este Telegram) tras confirmarlo; rellena el cuestionario ahora. Te avisaremos en el bot.", ru: "Если это вы — старый профиль восстановят после подтверждения офиса (с этим Telegram), а анкету заполните сейчас. Сообщим в боте.", pl: "Jeśli to Ty — biuro przywróci Twój stary profil (z tym Telegramem) po potwierdzeniu; ankietę wypełnij teraz. Damy znać w bocie." },
   rehireMe: { uk: "✅ Це я, оновити мій Telegram", en: "✅ That's me, update my Telegram", es: "✅ Soy yo, actualizar mi Telegram", ru: "✅ Это я, обновить мой Telegram", pl: "✅ To ja, zaktualizuj mój Telegram" },
+  // офісний лінк: профіль цієї людини вже є в базі (routes/passportScan.ts → duplicateCandidate, #64)
+  dupTitle: { uk: "Така людина вже є в базі", en: "This person is already in the database", es: "Esta persona ya está en la base de datos", ru: "Такой человек уже есть в базе", pl: "Ta osoba jest już w bazie" },
+  dupText: { uk: "Знайдено профіль {who} — {status}.", en: "Found profile {who} — {status}.", es: "Se encontró el perfil {who} — {status}.", ru: "Найден профиль {who} — {status}.", pl: "Znaleziono profil {who} — {status}." },
+  dupCode: { uk: "№", en: "No. ", es: "nº ", ru: "№", pl: "nr " },
+  dupActive: { uk: "активний", en: "active", es: "activo", ru: "активный", pl: "aktywny" },
+  dupFired: { uk: "звільнений", en: "dismissed", es: "dado de baja", ru: "уволен", pl: "zwolniony" },
+  dupHintFired: { uk: "Якщо це та сама людина — новий профіль не потрібен: офіс відновлює старий (кнопка «Відновити» у профілі), історія лишається в одному місці.", en: "If it is the same person, no new profile is needed: the office restores the old one (the “Restore” button in the profile) and the history stays in one place.", es: "Si es la misma persona, no hace falta un perfil nuevo: la oficina restaura el antiguo (botón «Restaurar» en el perfil) y el historial queda en un solo lugar.", ru: "Если это тот же человек — новый профиль не нужен: офис восстанавливает старый (кнопка «Восстановить» в профиле), история остаётся в одном месте.", pl: "Jeśli to ta sama osoba — nowy profil nie jest potrzebny: biuro przywraca stary (przycisk „Przywróć” w profilu), historia zostaje w jednym miejscu." },
+  dupHintActive: { uk: "Якщо це та сама людина — новий профіль не потрібен, працюйте з наявним.", en: "If it is the same person, no new profile is needed — use the existing one.", es: "Si es la misma persona, no hace falta un perfil nuevo: usa el existente.", ru: "Если это тот же человек — новый профиль не нужен, работайте с существующим.", pl: "Jeśli to ta sama osoba — nowy profil nie jest potrzebny, korzystaj z istniejącego." },
+  dupSame: { uk: "Це та сама людина — не створювати", en: "Same person — do not create", es: "Es la misma persona — no crear", ru: "Это тот же человек — не создавать", pl: "To ta sama osoba — nie twórz" },
+  dupBack: { uk: "← Виправити дані паспорта", en: "← Edit passport details", es: "← Corregir los datos del pasaporte", ru: "← Исправить данные паспорта", pl: "← Popraw dane paszportu" },
+  dupOther: { uk: "Це інша людина — створити новий профіль", en: "Different person — create a new profile", es: "Es otra persona — crear un perfil nuevo", ru: "Это другой человек — создать новый профиль", pl: "To inna osoba — utwórz nowy profil" },
+  existingTitle: { uk: "Новий профіль не створено", en: "No new profile was created", es: "No se creó un perfil nuevo", ru: "Новый профиль не создан", pl: "Nowy profil nie został utworzony" },
+  existingText: { uk: "У базі вже є {who} — {status}.", en: "{who} is already in the database — {status}.", es: "{who} ya está en la base de datos — {status}.", ru: "В базе уже есть {who} — {status}.", pl: "W bazie jest już {who} — {status}." },
+  existingRestore: { uk: "Щоб людина знову працювала — відкрийте профіль і натисніть «Відновити».", en: "To put the person back to work, open the profile and press “Restore”.", es: "Para que la persona vuelva a trabajar, abre el perfil y pulsa «Restaurar».", ru: "Чтобы человек снова работал — откройте профиль и нажмите «Восстановить».", pl: "Aby osoba znów pracowała — otwórz profil i kliknij „Przywróć”." },
+  existingOpen: { uk: "Відкрити профіль у панелі", en: "Open the profile in the panel", es: "Abrir el perfil en el panel", ru: "Открыть профиль в панели", pl: "Otwórz profil w panelu" },
+  existingNoAccess: { uk: "Цей профіль поза вашим доступом — зверніться до головного офісу.", en: "This profile is outside your access — contact the head office.", es: "Este perfil está fuera de tu acceso: contacta con la oficina central.", ru: "Этот профиль вне вашего доступа — обратитесь в главный офис.", pl: "Ten profil jest poza Twoim dostępem — skontaktuj się z biurem głównym." },
+  existingNotOffice: { uk: "Якщо ви заповнюєте це самі, а не офіс, — зверніться до офісу.", en: "If you are filling this in yourself rather than the office, contact the office.", es: "Si lo rellenas tú y no la oficina, contacta con la oficina.", ru: "Если вы заполняете это сами, а не офис, — обратитесь в офис.", pl: "Jeśli wypełniasz to samodzielnie, a nie biuro — skontaktuj się z biurem." },
   rehireNotMe: { uk: "❌ Ні, це інша людина", en: "❌ No, that's someone else", es: "❌ No, es otra persona", ru: "❌ Нет, это другой человек", pl: "❌ Nie, to ktoś inny" },
   badName: { uk: "Ім'я та прізвище — лише латиницею (напр. Jan Kowalski)", en: "Name — Latin letters only (e.g. Jan Kowalski)", es: "Nombre — solo letras latinas (p. ej. Jan Kowalski)", ru: "Имя — только латиницей (напр. Jan Kowalski)", pl: "Imię — tylko alfabet łaciński (np. Jan Kowalski)" },
   successTitle: { uk: "✅ Готово!", en: "✅ Done!", es: "✅ ¡Listo!", ru: "✅ Готово!", pl: "✅ Gotowe!" },
@@ -224,9 +242,10 @@ export default function PassportScan() {
 
   const [meta, setMeta] = useState<Meta | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [step, setStep] = useState<"capture" | "analyzing" | "confirm" | "rehire" | "questionnaire" | "success">("capture");
+  const [step, setStep] = useState<"capture" | "analyzing" | "confirm" | "rehire" | "duplicate" | "existing" | "questionnaire" | "success">("capture");
   const [botLink, setBotLink] = useState<string | null>(null); // після анкети — лінк привʼязки Telegram, якщо людина ще не в боті
   const [rehire, setRehire] = useState<{ candidate: { id: number; fullName: string; workerCode: string | null }; fields: Omit<Draft, "fullName"> } | null>(null);
+  const [dup, setDup] = useState<{ candidate: DupInfo; fields: Omit<Draft, "fullName"> } | null>(null);
   const [analyzeErr, setAnalyzeErr] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [recognized, setRecognized] = useState<Recognized>("full");
@@ -272,8 +291,10 @@ export default function PassportScan() {
   async function submitConfirm(fields: Omit<Draft, "fullName">) {
     setBusy(true); setServerErrors({}); setAnalyzeErr(null);
     try {
-      const r = await apiPostJson<{ rehireCandidate?: { id: number; fullName: string; workerCode: string | null } }>(`/passport-scan/${token}/confirm`, fields);
+      const r = await apiPostJson<{ rehireCandidate?: { id: number; fullName: string; workerCode: string | null }; duplicateCandidate?: DupInfo }>(`/passport-scan/${token}/confirm`, fields);
       if (fields.birthDate) setBirthDate(fields.birthDate);
+      // офісний лінк: профіль цієї людини вже є — спершу «та сама чи інша?» (нічого ще не створено)
+      if (r?.duplicateCandidate) { setDup({ candidate: r.duplicateCandidate, fields }); setStep("duplicate"); return; }
       // звільнений профіль зі схожим ім'ям — спершу «Це ви?» (нічого ще не створено)
       if (r?.rehireCandidate) { setRehire({ candidate: r.rehireCandidate, fields }); setStep("rehire"); return; }
       setStep("questionnaire");
@@ -287,6 +308,18 @@ export default function PassportScan() {
     setBusy(true); setAnalyzeErr(null);
     try {
       await apiPostJson(`/passport-scan/${token}/confirm`, me ? { ...rehire.fields, rehireWorkerId: rehire.candidate.id } : { ...rehire.fields, force: true });
+      setStep("questionnaire");
+    } catch (e: any) {
+      setAnalyzeErr(e.message);
+    } finally { setBusy(false); }
+  }
+
+  async function submitDuplicate(same: boolean) {
+    if (!dup) return;
+    setBusy(true); setAnalyzeErr(null);
+    try {
+      const r = await apiPostJson<{ existingWorker?: DupInfo }>(`/passport-scan/${token}/confirm`, same ? { ...dup.fields, sameAsExisting: true } : { ...dup.fields, force: true });
+      if (r?.existingWorker) { setDup({ candidate: r.existingWorker, fields: dup.fields }); setStep("existing"); return; }
       setStep("questionnaire");
     } catch (e: any) {
       setAnalyzeErr(e.message);
@@ -404,6 +437,42 @@ export default function PassportScan() {
             </div>
           </Card>
         )}
+        {(step === "duplicate" || step === "existing") && dup && (() => {
+          const c = dup.candidate;
+          const status = s(c.isActive ? "dupActive" : "dupFired");
+          // назад до форми з уже вписаними даними (одрук у номері/даті дав хибний збіг, або профіль тим часом змінили)
+          const back = () => { setDraft(d => (d ? { ...d, ...dup.fields } : d)); setAnalyzeErr(null); setStep("confirm"); };
+          // профіль поза доступом автора лінка сервер віддає без коду й id — лише імʼя і статус
+          const who = c.id == null ? c.fullName : `${c.fullName} (${s("dupCode")}${c.workerCode ?? c.id})`;
+          const fill = (k: keyof typeof STR) => s(k).replace("{who}", who).replace("{status}", status);
+          return step === "duplicate" ? (
+            <Card className="p-4">
+              <h2 className="mb-1 text-base font-semibold text-slate-800">{s("dupTitle")}</h2>
+              <p className="mb-2 text-sm text-slate-700">{fill("dupText")}</p>
+              <p className="mb-4 text-xs text-slate-500">{s(!c.inScope ? "existingNoAccess" : c.isActive ? "dupHintActive" : "dupHintFired")}</p>
+              {analyzeErr && <p className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{analyzeErr}</p>}
+              <div className="flex flex-col gap-2">
+                <Button onClick={() => submitDuplicate(true)} disabled={busy} className="justify-center">{s("dupSame")}</Button>
+                <Button variant="secondary" onClick={() => submitDuplicate(false)} disabled={busy} className="justify-center">{s("dupOther")}</Button>
+                <button type="button" onClick={back} disabled={busy} className="mt-1 text-center text-xs font-medium text-slate-500 underline-offset-2 hover:underline">{s("dupBack")}</button>
+              </div>
+            </Card>
+          ) : (
+            <Card className="p-4">
+              <h2 className="mb-1 text-base font-semibold text-slate-800">{s("existingTitle")}</h2>
+              <p className="mb-2 text-sm text-slate-700">{fill("existingText")}</p>
+              {!c.isActive && c.inScope && <p className="mb-2 text-sm text-slate-700">{s("existingRestore")}</p>}
+              {analyzeErr && <p className="mb-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">{analyzeErr}</p>}
+              <div className="mt-3 flex flex-col gap-2">
+                {c.inScope && c.id != null
+                  ? <a href={`/workers/${c.id}`} className="inline-flex items-center justify-center rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-red-700">{s("existingOpen")}</a>
+                  : <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">{s("existingNoAccess")}</p>}
+                <Button variant="secondary" onClick={() => submitDuplicate(false)} disabled={busy} className="justify-center">{s("dupOther")}</Button>
+              </div>
+              <p className="mt-3 text-xs text-slate-400">{s("existingNotOffice")}</p>
+            </Card>
+          );
+        })()}
         {step === "questionnaire" && (
           // Поля ім'я/по-батькові/прізвище тут — лише коли скану в ЦІЙ сесії не
           // було (needsPassportScan=false): ConfirmForm їх уже спитав і записав,

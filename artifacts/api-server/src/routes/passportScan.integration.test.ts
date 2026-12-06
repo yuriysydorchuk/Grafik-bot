@@ -6,7 +6,7 @@ import path from "node:path";
 import {
   app, hasTestDb, resetDb, closeDb, seedAdmin, db,
   workersTable, workerQuestionnairesTable, workerDocumentsTable, factoriesTable, passportScanTokensTable, documentTypesTable,
-  candidatesTable, tasksTable,
+  candidatesTable, tasksTable, adminsTable,
 } from "../test/harness.ts";
 import { eq } from "drizzle-orm";
 import { ensureUploadDirs, PASSPORT_SCAN_TMP_DIR, UPLOADS_ROOT } from "../lib/uploads.ts";
@@ -519,4 +519,82 @@ test("POST .../confirm: валідний скан, але людина змін�
   assert.equal(r3.status, 200, JSON.stringify(r3.body));
   const [doc3] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.workerId, r3.body.worker.id));
   assert.equal(doc3!.status, "pending");
+});
+
+// ── Офісний скан: профіль цієї людини вже є (06.12.2026, зголошення #64) ─────
+test("POST .../confirm (office): звільнений тезка з тією ж датою народження — нічого не створюється, поки не вибрано «та сама» чи «інша»", opts, async () => {
+  const { adminId } = await seedAdmin({ role: "owner" });
+  const [old] = await db.insert(workersTable).values({
+    fullName: "Nowak Anna", firstName: "Anna", lastName: "Nowak", workerCode: "00835", birthDate: PASSPORT_OK.birthDate,
+    isActive: false, status: "fired", firedAt: new Date("2026-10-01T12:00:00"),
+  }).returning();
+  const token = await mkAnalyzedToken({ purpose: "office", createdBy: adminId });
+  const body = { ...PASSPORT_OK, firstName: "Anna", lastName: "Nowak" };
+
+  const r1 = await request(app).post(`/api/passport-scan/${token}/confirm`).set(H).send(body);
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  assert.deepEqual(r1.body, { duplicateCandidate: { id: old!.id, fullName: "Nowak Anna", workerCode: "00835", isActive: false, inScope: true } }, "дата звільнення на публічну сторінку не йде");
+  assert.equal((await db.select().from(workersTable)).length, 1, "до вибору профіль не створюється");
+
+  // «та сама людина» — профіль не створюється, токен лишається живим (можна передумати)
+  const r2 = await request(app).post(`/api/passport-scan/${token}/confirm`).set(H).send({ ...body, sameAsExisting: true });
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+  assert.equal(r2.body.existingWorker.id, old!.id);
+  assert.equal((await db.select().from(workersTable)).length, 1);
+  const [tok] = await db.select().from(passportScanTokensTable).where(eq(passportScanTokensTable.token, token));
+  assert.equal(tok!.usedAt, null);
+  assert.ok(tok!.tempFilePath, "скан не втрачається — «інша людина» ще може створити профіль");
+  assert.equal((tok!.draftJson as any).existingNotified, old!.id, "мітка «автора лінка сповіщено» — раз на токен×профіль");
+  assert.ok((tok!.draftJson as any).draft, "чернетка OCR у токені лишається");
+
+  // «інша людина» — створюється новий профіль
+  const r3 = await request(app).post(`/api/passport-scan/${token}/confirm`).set(H).send({ ...body, force: true });
+  assert.equal(r3.status, 200, JSON.stringify(r3.body));
+  assert.ok(r3.body.worker.id && r3.body.worker.id !== old!.id);
+  assert.equal((await db.select().from(workersTable)).length, 2);
+});
+
+test("POST .../confirm (office): тезка з ІНШОЮ датою народження — не дубль, профіль створюється одразу; той самий номер паспорта — дубль навіть з іншим імʼям", opts, async () => {
+  const { adminId } = await seedAdmin({ role: "owner" });
+  await db.insert(workersTable).values({ fullName: "Nowak Anna", firstName: "Anna", lastName: "Nowak", birthDate: "1980-02-02", isActive: true });
+  const t1 = await mkAnalyzedToken({ purpose: "office", createdBy: adminId });
+  const r1 = await request(app).post(`/api/passport-scan/${t1}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Anna", lastName: "Nowak" });
+  assert.equal(r1.status, 200, JSON.stringify(r1.body));
+  assert.ok(r1.body.worker?.id, "інша дата народження — інша людина, без запитання");
+
+  // той самий паспорт удруге, прізвище вписали інакше — впізнаємо за номером (активний профіль)
+  const t2 = await mkAnalyzedToken({ purpose: "office", createdBy: adminId });
+  const r2 = await request(app).post(`/api/passport-scan/${t2}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Hanna", lastName: "Novak" });
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+  assert.equal(r2.body.duplicateCandidate?.id, r1.body.worker.id);
+  assert.equal(r2.body.duplicateCandidate.isActive, true);
+
+  // номер у старій анкеті вписано з пробілом — усе одно той самий паспорт
+  await db.update(workerQuestionnairesTable).set({ passportNumber: "ab 1234567" }).where(eq(workerQuestionnairesTable.workerId, r1.body.worker.id));
+  const r3 = await request(app).post(`/api/passport-scan/${t2}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Hanna", lastName: "Novak" });
+  assert.equal(r3.body.duplicateCandidate?.id, r1.body.worker.id);
+
+  // «та сама людина», а профілю за цими даними вже нема — 409, новий НЕ створюється
+  const t3 = await mkAnalyzedToken({ purpose: "office", createdBy: adminId });
+  const r4 = await request(app).post(`/api/passport-scan/${t3}/confirm`).set(H).send({ ...PASSPORT_OK, passportNumber: "ZZ7654321", firstName: "Ewa", lastName: "Zielona", sameAsExisting: true });
+  assert.equal(r4.status, 409, JSON.stringify(r4.body));
+  assert.equal((await db.select().from(workersTable)).length, 2);
+});
+
+test("POST .../confirm (office): автор лінка зі скоупом — профіль поза його фабриками позначено inScope=false", opts, async () => {
+  const mine = await mkFactory();
+  const [other] = await db.insert(factoriesTable).values({ name: "Fabryka Obca" }).returning({ id: factoriesTable.id });
+  const { adminId } = await seedAdmin({ role: "scheduler" });
+  await db.update(adminsTable).set({ scopeFactoryIds: [mine] }).where(eq(adminsTable.id, adminId));
+  await db.insert(workersTable).values({ fullName: "Nowak Anna", firstName: "Anna", lastName: "Nowak", workerCode: "00777", birthDate: PASSPORT_OK.birthDate, factoryId: other!.id, isActive: false, status: "fired", firedAt: new Date("2026-10-01T12:00:00") });
+  const token = await mkAnalyzedToken({ purpose: "office", createdBy: adminId, factoryId: mine });
+  const res = await request(app).post(`/api/passport-scan/${token}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Anna", lastName: "Nowak" });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  // публічний лінк: про профіль поза доступом — лише імʼя і статус, без id/коду/дати звільнення
+  assert.deepEqual(res.body.duplicateCandidate, { id: null, fullName: "Nowak Anna", workerCode: null, isActive: false, inScope: false });
+
+  // лінк без автора — теж мінімум (fail closed)
+  const anon = await mkAnalyzedToken({ purpose: "office", factoryId: mine });
+  const r2 = await request(app).post(`/api/passport-scan/${anon}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Anna", lastName: "Nowak" });
+  assert.deepEqual(r2.body.duplicateCandidate, { id: null, fullName: "Nowak Anna", workerCode: null, isActive: false, inScope: false });
 });
