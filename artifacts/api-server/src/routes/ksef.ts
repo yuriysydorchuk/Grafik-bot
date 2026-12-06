@@ -52,7 +52,7 @@ router.get("/ksef", async (req, res) => {
     const paidDate = inv.manualStatus === "paid" ? inv.manualPaidDate ?? inv.paidDate : inv.manualStatus ? null : inv.paidDate;
     // paid_via records HOW the auto-match decided (bank/register/korekta); older
     // rows without it fall back to txn-presence inference
-    const paidSource = inv.manualStatus ? "manual" : inv.paidDate ? inv.paidVia ?? (inv.paidTxnId ? "bank" : "register") : null;
+    const paidSource = inv.manualStatus ? "manual" : inv.paidDate ? (inv.paidVia === "confirmed" ? "bank" : inv.paidVia) ?? (inv.paidTxnId ? "bank" : "register") : null;
     // на Диск їде лише PDF (26.08) — «залито» означає «є PDF-візуалізація»
     return { ...inv, firm: companies.get(inv.companyId) ?? "?", paid, effPaidDate: paidDate, paidSource, driveFileId: inv.drivePdfId };
   });

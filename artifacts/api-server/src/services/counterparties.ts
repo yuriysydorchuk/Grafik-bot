@@ -122,12 +122,14 @@ export async function syncCounterparties(): Promise<CounterpartySyncResult> {
 
   // 3) IBAN-и + аліаси з переказів, уже зматчених із фактурами (paid_txn_id):
   //    продаж → рахунок платника належить покупцю; закупівля → отримувача — продавцю.
+  //    Підтверджені людиною підказки (paid_via='confirmed') словник НЕ вчать: помилковий клік можна зняти,
+  //    а вивчений з нього рахунок лишився б і далі матчив автоматично.
   const matched = rowsOf(await db.execute(sql`
     SELECT DISTINCT
       CASE WHEN i.kind = 'sale' THEN i.buyer_nip ELSE i.seller_nip END AS nip,
       t.counterparty_account AS iban, t.counterparty AS cp_name
     FROM ksef_invoices i JOIN bank_transactions t ON t.id = i.paid_txn_id
-    WHERE i.paid_txn_id IS NOT NULL AND t.counterparty_account IS NOT NULL`));
+    WHERE i.paid_txn_id IS NOT NULL AND i.paid_via IS DISTINCT FROM 'confirmed' AND t.counterparty_account IS NOT NULL`));
   for (const m of matched) {
     const nip = String(m.nip ?? "").replace(/\D/g, "");
     const iban = normIban(m.iban);

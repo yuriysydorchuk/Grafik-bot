@@ -67,6 +67,7 @@ interface Resp {
   ksefSync: { at: string; ok: boolean; companies: number; fetched: number; inserted: number; errors: string[] } | null;
 }
 
+interface PaySuggestion { txnId: number; date: string; amount: number; title: string | null; counterparty: string | null; firm: string | null; why: "number" | "number_amount" | "supplier" }
 const zl = (n: number) => `${(n ?? 0).toLocaleString("uk-UA", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} zł`;
 // компактна дата в таблиці (дд.мм — рік і так заданий фільтром місяця)
 const dm = (iso: string | null | undefined) => (iso ? iso.slice(5, 10).split("-").reverse().join(".") : "—");
@@ -203,6 +204,26 @@ export default function CostInvoices() {
   });
   const d = data.data;
   const invalidate = () => qc.invalidateQueries({ queryKey: ["cost-invoices"] });
+  // підказки «схоже на цю оплату» — окремим запитом (звірка з витягами повільніша за список)
+  const sugg = useQuery<{ suggestions: Record<string, PaySuggestion[]> }>({
+    queryKey: ["cost-invoices", "sugg", month, companyId], // префікс спільний зі списком: будь-яка зміна оплати оновлює й підказки
+    queryFn: () => get(`/cost-invoices/pay-suggestions?month=${month}${companyId ? `&companyId=${companyId}` : ""}`),
+    staleTime: 60_000,
+  });
+  const [suggFor, setSuggFor] = useState<Row | null>(null);
+  const [suggBusy, setSuggBusy] = useState(false);
+  const suggLock = useRef(false); // подвійний клік: стан кнопки оновлюється лише після перемальовування
+  const confirmSuggestion = async (r: Row, sg: PaySuggestion) => {
+    if (suggLock.current) return;
+    suggLock.current = true;
+    setSuggBusy(true);
+    try {
+      await post(`/cost-invoices/ksef/${r.id}/match`, { txnId: sg.txnId });
+      toast.success(t("Оплату підтверджено"));
+      setSuggFor(null);
+    } catch (e: any) { toast.error(e?.message ?? String(e)); }
+    finally { suggLock.current = false; setSuggBusy(false); void invalidate(); }
+  };
 
   const catMeta = useMemo(() => new Map((d?.categories ?? []).map(c => [c.key, c])), [d]);
   const catLabel = (k: string) => catMeta.get(k)?.label ?? (k === "other" ? "Інше" : k);
@@ -380,7 +401,7 @@ export default function CostInvoices() {
   };
   // оплату, підтверджену витягом банку, масове «не оплачено» не чіпає — таку знімають лише в рядку
   const bulkPaid = (p: boolean) => bulkApply(
-    r => r.paid === p || (!p && r.paidSource === "bank") ? null : { paid: p },
+    r => r.paid === p || (!p && (r.paidSource === "bank" || r.paidSource === "confirmed")) ? null : { paid: p },
     n => p ? t("Позначити оплаченими: {n}?", { n }) : t("Зняти оплату: {n}?", { n }));
   const bulkCashReport = (v: boolean) => bulkApply(r => r.paymentMethod === "gotowka" && r.cashReport !== v ? { cashReport: v } : null);
 
@@ -818,9 +839,13 @@ export default function CostInvoices() {
                           <>
                             <button onClick={() => togglePaid(r)}
                               className={`rounded px-1.5 py-0.5 text-xs font-medium ${r.paid ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "bg-amber-50 text-amber-700 hover:bg-amber-100"}`}
-                              title={`${r.paid ? `${t("оплачена")} ${r.paidDate ?? ""}${r.paidSource === "bank" ? ` (${t("витяг")})` : r.paidSource === "register" ? ` (${t("реєстр")})` : r.paidSource === "manual" ? ` (${t("вручну")})` : ""}` : t("не оплачена")} · ${t("клік — змінити статус оплати")}`}>
+                              title={`${r.paid ? `${t("оплачена")} ${r.paidDate ?? ""}${r.paidSource === "bank" ? ` (${t("витяг")})` : r.paidSource === "confirmed" ? ` (${t("витяг, підтверджено вручну")})` : r.paidSource === "register" ? ` (${t("реєстр")})` : r.paidSource === "manual" ? ` (${t("вручну")})` : ""}` : t("не оплачена")} · ${t("клік — змінити статус оплати")}`}>
                               {r.paid ? `✓ ${dm(r.paidDate)}` : `✗ ${t("ні")}`}
                             </button>
+                            {!r.paid && r.origin === "ksef" && !!sugg.data?.suggestions[r.key]?.length && (
+                              <button type="button" onClick={() => setSuggFor(r)} title={t("У витягу є переказ, схожий на оплату цієї фактури, — перевір і підтверди")}
+                                className="ml-1 rounded bg-sky-50 px-1.5 py-0.5 text-xs font-medium text-sky-700 hover:bg-sky-100">💡 {t("схоже")}</button>
+                            )}
                             {/* термін оплати — рядком під статусом, редагований для KSeF */}
                             <div className="mt-0.5 flex items-center gap-1 text-[10px]">
                               {r.origin === "ksef" ? (
@@ -924,6 +949,36 @@ export default function CostInvoices() {
       )}
 
       {auditFor && <InvoiceAuditModal target={auditFor} onClose={() => setAuditFor(null)} />}
+
+      {suggFor && (
+        <Modal open title={`${t("Схоже на оплату")} · ${suggFor.number ?? ""}`} onClose={() => setSuggFor(null)} size="lg">
+          <div className="mb-3 text-sm text-slate-600">
+            {suggFor.seller} · <b>{zl(suggFor.gross)}</b> · {t("виставлена")} {suggFor.issueDate}
+          </div>
+          <div className="space-y-2">
+            {(sugg.data?.suggestions[suggFor.key] ?? []).map(sg => (
+              <div key={sg.txnId} className="rounded-lg border border-slate-200 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-medium text-slate-800">
+                    {sg.date} · <span className={Math.abs(sg.amount - suggFor.gross) <= 0.02 ? "text-emerald-700" : "text-amber-700"}>{zl(sg.amount)}</span>
+                    {sg.firm && sg.firm !== suggFor.firm && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-700">{t("з рахунку")} {sg.firm}</span>}
+                  </div>
+                  <Button loading={suggBusy} onClick={() => void confirmSuggestion(suggFor, sg)} className="px-3 py-1 text-xs">{t("Це оплата цієї фактури")}</Button>
+                </div>
+                <div className="mt-1 text-xs text-slate-500">{sg.counterparty}</div>
+                <div className="mt-0.5 break-words text-xs text-slate-600">{sg.title}</div>
+                <div className="mt-1 text-xs text-slate-400">
+                  {sg.why === "number" ? t("Номер фактури в призначенні й сума збігаються, але переказ з рахунку іншої фірми.")
+                    : sg.why === "number_amount" ? t("Номер фактури в призначенні, одержувач — цей постачальник, але сума інша (часткова або спільна оплата).")
+                    : t("Переказ на рахунок цього постачальника на точну суму, без номера фактури в призначенні.")}
+                </div>
+              </div>
+            ))}
+            {!(sugg.data?.suggestions[suggFor.key] ?? []).length && <Empty>{t("Підказок уже немає")}</Empty>}
+          </div>
+          <p className="mt-3 text-xs text-slate-400">{t("Підтвердження закриває фактуру датою переказу й пише в історію, хто підтвердив. Зняти — кліком по статусу оплати.")}</p>
+        </Modal>
+      )}
 
       {(adding || editing) && (
         <InvoiceModal

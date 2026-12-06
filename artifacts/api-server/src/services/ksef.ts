@@ -330,7 +330,20 @@ export async function syncKsef(): Promise<KsefSyncResult> {
 // нестандартний ksef_number не збігся з будь-яким призначенням (так само порожній
 // номер: position('' IN …) = 1). Лише для проходів з точною сумою — у пакетному
 // (сума інша) KSeF-номер не якір: часткова оплата не має закривати всю фактуру.
+// Номер шукаємо без пробілів з обох боків (06.12.2026): постачальник виставляє «FV385/26 - TH»,
+// а в переказі пишуть «FV385/26-TH» (або «FV 133/2026» ↔ «FV133/2026») — це той самий номер.
+// Пробіл МІЖ ДВОМА ЦИФРАМИ лишається: це роздільник номерів («FV1 385/26» — не «1385/26»).
+const NS_RE = sql`'(?<![0-9 ]) +| +(?![0-9 ])'`;
+const NUM_NS = sql`regexp_replace(translate(upper(i.invoice_number), chr(9) || chr(160), '  '), ${NS_RE}, '', 'g')`;
+const TITLE_NS = sql`regexp_replace(translate(upper(coalesce(t.title, '')), chr(9) || chr(160), '  '), ${NS_RE}, '', 'g')`;
+// Збіг «без пробілів» — лише ДОДАТОК до дослівного збігу й з межами цифр: «FV1» не має знайтись
+// у «FV 10» (цифра номера не продовжується цифрою призначення).
+// Небуквено-цифрові символи номера екрануються — номер у регулярці завжди літерал.
+const NUM_NS_RE = sql`(CASE WHEN ${NUM_NS} ~ '^[0-9]' THEN '(^|[^0-9])' ELSE '' END)
+  || regexp_replace(${NUM_NS}, '([^[:alnum:]])', '\\\\\\1', 'g')
+  || (CASE WHEN ${NUM_NS} ~ '[0-9]$' THEN '($|[^0-9])' ELSE '' END)`;
 const TITLE_HAS_INVOICE = sql`((i.invoice_number <> '' AND position(upper(i.invoice_number) IN upper(coalesce(t.title, ''))) > 0)
+  OR (${NUM_NS} <> '' AND position(${NUM_NS} IN ${TITLE_NS}) > 0 AND ${TITLE_NS} ~ (${NUM_NS_RE}))
   OR (i.ksef_number ~ '^[0-9]{10}-[0-9]{8}-[0-9A-Fa-f]{12}-[0-9A-Fa-f]{2}$'
       AND position(upper(i.ksef_number) IN upper(coalesce(t.title, ''))) > 0))`;
 
@@ -501,6 +514,90 @@ export async function matchKsefPayments(): Promise<number> {
     UPDATE ksef_invoices x SET paid_date = c.issue_date, paid_via = 'korekta'
     FROM cand c WHERE (x.id = c.inv_id OR x.id = c.kor_id) AND c.n_inv = 1 AND c.n_kor = 1`);
   return total;
+}
+
+// ── Підказки оплати закупівельних фактур (06.12.2026) ───────────────────────────
+// Те, що автоматичний матч свідомо лишає людині, показуємо як «схоже на цю оплату» — закриває фактуру
+// лише ручне підтвердження (paid_via='confirmed'). Якір — завжди ідентичність, не сама сума
+// (docs/rules/FINANCE_RULES.md):
+//  • номер фактури в призначенні + точна сума, але переказ з рахунку іншої нашої фірми (свою фірму
+//    бере автоматичний матч) і переказ ще нічий;
+//  • номер у призначенні, сума інша (часткова/пакетна оплата) — лише коли одержувач переказу є цим
+//    постачальником за довідником контрагентів (номери на кшталт «12/2026» повторюються в різних фірм);
+//    пакетний переказ ділиться між фактурами, доки вистачає його суми, частковий — лише нічий;
+//  • переказ на рахунок цього постачальника з довідника + точна сума (пара неоднозначна або без номера),
+//    переказ ще нічий.
+export interface PaySuggestion {
+  txnId: number; date: string; amount: number; title: string | null; counterparty: string | null; companyId: number | null;
+  why: "number" | "number_amount" | "supplier";
+}
+const isDigit = (c: string | undefined) => !!c && c >= "0" && c <= "9";
+// «25/2026» всередині «125/2026» — не той номер: цифра номера не має продовжуватись цифрою в призначенні
+export function numberAnchored(titleNs: string, numNs: string): boolean {
+  if (numNs.length < 4) return false;
+  for (let from = 0; ;) {
+    const i = titleNs.indexOf(numNs, from);
+    if (i < 0) return false;
+    if (!(isDigit(numNs[0]) && isDigit(titleNs[i - 1])) && !(isDigit(numNs[numNs.length - 1]) && isDigit(titleNs[i + numNs.length]))) return true;
+    from = i + 1;
+  }
+}
+export async function suggestPurchasePayments(invoiceIds: number[]): Promise<Map<number, PaySuggestion[]>> {
+  const out = new Map<number, PaySuggestion[]>();
+  const ids = [...new Set(invoiceIds.filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return out;
+  const r: any = await db.execute(sql`
+    SELECT i.id AS inv_id, i.gross, i.company_id AS inv_company,
+           t.id AS txn_id, t.value_date::text AS value_date, t.amount, t.title, t.counterparty, t.company_id AS txn_company,
+           ${NUM_NS} AS num_ns, ${TITLE_NS} AS title_ns,
+           abs(t.amount - i.gross) <= 0.02 AS exact,
+           EXISTS (SELECT 1 FROM counterparties c WHERE c.nip = i.seller_nip AND i.seller_nip IS NOT NULL
+             AND (c.id = t.counterparty_id OR EXISTS (SELECT 1 FROM counterparty_accounts ca
+                    WHERE ca.counterparty_id = c.id AND ca.iban = upper(replace(coalesce(t.counterparty_account, ''), ' ', ''))))) AS supplier,
+           coalesce((SELECT sum(x.gross) FROM ksef_invoices x WHERE x.paid_txn_id = t.id), 0) AS claimed_sum,
+           EXISTS (SELECT 1 FROM ksef_invoices x WHERE x.paid_txn_id = t.id) AS claimed
+    FROM ksef_invoices i
+    JOIN bank_transactions t ON t.direction = 'out' AND t.value_date >= i.issue_date
+    WHERE i.id IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})
+      AND i.kind = 'purchase' AND i.paid_date IS NULL AND i.manual_status IS NULL AND i.gross > 0
+      AND ((length(${NUM_NS}) >= 4 AND position(${NUM_NS} IN ${TITLE_NS}) > 0) OR abs(t.amount - i.gross) <= 0.02)
+    ORDER BY i.id, t.value_date DESC`);
+  for (const x of (r.rows ?? r) as any[]) {
+    const byNumber = numberAnchored(String(x.title_ns ?? ""), String(x.num_ns ?? ""));
+    const free = !x.claimed;
+    const amount = Number(x.amount), gross = Number(x.gross);
+    const crossFirm = x.txn_company == null || Number(x.txn_company) !== Number(x.inv_company);
+    // пакетний переказ (більший за фактуру) — поки сума вже привʼязаних фактур лишає місце цій; частковий — лише нічий
+    const room = amount > gross ? Number(x.claimed_sum) + gross <= amount + 0.02 : free;
+    const why: PaySuggestion["why"] | null =
+      byNumber && x.exact && free && crossFirm ? "number"
+      : byNumber && !x.exact && x.supplier && room ? "number_amount"
+      : x.exact && x.supplier && free ? "supplier"
+      : null;
+    if (!why) continue;
+    const list = out.get(Number(x.inv_id)) ?? [];
+    list.push({ txnId: Number(x.txn_id), date: String(x.value_date), amount: Number(x.amount), title: x.title ?? null, counterparty: x.counterparty ?? null, companyId: x.txn_company == null ? null : Number(x.txn_company), why });
+    out.set(Number(x.inv_id), list);
+  }
+  // точна сума — першою; не більше трьох на фактуру
+  const rank = { number: 0, supplier: 1, number_amount: 2 } as const;
+  for (const [id, list] of out) out.set(id, list.sort((a, b) => rank[a.why] - rank[b.why] || b.date.localeCompare(a.date)).slice(0, 3));
+  return out;
+}
+
+// Підтвердити підказку: переказ мусить і зараз бути серед підказок цієї фактури (стан міг змінитись).
+// Замок на переказ: два підтвердження одного переказу для різних фактур ідуть по черзі, і друге вже бачить його зайнятим.
+const PAY_LOCK_NS = 7412; // простір pg_advisory_xact_lock(ns, txnId)
+export async function confirmPurchasePayment(invoiceId: number, txnId: number): Promise<PaySuggestion | null> {
+  return db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${PAY_LOCK_NS}, ${txnId})`);
+    const hit = (await suggestPurchasePayments([invoiceId])).get(invoiceId)?.find(sg => sg.txnId === txnId) ?? null;
+    if (!hit) return null;
+    const res: any = await tx.execute(sql`
+      UPDATE ksef_invoices SET paid_date = ${hit.date}, paid_txn_id = ${txnId}, paid_via = 'confirmed'
+      WHERE id = ${invoiceId} AND kind = 'purchase' AND paid_date IS NULL AND manual_status IS NULL`);
+    return Number(res.rowCount ?? 0) ? hit : null;
+  });
 }
 
 // Фактури, щойно закриті оперативними (source='api') переказами — для алертів

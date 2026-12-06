@@ -20,7 +20,7 @@ const FIELD: Record<string, string> = {
   number: "Номер", issueDate: "Дата виставлення", amount: "Сума", counterparty: "Постачальник",
   sellerNip: "NIP", dueDate: "Термін оплати", note: "Нотатка", paymentMethod: "Спосіб оплати",
   cashReport: "Рапорт готівковий", manualCategory: "Категорія", unpaid: "Не оплачена",
-  manualStatus: "Статус оплати (вручну)", manualPaidDate: "Дата оплати (вручну)", paidDate: "Дата оплати",
+  manualStatus: "Статус оплати (вручну)", manualPaidDate: "Дата оплати (вручну)", paidDate: "Дата оплати", paidMatch: "Підтверджено переказ", paidTxnId: "Переказ у витягу", paidVia: "Джерело оплати",
   hostelId: "Хостел", vehicleId: "Авто", city: "Місто", companyId: "Фірма",
   cleaning: "Прибирання", segment: "Сегмент", cleaningProjectId: "Вспульнота",
   title: "Назва", category: "Категорія", kind: "Тип умови",

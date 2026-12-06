@@ -10,11 +10,11 @@ import fs from "node:fs";
 import multer from "multer";
 import { db , vehiclesTable } from "@workspace/db";
 import { invoicesTable, ksefInvoicesTable, companiesTable, hostelsTable, adminsTable, cleaningProjectsTable, counterpartyRulesTable, agreementConditionsTable, agreementChargesTable, settingsTable, invoiceSellerPrefsTable } from "@workspace/db";
-import { and, eq, gt, ne, desc, sql } from "drizzle-orm";
+import { and, eq, gt, ne, desc, sql, isNull } from "drizzle-orm";
 import { authRequired, requireAnyCap, type AuthedRequest } from "../lib/auth";
 import { logger } from "../lib/logger";
 import { UPLOADS_ROOT, INVOICES_DIR, sniffDocMime, makeStoredName, deleteStoredFile, shrinkDocBuffer, SCAN_UPLOAD_LIMIT } from "../lib/uploads";
-import { lastSyncStatus, syncKsef } from "../services/ksef";
+import { lastSyncStatus, syncKsef, suggestPurchasePayments, confirmPurchasePayment } from "../services/ksef";
 import { archiveInvoicesToDrive, archiveLocalInvoiceLater, retireDriveFile, upgradeArchiveNamesV2 } from "../services/invoiceArchive";
 import { logInvoiceAudit, auditDiff, invoiceAuditRows } from "../services/invoiceAudit";
 import { getExpenseCats, patternCondition, type ExpenseCat } from "../services/bankClassify";
@@ -163,7 +163,7 @@ router.get("/cost-invoices", async (req, res) => {
   for (const k of ksefRows) {
     const paid = k.manualStatus ? k.manualStatus === "paid" : k.paidDate != null;
     // авто-метод: банківський матч = переказ (факт), інакше запамʼятаний для постачальника, інакше FormaPlatnosci з XML
-    const byBank = k.paidVia === "bank" && !!k.paidTxnId;
+    const byBank = (k.paidVia === "bank" || k.paidVia === "confirmed") && !!k.paidTxnId; // confirmed — підказку переказу підтвердила людина
     const bySeller = byBank ? null : sellerMethod(k.sellerNip);
     const autoMethod: PayMethod = byBank ? "przelew" : bySeller ?? (k.paymentMethodXml as PayMethod) ?? null;
     const method: PayMethod = (k.paymentMethod as PayMethod) ?? autoMethod;
@@ -632,7 +632,9 @@ router.patch("/cost-invoices/ksef/:id", async (req, res) => {
   const patch: Record<string, unknown> = {};
   if (b.paid !== undefined) {
     const autoPaid = inv.paidDate != null;
-    if (Boolean(b.paid) === autoPaid) { patch.manualStatus = null; patch.manualPaidDate = null; }
+    // «не оплачено» на вручну підтвердженій підказці = зняти саму привʼязку (переказ знову вільний для підказок)
+    if (!b.paid && inv.paidVia === "confirmed") { patch.paidDate = null; patch.paidTxnId = null; patch.paidVia = null; patch.manualStatus = null; patch.manualPaidDate = null; }
+    else if (Boolean(b.paid) === autoPaid) { patch.manualStatus = null; patch.manualPaidDate = null; }
     else { patch.manualStatus = b.paid ? "paid" : "unpaid"; patch.manualPaidDate = b.paid && validDate(b.paidDate) ? b.paidDate : null; }
   }
   if (b.paymentMethod !== undefined) {
@@ -667,6 +669,33 @@ router.patch("/cost-invoices/ksef/:id", async (req, res) => {
     if (changes.length) await logInvoiceAudit("ksef", id, "updated", { adminId: adm?.adminId, name: adm?.name }, changes);
   }
   ok(res, updated);
+});
+
+// Підказки оплати для неоплачених KSeF-рядків місяця («схоже на цю оплату», services/ksef.ts
+// suggestPurchasePayments). Окремим запитом — список фактур не чекає на звірку з витягами.
+router.get("/cost-invoices/pay-suggestions", async (req, res) => {
+  const month = validMonth(req.query.month) ? String(req.query.month) : todayStr().slice(0, 7);
+  const companyId = Number(req.query.companyId) || null;
+  const conds = [eq(ksefInvoicesTable.kind, "purchase"), eq(ksefInvoicesTable.revenueMonth, month), isNull(ksefInvoicesTable.paidDate), isNull(ksefInvoicesTable.manualStatus)];
+  if (companyId) conds.push(eq(ksefInvoicesTable.companyId, companyId));
+  const ids = (await db.select({ id: ksefInvoicesTable.id }).from(ksefInvoicesTable).where(and(...conds))).map(r => r.id);
+  const companies = new Map((await db.select().from(companiesTable)).map(c => [c.id, c.name]));
+  const out: Record<string, unknown[]> = {};
+  for (const [id, list] of await suggestPurchasePayments(ids)) out[`k${id}`] = list.map(sg => ({ ...sg, firm: sg.companyId ? companies.get(sg.companyId) ?? null : null }));
+  ok(res, { suggestions: out });
+});
+
+// Підтвердити підказку: фактура закривається цим переказом (paid_via='confirmed', у журналі — хто підтвердив).
+// Зняти — звичайним «не оплачено» на рядку.
+router.post("/cost-invoices/ksef/:id/match", async (req, res) => {
+  const id = Number(req.params.id), txnId = Number(req.body?.txnId);
+  if (!Number.isInteger(id) || !Number.isInteger(txnId)) return fail(res, 400, "id, txnId");
+  const hit = await confirmPurchasePayment(id, txnId);
+  if (!hit) return res.status(409).json({ error: "підказка вже не актуальна", code: "stale" });
+  const adm = (req as AuthedRequest).admin;
+  await logInvoiceAudit("ksef", id, "updated", { adminId: adm?.adminId, name: adm?.name },
+    [{ field: "paidDate", from: null, to: hit.date }, { field: "paidMatch", from: null, to: `переказ ${hit.date} · ${hit.amount.toFixed(2)} zł${hit.title ? ` · ${hit.title.slice(0, 80)}` : ""}` }]);
+  ok(res, { ok: true, paidDate: hit.date });
 });
 
 // Історія змін фактури: хто додав/змінив/затвердив (модалка на сайті)

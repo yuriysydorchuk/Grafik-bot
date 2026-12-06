@@ -168,7 +168,7 @@ router.get("/cleaning/income", async (req, res) => {
       net: inv.net, gross: inv.gross, paid,
       paidDate: inv.manualStatus === "paid" ? inv.manualPaidDate ?? inv.paidDate : inv.manualStatus ? null : inv.paidDate,
       // як на /ksef: ручне перекриття або чим вирішив авто-матч (bank/register/korekta)
-      paidSource: inv.manualStatus ? "manual" : inv.paidDate ? inv.paidVia ?? (inv.paidTxnId ? "bank" : "register") : null,
+      paidSource: inv.manualStatus ? "manual" : inv.paidDate ? (inv.paidVia === "confirmed" ? "bank" : inv.paidVia) ?? (inv.paidTxnId ? "bank" : "register") : null,
       drivePdfId: inv.drivePdfId,
       projectId: resolve(inv.cleaningProjectId, inv.buyerNip),
       projectManual: inv.cleaningProjectId != null,
