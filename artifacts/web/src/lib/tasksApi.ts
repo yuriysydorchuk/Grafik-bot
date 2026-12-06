@@ -22,6 +22,7 @@ export interface TaskRow {
   agenda: string[]; summary: string | null;           // зустріч: порядок денний, підсумок після «Провели»
   documentTitle: string | null; contractLabel: string | null; candidateName: string | null; // привʼязки
   overdue: boolean; checklistDone: number; checklistTotal: number; commentCount?: number;
+  stack?: { key: string; label: string } | null; // стопка однотипних задач по фірмі/фабриці (lib/taskStacks.ts)
 }
 export interface TaskAttachment { path: string; name: string; mime: string; size: number }
 export interface TaskComment { id: number; adminId: number | null; name: string | null; body: string; mentions?: number[]; attachments?: TaskAttachment[]; createdAt: string }

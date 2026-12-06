@@ -3,12 +3,13 @@
 // Тік крону кожні 5 хв звіряє час із налаштуваннями і дедупить по settings-ключах,
 // щоб рестарт сервера не подвоював розсилку. Повага до notify-префів ролі (тип tasks).
 import { db, tasksTable, adminsTable, settingsTable, taskEventsTable, taskAssigneesTable } from "@workspace/db";
-import { and, eq, inArray, lte, or, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, lte, or, isNull, isNotNull, sql } from "drizzle-orm";
 import { addDaysStr } from "../lib/dates";
 import { notifyAdminById } from "../bot/notify";
 import { adminHasPage } from "../bot/roles";
 import { loadTaskSettings, mainAdminId, controlStats, logTaskEvent, warsawToday, fmtDate, dateStr, diffDays, mdEsc, OPEN_STATUSES, effectiveDay, type TaskStatus } from "./tasks";
 import { logger } from "../lib/logger";
+import { loadTaskStacks, foldStacks, stackSummary } from "./taskStacks";
 
 const panelUrl = () => (process.env.WEB_APP_URL ?? "").replace(/\/$/, "");
 const nowHm = (d = new Date()) => d.toLocaleTimeString("sv-SE", { timeZone: "Europe/Warsaw", hour: "2-digit", minute: "2-digit" }).slice(0, 5);
@@ -35,6 +36,12 @@ async function openTasksOf(adminId: number, today: string) {
 const line = (t: { title: string; autoParams: unknown; kind: string; dueTime: string | null }, suffix = "") =>
   `${t.kind === "meeting" ? "🗓 " : ""}${mdEsc(t.title)}${(t.autoParams as any)?.workerName ? ` · ${mdEsc(String((t.autoParams as any).workerName))}` : ""}${suffix}`;
 
+// рядок стопки: «📚 Виреєструвати з ZUS (ZWUA): Фірма — 87 людей · найстаріша −45 дн.»
+export const stackLine = (label: string, tasks: { workerId: number | null; due: string | null }[], today: string) => {
+  const s = stackSummary(tasks);
+  return `📚 ${mdEsc(label)} — *${s.people}* людей${s.oldest && s.oldest < today ? ` · найстаріша −${diffDays(today, s.oldest)} дн.` : ""}`;
+};
+
 // ── ранковий дайджест ───────────────────────────────────────────────────────
 export async function buildMorningDigest(adminId: number, today = warsawToday()): Promise<{ text: string; kb: any[][] } | null> {
   const [a] = await db.select({ name: adminsTable.name }).from(adminsTable).where(eq(adminsTable.id, adminId));
@@ -51,13 +58,21 @@ export async function buildMorningDigest(adminId: number, today = warsawToday())
   parts.push(`⚪ цього тижня *${week}*`);
   const lines: string[] = [parts.join(" · ")];
   const kb: any[][] = [];
-  const top = [...overdue, ...meetings, ...todayL].slice(0, 5);
-  top.forEach((t, i) => {
+  // однотипні задачі «по людині» (ZWUA, зголошення ZUS, документи звільнення) — одним рядком на фірму/фабрику
+  const items = foldStacks([...overdue, ...meetings, ...todayL], await loadTaskStacks(all));
+  const top = items.slice(0, 5);
+  top.forEach((it, i) => {
+    if (it.stack) {
+      lines.push(`*${i + 1}.* ${stackLine(it.stack.label, it.tasks, today)}`);
+      if (panelUrl()) kb.push([{ text: `🔗 ${i + 1} — список у панелі`, url: `${panelUrl()}/tasks` }]);
+      return;
+    }
+    const t = it.task;
     const sfx = t.kind === "meeting" ? ` · ${t.dueTime ?? ""}` : t.due && t.due < today ? ` · −${diffDays(today, t.due)} дн.` : t.due === today ? " · сьогодні" : "";
     lines.push(`*${i + 1}.* ${line(t, sfx)}`);
     if (t.kind !== "meeting") kb.push([{ text: `✅ ${i + 1}`, callback_data: `tsk:done:${t.id}` }, { text: `⏰ ${i + 1} завтра`, callback_data: `tsk:snooze:${t.id}` }, ...(panelUrl() ? [{ text: `🔗 ${i + 1}`, url: `${panelUrl()}/tasks?task=${t.id}` }] : [])]);
   });
-  const rest = overdue.length + todayL.length + meetings.length - top.length;
+  const rest = items.length - top.length;
   if (rest > 0) lines.push(`…ще ${rest} у панелі`);
   kb.push(panelUrl() ? [{ text: "📋 Відкрити «Мій день»", url: `${panelUrl()}/tasks` }, { text: "Показати списком тут", callback_data: "tskm:today" }] : [{ text: "📋 Мої задачі", callback_data: "tskm:today" }]);
   return { text: lines.join("\n"), kb };
@@ -87,8 +102,9 @@ export async function buildEveningSummary(adminId: number, today = warsawToday()
   const tmr = all.filter(t => t.due === tomorrow || t.planned === tomorrow);
   const tmrMeet = tmr.filter(t => t.kind === "meeting");
   const lines = [`🌇 *Підсумок дня, ${fmtDate(today)}*`, `✅ Зроблено *${done}* · лишилось *${left.length}*`];
-  for (const t of left.slice(0, 6)) lines.push(`• ${line(t, t.rolloverCount ? ` _(${t.rolloverCount + 1}-й перенос)_` : "")}`);
-  if (left.length > 6) lines.push(`…ще ${left.length - 6}`);
+  const leftItems = foldStacks(left, await loadTaskStacks(left));
+  for (const it of leftItems.slice(0, 6)) lines.push(it.stack ? `• ${stackLine(it.stack.label, it.tasks, today)}` : `• ${line(it.task, it.task.rolloverCount ? ` _(${it.task.rolloverCount + 1}-й перенос)_` : "")}`);
+  if (leftItems.length > 6) lines.push(`…ще ${leftItems.length - 6}`);
   if (tmr.length) lines.push(`\nЗавтра: ${tmr.length - tmrMeet.length} задач${tmrMeet.length ? `, 🗓 ${tmrMeet.map(m => `${m.dueTime ?? ""} ${mdEsc(m.title)}`).join(", ")}` : ""}`);
   const kb: any[][] = [];
   if (left.length) {
@@ -164,10 +180,18 @@ export async function sendWeeklyControlReport(today = warsawToday()): Promise<bo
   const main = await mainAdminId();
   if (!main) return false;
   const s = await controlStats(1, today);
+  // ескальовані (прострочені понад escalationDays) — тут, раз на тиждень по людях, замість щоденного
+  // списку задач: скільки таких відкритих і скільки днів найстарішій
+  const esc = new Map<number, { n: number; oldest: number }>(); // ключ — id виконавця (імена адмінів можуть збігатися)
+  const escRows = await db.select({ adminId: tasksTable.assigneeAdminId, n: sql<number>`count(*)::int`, oldest: sql<string>`min(${tasksTable.dueAt})::text` })
+    .from(tasksTable)
+    .where(and(inArray(tasksTable.status, OPEN_STATUSES), isNotNull(tasksTable.escalatedAt), isNotNull(tasksTable.dueAt), isNotNull(tasksTable.assigneeAdminId))).groupBy(tasksTable.assigneeAdminId);
+  for (const r of escRows) if (r.adminId != null) esc.set(r.adminId, { n: r.n, oldest: diffDays(today, r.oldest.slice(0, 10)) });
   const lines = [`📊 *Задачі за тиждень ${fmtDate(s.from)} – ${fmtDate(s.to)}*`];
   for (const a of s.admins) {
     if (!a.open && !a.done && !a.overdue) continue;
-    lines.push(`${mdEsc(a.name)}: виконано ${a.done} · відкрито ${a.open} · прострочено ${a.overdue ? `*${a.overdue}*` : "0"}${a.avgDays != null ? ` · сер. ${a.avgDays} дн.` : ""}`);
+    const e = esc.get(a.adminId);
+    lines.push(`${mdEsc(a.name)}: виконано ${a.done} · відкрито ${a.open} · прострочено ${a.overdue ? `*${a.overdue}*` : "0"}${e ? ` (давніх ${e.n}, найстаріша ${e.oldest} дн.)` : ""}${a.avgDays != null ? ` · сер. ${a.avgDays} дн.` : ""}`);
   }
   lines.push(`Авто закрилось само: ${s.autoResolved} · створено нових: ${s.created}`);
   // рядок модуля «Зголошення» (services/feedback.ts) — той самий звіт, без окремого крону

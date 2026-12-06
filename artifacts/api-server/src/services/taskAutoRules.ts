@@ -536,10 +536,14 @@ export async function runAutoTasks(today = warsawToday()): Promise<AutoRunStats>
 }
 
 // Нагадування за драбиною (автозадачі: 60/30/14/7/0; ручні: 1/0) + ескалація головному.
-// Кроки 60/30 лише фіксуються (їх видно в дайджесті й у панелі); окреме повідомлення в
-// бот — від кроку ≤14 днів, не більше MAX_INDIVIDUAL на людину за прогін, решта одним
-// підсумком («…і ще N у панелі») — інакше перший прогін засипав би чат сотнями.
+// Кроки драбини лише фіксуються (їх видно в ранковому дайджесті й у панелі); окреме повідомлення
+// в бот — тільки коли строк сьогодні або прострочено не більше FRESH_OVERDUE_DAYS (рішення
+// власника 06.12.2026: за 10 тижнів бот надіслав 4 тис. нагадувань, і їх перестали читати),
+// не більше MAX_INDIVIDUAL на людину за прогін, решта одним підсумком. Ескалація лише ставить
+// позначку на задачі — головному вона йде раз на тиждень зведенням по людях
+// (sendWeeklyControlReport), а не списком задач щодня.
 const MAX_INDIVIDUAL = 10;
+const FRESH_OVERDUE_DAYS = 3;
 export async function sendReminders(today = warsawToday()): Promise<{ reminded: number; escalated: number }> {
   const s = await loadTaskSettings();
   let reminded = 0, escalated = 0;
@@ -557,7 +561,7 @@ export async function sendReminders(today = warsawToday()): Promise<{ reminded: 
     if (dueSteps.length && t.assigneeAdminId && t.kind !== "meeting") {
       await db.update(tasksTable).set({ remindersSent: [...sent, ...dueSteps] }).where(eq(tasksTable.id, t.id));
       await logTaskEvent(t.id, "reminder", null, { steps: dueSteps, daysLeft });
-      if (Math.min(...dueSteps) <= 14) { const l = perAdmin.get(t.assigneeAdminId) ?? []; l.push({ t, daysLeft }); perAdmin.set(t.assigneeAdminId, l); }
+      if (daysLeft <= 0 && daysLeft >= -FRESH_OVERDUE_DAYS) { const l = perAdmin.get(t.assigneeAdminId) ?? []; l.push({ t, daysLeft }); perAdmin.set(t.assigneeAdminId, l); }
       reminded++;
     }
     if (t.kind === "meeting" && daysLeft === 1 && !sent.includes(1)) {
@@ -571,7 +575,17 @@ export async function sendReminders(today = warsawToday()): Promise<{ reminded: 
   }
   for (const [adminId, list] of perAdmin) {
     list.sort((a, b) => a.daysLeft - b.daysLeft);
-    for (const { t, daysLeft } of list.slice(0, MAX_INDIVIDUAL)) {
+    // однотипні задачі «по людині» (ZWUA, зголошення ZUS, документи звільнення) — одне нагадування на фірму/фабрику
+    const { loadTaskStacks, foldStacks, stackSummary } = await import("./taskStacks");
+    const items = foldStacks(list.map(x => ({ id: x.t.id, ...x })), await loadTaskStacks(list.map(x => x.t)));
+    for (const it of items.slice(0, MAX_INDIVIDUAL)) {
+      if (it.stack) {
+        const sum = stackSummary(it.tasks.map(x => ({ workerId: x.t.workerId })));
+        await notifyAdminById(adminId, "tasks", `⏰ *строк настав*: 📚 ${mdEsc(it.stack.label)} — *${sum.people}* людей`,
+          { parse_mode: "Markdown", reply_markup: { inline_keyboard: taskPanelUrl() ? [[{ text: "🔗 Список у панелі", url: `${taskPanelUrl()}/tasks` }]] : [] } }).catch(() => {});
+        continue;
+      }
+      const { t, daysLeft } = it.task;
       const label = daysLeft < 0 ? `прострочено ${-daysLeft} дн.` : daysLeft === 0 ? "строк сьогодні" : `за ${daysLeft} дн.`;
       const rows: { text: string; callback_data?: string; url?: string }[][] = [[{ text: "✅ Готово", callback_data: `tsk:done:${t.id}` }, { text: "⏰ Завтра", callback_data: `tsk:snooze:${t.id}` }, ...(taskPanelUrl() ? [{ text: "🔗 Відкрити", url: `${taskPanelUrl()}/tasks?task=${t.id}` }] : [])]];
       const ctxButtons = await taskContextButtons(t);
@@ -579,19 +593,13 @@ export async function sendReminders(today = warsawToday()): Promise<{ reminded: 
       await notifyAdminById(adminId, "tasks", `⏰ *${mdEsc(label)}*: ${mdEsc(t.title)}${(t.autoParams as any)?.workerName ? `\n${mdEsc(String((t.autoParams as any).workerName))}` : ""}`,
         { parse_mode: "Markdown", reply_markup: { inline_keyboard: rows } }).catch(() => {});
     }
-    if (list.length > MAX_INDIVIDUAL) await notifyAdminById(adminId, "tasks", `📋 …і ще ${list.length - MAX_INDIVIDUAL} нагадувань — у панелі «Задачі»`, {}).catch(() => {});
+    if (items.length > MAX_INDIVIDUAL) await notifyAdminById(adminId, "tasks", `📋 …і ще ${items.length - MAX_INDIVIDUAL} нагадувань — у панелі «Задачі»`, {}).catch(() => {});
   }
-  if (escalations.length && main) {
-    const lines: string[] = [];
-    for (const t of escalations) {
-      const who = await adminName(t.assigneeAdminId);
-      lines.push(`• ${mdEsc(t.title)} · *${mdEsc(who)}* · −${-diffDays(dateStr(t.dueAt)!, today)} дн.`);
-      await db.update(tasksTable).set({ escalatedAt: new Date() }).where(eq(tasksTable.id, t.id));
-      await logTaskEvent(t.id, "escalated", null, { to: main });
-    }
-    await notifyAdminById(main, "tasks", `⚠️ *Прострочено понад ${s.escalationDays} дн.*\n${lines.join("\n")}`, { parse_mode: "Markdown" }).catch(() => {});
-    escalated = escalations.length;
+  for (const t of escalations) {
+    await db.update(tasksTable).set({ escalatedAt: new Date() }).where(eq(tasksTable.id, t.id));
+    await logTaskEvent(t.id, "escalated", null, { to: main });
   }
+  escalated = escalations.length;
   return { reminded, escalated };
 }
 

@@ -18,6 +18,7 @@ import { runAutoTasks, ensureAutoRules, AUTO_RULE_DEFS, officeAdmins } from "../
 import { recomputeAllActiveLegality } from "../services/legalityRecompute";
 import { buildTaskResolution, runTaskAction, parseActionCode } from "../services/taskResolve";
 import { addDaysStr } from "../lib/dates";
+import { taskCompanySql, loadTaskStacks } from "../services/taskStacks";
 import { icalUrl } from "./taskIcal";
 import multer from "multer";
 import fs from "node:fs";
@@ -65,9 +66,11 @@ async function decorate(rows: (typeof tasksTable.$inferSelect)[]) {
   // лічильник коментарів — «💬 N» на картці й у списку (зголошення #27)
   const cCount = new Map((await db.select({ taskId: taskCommentsTable.taskId, n: sql<number>`count(*)::int` }).from(taskCommentsTable)
     .where(inArray(taskCommentsTable.taskId, groupIds)).groupBy(taskCommentsTable.taskId)).map(r => [r.taskId, r.n]));
+  // стопки однотипних задач по фірмі/фабриці (services/taskStacks.ts) — лише для відкритих
+  const stacks = await loadTaskStacks(rows.filter(t => OPEN_STATUSES.includes(t.status as TaskStatus)));
   const today = warsawToday();
   return rows.map(t => ({
-    ...t, dueAt: dateStr(t.dueAt), plannedFor: dateStr(t.plannedFor), snoozedUntil: dateStr(t.snoozedUntil),
+    ...t, stack: stacks.get(t.id) ?? null, dueAt: dateStr(t.dueAt), plannedFor: dateStr(t.plannedFor), snoozedUntil: dateStr(t.snoozedUntil),
     commentCount: cCount.get(t.id) ?? 0,
     assigneeName: t.assigneeAdminId ? aName.get(t.assigneeAdminId) ?? null : null,
     creatorName: t.creatorAdminId ? aName.get(t.creatorAdminId) ?? null : "Система",
@@ -120,17 +123,6 @@ router.get("/tasks/export.xlsx", TP, async (req: AuthedRequest, res) => {
   res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(`Zadania ${warsawToday()}.xlsx`)}"`);
   res.send(Buffer.from(await wb.xlsx.writeBuffer()));
 });
-
-// Фірма задачі (фільтр «Фірма»): з автопараметрів (powiadomienie/умова по фірмі) → фірма умови →
-// роботодавець пари людина×фабрика (як loadWorkerEmployers: worker_factories → фірма фабрики) → фірма людини.
-// NULL — «без фірми» (ручні/групові задачі без працівника й фабрики).
-const taskCompanySql = () => sql`coalesce(
-  case when ${tasksTable.autoParams}->>'companyId' ~ '^[0-9]+$' then (${tasksTable.autoParams}->>'companyId')::int end,
-  (select c.company_id from contracts c where c.id = ${tasksTable.contractId}),
-  (select wf.company_id from worker_factories wf where wf.worker_id = ${tasksTable.workerId} and wf.factory_id = ${tasksTable.factoryId} and wf.company_id is not null order by wf.valid_from desc nulls last limit 1),
-  (select f.company_id from factories f where f.id = ${tasksTable.factoryId}),
-  (select w.company_id from workers w where w.id = ${tasksTable.workerId})
-)`;
 
 // Умови списку з query (GET /tasks, експорт, лічильники по фірмах). withCompany=false — без фільтра фірми.
 function taskConds(req: AuthedRequest, withCompany = true) {

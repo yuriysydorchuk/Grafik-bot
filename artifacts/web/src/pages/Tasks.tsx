@@ -1,6 +1,6 @@
 // Сторінка «Задачі» (модуль 06.09.2026): Мій день · Дошка · Список · Календар · Контроль.
 // Лише офіс. Деталі задачі — шухляда праворуч (TaskBits.TaskDrawer), створення — NewTaskModal.
-import { useMemo, useState, useEffect, useRef } from "react";
+import { Fragment, useMemo, useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, ChevronLeft, ChevronRight, Sun, Columns3, List, CalendarDays, Gauge, CheckCircle2, Clock, Focus, Wand2, Users, Download } from "lucide-react";
@@ -17,6 +17,7 @@ import { useChartTheme } from "../lib/theme";
 import { useT } from "../lib/i18n";
 import { useMe, usePersisted } from "../lib/hooks";
 import { can } from "../lib/roles";
+import { foldStacks } from "../lib/taskStacks";
 
 type Tab = "myday" | "board" | "list" | "calendar" | "control";
 
@@ -70,6 +71,37 @@ export default function Tasks() {
       {adding && <NewTaskModal defaults={adding} onClose={() => setAdding(null)} />}
     </>
   );
+}
+
+// ── стопки однотипних задач (lib/taskStacks.ts) ──────────────────────────────
+function useOpenStacks() {
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  return { isOpen: (k: string) => open.has(k), toggle: (k: string) => setOpen(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; }) };
+}
+function StackHead({ label, tasks, open, onToggle }: { label: string; tasks: TaskRow[]; open: boolean; onToggle: () => void }) {
+  const t = useT();
+  const people = new Set(tasks.map(x => x.workerId ?? `t${x.id}`)).size; // документів звільнення на людину буває кілька
+  const overdue = tasks.filter(x => x.overdue).length;
+  const oldest = tasks.map(x => x.dueAt).filter((x): x is string => !!x).sort()[0];
+  return (
+    <button type="button" onClick={onToggle} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 text-left" title={open ? t("згорнути") : t("показати людей")}>
+      <ChevronRight className={cn("h-4 w-4 shrink-0 text-slate-400 transition-transform", open && "rotate-90")} />
+      <span className="font-semibold text-slate-800">📚 {label}</span>
+      <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{t("{n} людей", { n: people })}</span>
+      {overdue > 0 && <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">{t("прострочено")} {overdue}</span>}
+      {oldest && <span className="text-[11px] text-slate-400">{t("найстаріша")} {fmtD(oldest)}</span>}
+    </button>
+  );
+}
+// список <li>: стопка — один пункт із вкладеним списком людей; limit ріже вже згорнуті пункти
+function StackedItems({ rows, render, limit }: { rows: TaskRow[]; render: (x: TaskRow) => React.ReactNode; limit?: number }) {
+  const st = useOpenStacks();
+  return <>{foldStacks(rows).slice(0, limit).map(it => it.stack ? (
+    <li key={it.stack.key}>
+      <StackHead label={it.stack.label} tasks={it.tasks} open={st.isOpen(it.stack.key)} onToggle={() => st.toggle(it.stack!.key)} />
+      {st.isOpen(it.stack.key) && <ul className="ml-2 mt-1.5 space-y-1.5 border-l border-slate-200 pl-3">{it.tasks.map(render)}</ul>}
+    </li>
+  ) : render(it.task))}</>;
 }
 
 // ── фільтри (дошка + список) ────────────────────────────────────────────────
@@ -135,6 +167,7 @@ function BoardView({ onOpen }: { onOpen: (id: number) => void }) {
   const f = useFilters();
   const { data: rows = [], isLoading } = useQuery<TaskRow[]>({ queryKey: ["tasks", "board", f.qs({ status: "all" })], queryFn: () => get(`/tasks?${f.qs({ status: "all" })}`) });
   const [dragId, setDragId] = useState<number | null>(null);
+  const st = useOpenStacks();
   const move = useMutation({ mutationFn: (v: { id: number; status: string }) => post(`/tasks/${v.id}/status`, { status: v.status }), onSuccess: () => invalidateTasks(qc), onError: (e: any) => toast.error(e.message) });
   const weekAgo = addDays(todayStr(), -7);
   const byCol = useMemo(() => {
@@ -154,7 +187,12 @@ function BoardView({ onOpen }: { onOpen: (id: number) => void }) {
           {COLS.map(c => (
             <div key={c.key} onDragOver={e => e.preventDefault()} onDrop={() => drop(c.key)} className={cn("min-h-[12rem] rounded-xl p-2", c.cls)}>
               <div className="mb-2 flex items-center justify-between px-1"><b className="text-[11px] uppercase tracking-wide text-slate-500">{t(c.label)}</b><span className="text-xs text-slate-400">{byCol[c.key]!.length}</span></div>
-              <div className="space-y-2">{byCol[c.key]!.map(r => <TaskCard key={r.id} t={r} onOpen={onOpen} draggable onDragStart={() => setDragId(r.id)} />)}</div>
+              <div className="space-y-2">{foldStacks(byCol[c.key]!).map(it => it.stack ? (
+                <div key={it.stack.key} className="rounded-lg border border-slate-200 bg-white p-2 text-xs shadow-sm">
+                  <StackHead label={it.stack.label} tasks={it.tasks} open={st.isOpen(`${c.key}:${it.stack.key}`)} onToggle={() => st.toggle(`${c.key}:${it.stack!.key}`)} />
+                  {st.isOpen(`${c.key}:${it.stack.key}`) && <div className="mt-2 space-y-2">{it.tasks.map(r => <TaskCard key={r.id} t={r} onOpen={onOpen} draggable onDragStart={() => setDragId(r.id)} />)}</div>}
+                </div>
+              ) : <TaskCard key={it.task.id} t={it.task} onOpen={onOpen} draggable onDragStart={() => setDragId(it.task.id)} />)}</div>
             </div>
           ))}
         </div>
@@ -172,6 +210,7 @@ function ListView({ onOpen }: { onOpen: (id: number) => void }) {
   const { data: rows = [], isLoading } = useQuery<TaskRow[]>({ queryKey: ["tasks", "list", f.qs()], queryFn: () => get(`/tasks?${f.qs()}`) });
   const { data: admins = [] } = useQuery<TaskAdmin[]>({ queryKey: ["task-admins"], queryFn: () => get("/tasks/admins") });
   const [sel, setSel] = useState<Set<number>>(new Set());
+  const st = useOpenStacks();
   const bulk = useMutation({ mutationFn: (v: Record<string, unknown>) => post("/tasks/bulk", { ids: [...sel], ...v }), onSuccess: () => { invalidateTasks(qc); setSel(new Set()); toast.success(t("Готово")); }, onError: (e: any) => toast.error(e.message) });
   const quick = useMutation({ mutationFn: (v: { id: number; action: "done" | "snooze" }) => v.action === "done" ? post(`/tasks/${v.id}/status`, { status: "done" }) : post(`/tasks/${v.id}/snooze`, { days: 1 }), onSuccess: () => invalidateTasks(qc), onError: (e: any) => toast.error(e.message) });
   const today = todayStr(), weekEnd = addDays(today, 6);
@@ -206,11 +245,12 @@ function ListView({ onOpen }: { onOpen: (id: number) => void }) {
               <div className={cn("bg-slate-50 px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider", g.cls)}>{g.label} · {g.rows.length}</div>
               <table className="w-full text-sm">
                 <tbody>
-                  {g.rows.map(r => {
+                  {(() => {
+                    const renderRow = (r: TaskRow, nested = false) => {
                     const due = dueLabel(r, t);
                     return (
                       <tr key={r.id} className={cn("border-b border-slate-50 hover:bg-slate-50", r.overdue && "bg-rose-50/30")}>
-                        <td className="w-8 px-3 py-2"><input type="checkbox" checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
+                        <td className={cn("w-8 py-2", nested ? "pl-7 pr-3" : "px-3")}><input type="checkbox" checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
                         <td className="px-2 py-2"><button onClick={() => onOpen(r.id)} className="text-left font-semibold text-slate-800 hover:text-red-600">{r.kind === "meeting" ? "🗓 " : r.kind === "group" ? "👥 " : ""}{r.title}</button>{r.recurrence && <span className="ml-1 text-slate-400">🔁</span>}{!!r.commentCount && <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700" title={t("Коментарі")}>💬 {r.commentCount}</span>}<span className={cn("ml-2 rounded-full px-1.5 py-0.5 text-[10px] font-semibold", PRIORITY_CLS[r.priority])}>{t(PRIORITY_LABEL[r.priority])}</span></td>
                         <td className="px-2 py-2 text-xs text-slate-500">{r.worker?.fullName}{r.worker && r.factoryName ? " · " : ""}{r.factoryName}</td>
                         <td className="px-2 py-2"><span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-semibold", r.source === "manual" ? "bg-sky-50 text-sky-700" : "bg-violet-50 text-violet-700")}>{t(SOURCE_LABEL[r.source] ?? r.source)}</span></td>
@@ -225,7 +265,22 @@ function ListView({ onOpen }: { onOpen: (id: number) => void }) {
                         </td>
                       </tr>
                     );
-                  })}
+                    };
+                    return foldStacks(g.rows).map(it => {
+                      if (!it.stack) return renderRow(it.task);
+                      const k = `${g.key}:${it.stack.key}`, ids = it.tasks.map(x => x.id), all = ids.every(id => sel.has(id));
+                      return (
+                        <Fragment key={k}>
+                          <tr className="border-b border-slate-100 bg-slate-50/70">
+                            <td className="w-8 px-3 py-2"><input type="checkbox" checked={all} title={t("Вибрати всю стопку")}
+                              onChange={() => setSel(s => { const n = new Set(s); for (const id of ids) { if (all) n.delete(id); else n.add(id); } return n; })} /></td>
+                            <td colSpan={7} className="px-2 py-2"><StackHead label={it.stack.label} tasks={it.tasks} open={st.isOpen(k)} onToggle={() => st.toggle(k)} /></td>
+                          </tr>
+                          {st.isOpen(k) && it.tasks.map(r => renderRow(r, true))}
+                        </Fragment>
+                      );
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -381,14 +436,14 @@ function MyDayView({ onOpen, onNew }: { onOpen: (id: number) => void; onNew: (d:
             {d.overdue.length > 0 && (
               <Card className="p-3">
                 <div className="mb-1.5 flex justify-between text-[10px] font-semibold uppercase tracking-wider text-rose-600"><span>{t("Прострочено")} · {d.overdue.length}</span><button onClick={() => bulk.mutate({ ids: d.overdue.map(x => x.id), action: "plan_today" })} className="font-normal normal-case tracking-normal text-slate-400 hover:text-slate-600">{t("усі в мій день")}</button></div>
-                <ul className="space-y-1.5 text-sm">{d.overdue.map(x => <PlanItem key={x.id} x={x} onOpen={onOpen} onDone={() => status.mutate({ id: x.id, status: "done" })} onDrag={() => setDragId(x.id)} sub={<>{hdr(x)}{x.rolloverCount ? <span className="ml-1 text-[11px] text-amber-600">· {t("перенесено {n} р.", { n: x.rolloverCount })}</span> : null}</>} />)}</ul>
+                <ul className="space-y-1.5 text-sm"><StackedItems rows={d.overdue} render={x => <PlanItem key={x.id} x={x} onOpen={onOpen} onDone={() => status.mutate({ id: x.id, status: "done" })} onDrag={() => setDragId(x.id)} sub={<>{hdr(x)}{x.rolloverCount ? <span className="ml-1 text-[11px] text-amber-600">· {t("перенесено {n} р.", { n: x.rolloverCount })}</span> : null}</>} />} /></ul>
               </Card>
             )}
             <Card className="p-3">
               <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{t("Сьогодні")} · {d.today.length}</div>
               {!d.today.length && <div className="text-xs text-slate-400">{t("Нічого на цей день. Додай зі списку або «Спланувати день».")}</div>}
               <ul className="space-y-1.5 text-sm">
-                {d.today.map(x => <PlanItem key={x.id} x={x} onOpen={onOpen} onDone={() => status.mutate({ id: x.id, status: "done" })} onDrag={() => setDragId(x.id)} sub={<span className="text-[11px] text-slate-400">{x.plannedTime ? `${x.plannedTime} · ` : ""}{x.durationMin ?? 30} {t("хв")}{x.checklistTotal ? ` · ☑ ${x.checklistDone}/${x.checklistTotal}` : ""}</span>} />)}
+                <StackedItems rows={d.today} render={x => <PlanItem key={x.id} x={x} onOpen={onOpen} onDone={() => status.mutate({ id: x.id, status: "done" })} onDrag={() => setDragId(x.id)} sub={<span className="text-[11px] text-slate-400">{x.plannedTime ? `${x.plannedTime} · ` : ""}{x.durationMin ?? 30} {t("хв")}{x.checklistTotal ? ` · ☑ ${x.checklistDone}/${x.checklistTotal}` : ""}</span>} />} />
                 {d.doneToday.map(x => <li key={x.id} className="flex items-start gap-2"><input type="checkbox" checked readOnly className="mt-1" /><button onClick={() => onOpen(x.id)} className="text-left text-slate-400 line-through">{x.title}</button></li>)}
               </ul>
             </Card>
@@ -401,8 +456,8 @@ function MyDayView({ onOpen, onNew }: { onOpen: (id: number) => void; onNew: (d:
             {d.newOvernight.length > 0 && (
               <Card className="border-violet-200 bg-violet-50/40 p-3">
                 <div className="mb-1.5 flex justify-between text-[10px] font-semibold uppercase tracking-wider text-violet-700"><span>{t("Нове за ніч")} · {d.newOvernight.length}</span><button onClick={() => bulk.mutate({ ids: d.newOvernight.map(x => x.id), action: "plan_today" })} className="font-normal normal-case tracking-normal text-slate-400 hover:text-slate-600">{t("додати всі в день")}</button></div>
-                <ul className="space-y-1 text-sm">{d.newOvernight.slice(0, showAllNew ? undefined : 8).map(x => <li key={x.id} className="flex items-center justify-between gap-2"><button onClick={() => onOpen(x.id)} className="truncate text-left hover:text-red-600">{x.title}{x.worker ? <span className="text-xs text-slate-400"> · {x.worker.fullName}</span> : null}</button><button onClick={() => plan.mutate({ id: x.id, date })} className="shrink-0 rounded-full border border-slate-200 bg-white px-2 text-[10px]">+ {t("в день")}</button></li>)}</ul>
-                {d.newOvernight.length > 8 && <button onClick={() => setShowAllNew(v => !v)} className="mt-1 text-xs text-violet-700 hover:underline">{showAllNew ? t("згорнути") : t("показати всі {n}", { n: d.newOvernight.length })}</button>}
+                <ul className="space-y-1 text-sm"><StackedItems rows={d.newOvernight} limit={showAllNew ? undefined : 8} render={x => <li key={x.id} className="flex items-center justify-between gap-2"><button onClick={() => onOpen(x.id)} className="truncate text-left hover:text-red-600">{x.title}{x.worker ? <span className="text-xs text-slate-400"> · {x.worker.fullName}</span> : null}</button><button onClick={() => plan.mutate({ id: x.id, date })} className="shrink-0 rounded-full border border-slate-200 bg-white px-2 text-[10px]">+ {t("в день")}</button></li>} /></ul>
+                {foldStacks(d.newOvernight).length > 8 && <button onClick={() => setShowAllNew(v => !v)} className="mt-1 text-xs text-violet-700 hover:underline">{showAllNew ? t("згорнути") : t("показати всі {n}", { n: d.newOvernight.length })}</button>}
               </Card>
             )}
           </div>

@@ -75,12 +75,22 @@ export function registerTaskActions(bot: Telegraf<any>) {
     if (!list.length) return ctx.reply(`${title}: ${tb(lang, "нічого немає")} ✓`);
     const lines = [`*${title}* · ${list.length}`];
     const kb: any[][] = [];
-    list.slice(0, 10).forEach((t, i) => {
+    // однотипні задачі «по людині» — одним рядком на фірму/фабрику (services/taskStacks.ts)
+    const { loadTaskStacks, foldStacks } = await import("../../services/taskStacks");
+    const { stackLine } = await import("../../services/taskDigest");
+    const items = foldStacks(list, await loadTaskStacks(list));
+    items.slice(0, 10).forEach((it, i) => {
+      if (it.stack) {
+        lines.push(`*${i + 1}.* ${stackLine(it.stack.label, it.tasks, today)}`);
+        if (panelUrl()) kb.push([{ text: `🔗 ${i + 1} — ${tb(lang, "список у панелі")}`, url: `${panelUrl()}/tasks` }]);
+        return;
+      }
+      const t = it.task;
       const sfx = t.kind === "meeting" ? ` · ${t.dueTime ?? ""}` : t.due ? (t.due < today ? ` · −${diffDays(today, t.due)} дн.` : ` · ${fmtDate(t.due)}`) : "";
       lines.push(`*${i + 1}.* ${t.kind === "meeting" ? "🗓 " : ""}${mdEsc(t.title)}${(t.autoParams as any)?.workerName ? ` · ${mdEsc(String((t.autoParams as any).workerName))}` : ""}${sfx}`);
       if (t.kind !== "meeting") kb.push([{ text: `✅ ${i + 1}`, callback_data: `tsk:done:${t.id}` }, { text: `▶ ${i + 1}`, callback_data: `tsk:start:${t.id}` }, { text: `⏰ ${i + 1}`, callback_data: `tsk:snooze:${t.id}` }]);
     });
-    if (list.length > 10) lines.push(`…${tb(lang, "ще")} ${list.length - 10} ${tb(lang, "у панелі")}`);
+    if (items.length > 10) lines.push(`…${tb(lang, "ще")} ${items.length - 10} ${tb(lang, "у панелі")}`);
     return ctx.reply(lines.join("\n"), { parse_mode: "Markdown", reply_markup: { inline_keyboard: kb } });
   });
 
