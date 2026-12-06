@@ -26,7 +26,7 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   let res: Response;
   const send = () => fetch(`/api${path}`, {
     credentials: "include",
-    headers: { "Content-Type": "application/json", "X-Requested-With": "grafik", ...(opts.headers || {}) },
+    headers: { "Content-Type": "application/json", "X-Requested-With": "grafik", "X-Grafik-Page": location.pathname, ...(opts.headers || {}) },
     ...opts,
   });
   try {
@@ -70,7 +70,7 @@ export const del = <T = any>(p: string) => api<T>(p, { method: "DELETE" });
 export async function upload<T = any>(p: string, form: FormData): Promise<T> {
   const started = Date.now();
   let res: Response;
-  try { res = await fetch(`/api${p}`, { method: "POST", credentials: "include", headers: { "X-Requested-With": "grafik" }, body: form }); }
+  try { res = await fetch(`/api${p}`, { method: "POST", credentials: "include", headers: { "X-Requested-With": "grafik", "X-Grafik-Page": location.pathname }, body: form }); }
   catch (e) { crumb("POST", p, null, started); throw e; }
   crumb("POST", p, res, started);
   if (res.status === 401) {

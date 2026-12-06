@@ -94,11 +94,13 @@ async function main() {
   process.once("SIGINT", () => {
     logger.info("SIGINT received, shutting down");
     stopScheduler();
+    void import("./services/adminActivity").then(m => m.drainActivity()).catch(() => {});
     bot.stop("SIGINT");
   });
   process.once("SIGTERM", () => {
     logger.info("SIGTERM received, shutting down");
     stopScheduler();
+    void import("./services/adminActivity").then(m => m.drainActivity()).catch(() => {});
     bot.stop("SIGTERM");
   });
 }

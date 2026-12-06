@@ -9,6 +9,7 @@ import pinoHttp from "pino-http";
 import router from "./routes";
 import { logger } from "./lib/logger";
 import { sendAlert } from "./lib/alerts";
+import { activityMiddleware } from "./services/adminActivity";
 
 const app: Express = express();
 
@@ -67,6 +68,10 @@ app.use("/api", (req, res, next) => {
   }
   return next();
 });
+
+// Журнал дій панелі: слухає завершення відповіді й бере req.admin, виставлений authRequired нижче
+// по ланцюжку, — тому стоїть перед роутером і покриває всі роутери одразу.
+app.use("/api", activityMiddleware);
 
 app.use("/api", router);
 

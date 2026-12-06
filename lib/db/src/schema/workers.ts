@@ -2143,6 +2143,29 @@ export const loginEventsTable = pgTable("login_events", {
   sessionId: text("session_id"),               // links to admin_sessions.id on success/logout
 });
 
+// Журнал дій веб-панелі (06.12.2026): рядок на кожен запит до /api від залогіненого адміна —
+// хто, що (метод + шаблон маршруту), звідки (сторінка панелі), з яким результатом і як довго.
+// Тіл запитів НЕ пишемо — лише назви полів верхнього рівня. Пише services/adminActivity.ts
+// (буфер у памʼяті, пачками); читає лише головний адмін; старі рядки чистить нічний крон.
+export const adminActivityTable = pgTable("admin_activity", {
+  id: serial("id").primaryKey(),
+  at: timestamp("at").notNull().defaultNow(),
+  adminId: integer("admin_id").notNull(),
+  sessionId: text("session_id"),               // admin_sessions.id
+  method: text("method").notNull(),
+  route: text("route").notNull(),              // шаблон: /workers/:id/fire
+  path: text("path").notNull(),                // фактичний шлях без query: /workers/844/fire
+  query: jsonb("query"),                       // параметри запиту (значення обрізані)
+  bodyKeys: jsonb("body_keys"),                // назви полів тіла, без значень
+  page: text("page"),                          // сторінка панелі, з якої пішов запит (X-Grafik-Page)
+  status: integer("status").notNull(),
+  ms: integer("ms").notNull(),
+  reqId: text("req_id"),                       // X-Request-Id → рядок pino-логу
+}, (t) => [
+  index("admin_activity_at_idx").on(t.at),
+  index("admin_activity_admin_at_idx").on(t.adminId, t.at),
+]);
+
 // Types
 export type Worker = typeof workersTable.$inferSelect;
 export type Position = typeof positionsTable.$inferSelect;

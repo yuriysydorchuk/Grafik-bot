@@ -216,6 +216,7 @@ export function startScheduler() {
     async () => {
       try { const { pruneOldMessageRows } = await import("../bot/chat"); await pruneOldMessageRows(); } catch { /* ignore */ }
       await pruneNotifications();
+      try { const { pruneActivity } = await import("./adminActivity"); await pruneActivity(); } catch (e) { logger.warn({ err: e }, "admin activity prune failed"); }
       // протухлі тимчасові скани karta pobytu (analyze без confirm, >24 год)
       try { const { cleanupResidenceCardTmp } = await import("../routes/residenceCardScan"); cleanupResidenceCardTmp(); } catch { /* best-effort */ }
       try {
