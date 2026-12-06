@@ -98,6 +98,7 @@ export function canAccessPage(me: Access, path: string): boolean {
   if (path === "/admins") return !!me.isMain || !!me.canInviteRoles?.length;
   if (path === "/security") return !!me.isMain; // sessions — head admin only
   if (path === "/feedback") return !!me.isMain; // зголошення з панелі — лише головний (віджет є в усіх)
+  if (path === "/replays") return !!me.isMain; // записи екрана працівників — лише головний (рішення власника)
   if (me.role === OWNER) return true;
   return !!me.pages?.includes(path);
 }

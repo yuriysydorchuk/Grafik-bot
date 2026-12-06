@@ -58,7 +58,8 @@ function routeOf(req: Parameters<RequestHandler>[0], path: string): string {
 export const activityMiddleware: RequestHandler = (req, res, next) => {
   // Не дії людини: пачка дій інтерфейсу і фонові опитування оболонки панелі (дзвіночок, лічильники) —
   // вони йдуть із кожної відкритої вкладки раз на 30–120 с і лише засмічували б журнал.
-  if (!enabled() || req.path === "/activity/ui" || (req.method === "GET" && SHELL_POLLS.has(req.path))) return next();
+  // власні пачки журналу (кліки, шматки запису екрана раз на ~20 с) у журнал запитів не пишемо — це шум
+  if (!enabled() || req.path === "/activity/ui" || req.path === "/activity/replay" || (req.method === "GET" && SHELL_POLLS.has(req.path))) return next();
   const started = process.hrtime.bigint();
   const path = clip(req.path, 300);
   res.on("finish", () => {

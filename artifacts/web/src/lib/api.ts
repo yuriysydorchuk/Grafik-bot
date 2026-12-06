@@ -91,7 +91,8 @@ export type ShiftCode = "1" | "2" | "3" | "4" | "5" | "6";
 export interface Me { id: number; name: string; username: string; isMain: boolean; role: import("./roles").Role; roleLabel: string; caps: string[]; pages: string[]; lang?: "uk" | "en" | "ru" | null; prefs?: Record<string, unknown>;
   // доступ по містах/фабриках (null = усе) і ролі, на які можна запрошувати (01.10.2026)
   scope?: { cities: string[]; factoryIds: number[] } | null; canInviteRoles?: string[];
-  buildVersion?: string; sessionSince?: string | null } // «sha7 дата» збірки бекенду й початок сесії — лягають у зголошення з панелі
+  buildVersion?: string; sessionSince?: string | null; // «sha7 дата» збірки бекенду й початок сесії — лягають у зголошення з панелі
+  replay?: boolean } // запис екрана вкладки увімкнено для цього адміна (lib/replay.ts)
 export interface RoleDef { id: number; key: string; label: string; isSystem: boolean; pages: string[]; caps: string[]; notify: string[]; inUse: number }
 export interface AdvanceRequest {
   id: number; workerId: number; name: string | null; code: string | null; factory: string | null;

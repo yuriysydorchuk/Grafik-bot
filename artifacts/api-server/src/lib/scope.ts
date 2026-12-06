@@ -202,7 +202,7 @@ const SCOPE_RULES: Rule[] = [
   // Зголошення проблем/побажань (routes/feedback.ts) — не дані працівників; адмінські шляхи за requireMainAdmin
   R(ANY, /^\/feedback(?:\/.*)?$/, { kind: "free" }),
   // Запис власних дій в інтерфейсі (routes/activity.ts)
-  R("POST", /^\/activity\/ui$/, { kind: "free" }),
+  R("POST", /^\/activity\/(?:ui|replay)$/, { kind: "free" }),
   R("GET", /^\/legalization\/(globals|status-map)$/, { kind: "free" }),
   R("GET", /^\/(workers|legalization|factories)$/, { kind: "free" }),
   R("GET", /^\/workers\/export\/(?:preview|fields|xlsx|csv|docs\.zip)$/, { kind: "free" }), // експорт списку/CSV/ZIP — loadExportRows фільтрує по скоупу

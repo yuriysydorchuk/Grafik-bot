@@ -217,6 +217,7 @@ export function startScheduler() {
       try { const { pruneOldMessageRows } = await import("../bot/chat"); await pruneOldMessageRows(); } catch { /* ignore */ }
       await pruneNotifications();
       try { const { pruneActivity } = await import("./adminActivity"); await pruneActivity(); } catch (e) { logger.warn({ err: e }, "admin activity prune failed"); }
+      try { const { archiveAndPruneReplays } = await import("./screenReplay"); const r = await archiveAndPruneReplays(); if (r.archived || r.pruned) logger.info(r, "🎥 screen replay: архів/чистка"); } catch (e) { logger.warn({ err: e }, "screen replay archive failed"); }
       // протухлі тимчасові скани karta pobytu (analyze без confirm, >24 год)
       try { const { cleanupResidenceCardTmp } = await import("../routes/residenceCardScan"); cleanupResidenceCardTmp(); } catch { /* best-effort */ }
       try {

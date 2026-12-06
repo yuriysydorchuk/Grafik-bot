@@ -2,9 +2,11 @@
 // select/checkbox, помилки JS) і активний час по сторінках — web/src/lib/activity.ts.
 // Приймаємо від кожного залогіненого (readOnly — READ_ONLY_ALLOWED_PATHS, скоуп — правило «free»);
 // читання цих даних — лише головному адміну, окремими ендпойнтами/вибіркою.
-import { Router, type IRouter } from "express";
+import express, { Router, type IRouter } from "express";
 import { db, adminUiEventsTable } from "@workspace/db";
-import { authRequired, type AuthedRequest } from "../lib/auth";
+import { authRequired, requireMainAdmin, type AuthedRequest } from "../lib/auth";
+import { replayEnabled, appendReplayChunk, listReplays, replayDayList, replayFilePath, streamReplay, replayDays, MAX_CHUNK } from "../services/screenReplay";
+import { warsawToday } from "../services/taskUtils";
 import { makeBatchWriter, clipText } from "../lib/batchWriter";
 
 type Row = typeof adminUiEventsTable.$inferInsert;
@@ -54,6 +56,35 @@ router.post("/activity/ui", (req: AuthedRequest, res) => {
   const take = allow(req.admin!.adminId, rows.length);
   if (take) writer.push(...rows.slice(0, take));
   return res.json({ ok: true });
+});
+
+// ── запис екрана (services/screenReplay.ts) ──────────────────────────────────
+// Шматок запису вкладки: тіло — gzip (NDJSON подій rrweb), ?tab=<id вкладки>. Головного адміна не пишемо
+// (дивиться записи він сам). Відмова не має ламати панель — клієнт на 4xx просто викидає шматок.
+router.post("/activity/replay", express.raw({ type: "application/octet-stream", limit: MAX_CHUNK }), async (req: AuthedRequest, res) => {
+  if (!replayEnabled() || req.admin!.isMain) return res.json({ ok: true, off: true });
+  if (!Buffer.isBuffer(req.body)) return res.status(400).json({ error: "body: gzip" });
+  const why = await appendReplayChunk(req.admin!.adminId, String(req.query.tab ?? ""), req.body);
+  if (why === "bad") return res.status(400).json({ error: "bad chunk" });
+  if (why === "quota") return res.status(429).json({ error: "quota" });
+  if (why === "busy") return res.status(503).json({ error: "busy" });
+  return res.json({ ok: true });
+});
+
+// Список записів дня — лише головному адміну (сторінка /replays).
+router.get("/activity/replays", requireMainAdmin, async (req, res) => {
+  const days = await replayDayList();
+  const day = typeof req.query.day === "string" && days.includes(req.query.day) ? req.query.day : days[0] ?? warsawToday();
+  res.json({ enabled: replayEnabled(), keepDays: replayDays(), days, day, items: await listReplays(day) });
+});
+
+// Події одного запису (розпакований NDJSON) — лише головному адміну.
+router.get("/activity/replays/:day/:adminId/:file", requireMainAdmin, (req, res) => {
+  const p = replayFilePath(String(req.params.day), Number(req.params.adminId), String(req.params.file));
+  if (!p) return res.status(404).json({ error: "not found" });
+  res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+  res.setHeader("Cache-Control", "private, no-store");
+  return streamReplay(p, res);
 });
 
 export default router;

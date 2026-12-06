@@ -18,6 +18,8 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "recharts": "^2.15.4",
+    "rrweb": "2.2.2",
+    "rrweb-player": "2.2.2",
     "sonner": "^2.0.7",
     "tailwind-merge": "catalog:",
     "wouter": "catalog:"

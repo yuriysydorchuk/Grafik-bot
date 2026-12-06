@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Route, Switch, Redirect, useLocation } from "wouter";
 import { get, type Me } from "./lib/api";
@@ -63,6 +63,7 @@ import SmsCampaignCard from "./pages/SmsCampaignCard";
 import Settings from "./pages/Settings";
 import Admins from "./pages/Admins";
 import Security from "./pages/Security";
+const Replays = lazy(() => import("./pages/Replays")); // плеєр rrweb — окремим чанком, потрібен лише головному
 import Feedback from "./pages/Feedback";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 
@@ -206,6 +207,7 @@ export default function App() {
         <Route path="/admins">{() => guard("/admins", <Admins me={me} />)}</Route>
         <Route path="/security">{() => guard("/security", <Security />)}</Route>
         <Route path="/feedback">{() => guard("/feedback", <Feedback />)}</Route>
+        <Route path="/replays">{() => guard("/replays", <Suspense fallback={null}><Replays /></Suspense>)}</Route>
         <Route><Redirect to="/" /></Route>
       </Switch>
       </ErrorBoundary>

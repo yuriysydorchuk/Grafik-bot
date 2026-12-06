@@ -137,3 +137,12 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 .dark ::-webkit-scrollbar-thumb { background: #3a445c; }
 .dark ::-webkit-scrollbar-thumb:hover { background: #4a5674; }
+
+/* Плеєр записів екрана (rrweb-player, сторінка /replays): чужий компонент з білим фоном —
+   панель керування йде через ті самі змінні, що й решта верстки, тож перетемнюється сама. */
+.replay-player .rr-player { float: none; box-shadow: none; background: var(--color-slate-100) !important; }
+.replay-player .rr-player .rr-controller { background: var(--color-white) !important; color: var(--color-slate-700); }
+.replay-player .rr-player .rr-controller button { color: var(--color-slate-700); }
+.replay-player .rr-player .rr-timeline__time { color: var(--color-slate-700) !important; }
+.replay-player .rr-player .rr-controller button svg { fill: currentColor; }
+.replay-player .rr-player .rr-controller button.active { color: #fff; }

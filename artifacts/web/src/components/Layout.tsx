@@ -5,11 +5,12 @@ import {
   Users, Truck, LogOut, Menu, X,
   FolderOpen, Activity, Route, Clock, CalendarX, Wallet, Landmark, Vault, TrendingUp, FileText, PiggyBank, BarChart3, Banknote, HandCoins, UserPlus, Megaphone, Settings as SettingsIcon, Gauge,
   PanelLeftClose, PanelLeftOpen, ShieldCheck, Home, Gavel, Sun, Moon, Fuel, CarFront, Bus, Shirt, Fish, Citrus, Sparkles, FileStack, type LucideIcon,
-  MessageSquareText, Maximize2, Minimize2, QrCode, MessageSquareWarning,
+  MessageSquareText, Maximize2, Minimize2, QrCode, MessageSquareWarning, MonitorPlay,
 } from "lucide-react";
 import { cn, Logo } from "./ui";
 import { useNavTracking } from "../lib/nav";
 import { startActivity, stopActivity } from "../lib/activity";
+import { startReplay, stopReplay } from "../lib/replay";
 import { FeedbackWidget } from "./FeedbackWidget";
 import { useQuery } from "@tanstack/react-query";
 import { get, post, type Me } from "../lib/api";
@@ -124,6 +125,7 @@ const NAV: NavGroup[] = [
       { href: "/admins", label: "Користувачі та запрошення", icon: UserPlus },
       { href: "/security", label: "Безпека / Сесії", icon: ShieldCheck },
       { href: "/feedback", label: "Зголошення", icon: MessageSquareWarning },
+      { href: "/replays", label: "Записи екрана", icon: MonitorPlay },
     ],
   },
 ];
@@ -155,6 +157,8 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
   const [loc] = useLocation();
   useNavTracking(); // стек «назад» + відновлення скролу при поверненні (lib/nav.ts)
   useEffect(() => { startActivity(); return stopActivity; }, []); // постійний запис дій у панелі (lib/activity.ts) — лише для залогінених
+  // запис екрана вкладки (lib/replay.ts) — вмикає сервер (/auth/me replay); головного адміна не пишемо
+  useEffect(() => { if (!me.replay) return; void startReplay(); return stopReplay; }, [me.replay]);
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem("navCollapsed") === "1"; } catch { return false; }
