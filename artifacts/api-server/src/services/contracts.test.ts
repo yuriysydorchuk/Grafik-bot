@@ -38,6 +38,20 @@ test("substitutePlaceholders: підпис-плейсхолдери підста
   assert.match(signed, /<img src="data:image\/png;base64,BBB"/);
 });
 
+test("підпис керівника в BHP (#30): окремий плейсхолдер — не печатка фірми й не підпис працівника; у старих пакетах не «бракує даних»", () => {
+  const box = '<div style="width: 260px; border: 1px dashed #ccc; background-color: #fafafa;">{%Podpis kierownika BHP%}</div>';
+  const html = `${box}<div>{%Podpis odręczny pracownika%}</div>`;
+  // до фінального підпису — порожній бокс, навіть коли працівник і фірма вже підписали
+  const before = substitutePlaceholders(html, {}, { workerSignatureDataUrl: "data:image/png;base64,AAA", companyStampDataUrl: "data:image/png;base64,BBB" });
+  assert.doesNotMatch(before, /BBB/);
+  assert.match(before, /dashed/);
+  const after = substitutePlaceholders(html, {}, { workerSignatureDataUrl: "data:image/png;base64,AAA", supervisorSignatureDataUrl: "data:image/png;base64,CCC" });
+  assert.match(after, /<img src="data:image\/png;base64,CCC"/);
+  assert.doesNotMatch(after, /dashed/, "рамка боксу знімається разом з підставленням підпису");
+  // снапшот даних пакета, згенерованого до появи плейсхолдера, ключа не має — генерація/підпис не падають
+  assert.deepEqual(missingFields({ "Imię": "Jan" }, ["Imię", "Podpis kierownika BHP", "Podpis odręczny pracodawcy", "Podpis odręczny pracownika", "Stanowisko"]), ["Stanowisko"]);
+});
+
 test("missingFields: лише ключі, ВІДСУТНІ у словнику (undefined) — не порожні рядки", () => {
   const data = { "Imię": "Jan", "Nazwisko": "", "Wynagrodzenie słownie": undefined as unknown as string };
   delete (data as Record<string, string>)["Wynagrodzenie słownie"];

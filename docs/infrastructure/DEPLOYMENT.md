@@ -106,6 +106,8 @@ curl -s https://161.97.117.151.sslip.io/api/healthz                             
 - **Печатки фірм для умов** (`services/contracts.ts finalizeContractSignature`): файли поза git —
   `/root/grafik-bot/uploads/company/stamp-<companyId>.png` (id фірм: 1 Klinex, 2 ES, 3 ESO), фолбек
   `COMPANY_STAMP_PNG` у `.env`. PNG 3:1 (бокс шаблону 210×70), печатка на весь бокс, підпис поверх.
+  Підпис керівника в «Karta szkolenia BHP» — окремий файл `/root/grafik-bot/uploads/company/bhp-supervisor.png`
+  (один на всі фірми, прозорий PNG ~4:1 під бокс 260×70; фолбек `BHP_SUPERVISOR_SIGNATURE_PNG`); без нього клітинка порожня.
   Оригінали й скрипти витяжки — у Yuriy (фото/PDF у ~/Downloads, 08.09.2026).
 - **Накочувати лише нові міграції.** Файл, що вже був на проді, не запускати повторно: `UPDATE … WHERE col = '[]'/NULL`
   сідить дефолти і сприймає «порожньо» як «не ініціалізовано» — а власник міг свідомо спорожнити значення

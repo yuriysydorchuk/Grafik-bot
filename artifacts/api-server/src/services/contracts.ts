@@ -44,6 +44,12 @@ export const DATA_AUTO_FINALIZE = "_autoFinalize"; // "1" → після під�
 export const DATA_SOURCE_CONTRACT = "_forContractId"; // id умови, до якої згенеровано подієвий документ
 export const DATA_EXTENDS_CONTRACT = "_extendsContractId"; // аннекс: id умови, чий date_to подовжується після підпису
 const WORKER_SIG_RE = /podpis.*pracownik/i;
+// Підпис керівника в «Karta szkolenia BHP» (клітинка «podpis kierownika komórki organizacyjnej», зголошення
+// #30/#8, рішення власника 04.12.2026 — лише в BHP): одне зображення на всі фірми,
+// uploads/company/bhp-supervisor.png (фолбек BHP_SUPERVISOR_SIGNATURE_PNG). Ставиться разом з печаткою фірми —
+// при фінальному підписі пакета; без файла клітинка лишається порожньою, статус не блокується.
+const SUPERVISOR_SIG_RE = /podpis.*kierownik/i;
+const isSignatureKey = (key: string) => WORKER_SIG_RE.test(key) || COMPANY_SIG_RE.test(key) || SUPERVISOR_SIG_RE.test(key);
 
 export function parsePlaceholder(raw: string): { key: string; modifier: string | null } {
   const trimmed = raw.trim();
@@ -91,11 +97,12 @@ const SIG_BOX_RE = /<div\s+style="([^"]*)"([^>]*)>\s*\{%([^%]+)%\}\s*<\/div>/g;
 // екранується): opts.workerSignatureDataUrl / opts.companyStampDataUrl.
 export function substitutePlaceholders(
   html: string, data: Record<string, string>,
-  opts: { workerSignatureDataUrl?: string; companyStampDataUrl?: string } = {},
+  opts: { workerSignatureDataUrl?: string; companyStampDataUrl?: string; supervisorSignatureDataUrl?: string } = {},
 ): string {
   const withSigBoxes = html.replace(SIG_BOX_RE, (whole: string, style: string, rest: string, raw: string) => {
     const { key } = parsePlaceholder(raw);
     const img = WORKER_SIG_RE.test(key) ? opts.workerSignatureDataUrl
+      : SUPERVISOR_SIG_RE.test(key) ? opts.supervisorSignatureDataUrl
       : COMPANY_SIG_RE.test(key) ? opts.companyStampDataUrl : undefined;
     if (!img) return whole; // не підпис, або ще не підписано — лишаємо як є
     const cleanStyle = style.replace(/border\s*:[^;]+;?/gi, "").replace(/background-color\s*:[^;]+;?/gi, "");
@@ -106,6 +113,10 @@ export function substitutePlaceholders(
     if (WORKER_SIG_RE.test(key)) {
       return opts.workerSignatureDataUrl
         ? `<img src="${opts.workerSignatureDataUrl}" style="max-width:100%;max-height:100%;object-fit:contain" />` : "";
+    }
+    if (SUPERVISOR_SIG_RE.test(key)) {
+      return opts.supervisorSignatureDataUrl
+        ? `<img src="${opts.supervisorSignatureDataUrl}" style="max-width:100%;max-height:100%;object-fit:contain" />` : "";
     }
     if (COMPANY_SIG_RE.test(key)) {
       return opts.companyStampDataUrl
@@ -330,8 +341,10 @@ export async function buildContractData(
   return data;
 }
 
+// Плейсхолдери підписів — не дані: їх підставляє рендер зображенням. Снапшот `contracts.data` уже згенерованих
+// пакетів не знає підпису, доданого в шаблон пізніше, — без цього винятку їх підпис падав би «Бракує даних».
 export function missingFields(data: Record<string, string>, keys: string[]): string[] {
-  return keys.filter(k => data[k] === undefined);
+  return keys.filter(k => data[k] === undefined && !isSignatureKey(k));
 }
 
 // ── Резолюція комплекту документів (§2.2 плану: factory > company > all) ─────
@@ -694,6 +707,12 @@ export async function contractLegalityChanged(workerId: number): Promise<void> {
 // переводить у термінальний signed, супersede-ить попередню версію в
 // межах (workerId, factoryId)-ланцюга.
 // Печатка+підпис нашої фірми: uploads/company/stamp-<companyId>.png, фолбек COMPANY_STAMP_PNG.
+async function supervisorSignatureDataUrl(): Promise<string | undefined> {
+  const own = path.join(UPLOADS_ROOT, "company", "bhp-supervisor.png");
+  const p = fs.existsSync(own) ? own : process.env.BHP_SUPERVISOR_SIGNATURE_PNG;
+  if (!p || !fs.existsSync(p)) return undefined;
+  return `data:image/png;base64,${(await fs.promises.readFile(p)).toString("base64")}`;
+}
 async function companyStampDataUrl(companyId: number | null): Promise<string | undefined> {
   const perCompany = companyId ? path.join(UPLOADS_ROOT, "company", `stamp-${companyId}.png`) : null;
   const stampPath = perCompany && fs.existsSync(perCompany) ? perCompany : process.env.COMPANY_STAMP_PNG;
@@ -831,7 +850,8 @@ export async function finalizeContractSignature(contractId: number, adminId: num
     const [tpl] = await db.select().from(documentTemplatesTable).where(eq(documentTemplatesTable.id, file.templateId));
     if (!tpl) continue;
     const body = (tpl.body as Record<string, string>)[lang] || (tpl.body as Record<string, string>).pl || "";
-    const pdf = await renderHtmlToPdf(substitutePlaceholders(body, data, { workerSignatureDataUrl, companyStampDataUrl }));
+    const supervisor = SUPERVISOR_SIG_RE.test(body) ? await supervisorSignatureDataUrl() : undefined;
+    const pdf = await renderHtmlToPdf(substitutePlaceholders(body, data, { workerSignatureDataUrl, companyStampDataUrl, supervisorSignatureDataUrl: supervisor }));
     const sha256 = crypto.createHash("sha256").update(pdf).digest("hex");
     const storedName = makeStoredName(`signed-${file.id}.pdf`);
     await fs.promises.writeFile(path.join(CONTRACTS_DIR, storedName), pdf);
