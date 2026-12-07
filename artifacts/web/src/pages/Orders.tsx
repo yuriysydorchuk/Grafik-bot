@@ -55,13 +55,37 @@ export default function Orders() {
   const lines = (day: string, s: number) => req[keyOf(day, s)] ?? [];
   const hasBreak = (day: string, s: number) => lines(day, s).length > 0;
   const cell = (day: string, s: number) => hasBreak(day, s) ? sumReq(lines(day, s)) : (grid[day]?.[s] ?? 0);
+  // Просте число клітинки тримаємо рівним сумі розбивки: «Прибрати розбивку» лишає видиме число,
+  // а рядок з кількістю 0 (сервер його відкидає) не підміняється старим значенням (#65).
   const setCell = (day: string, s: number, val: number) => {
+    const n = Math.max(0, val);
     const row = Array.from({ length: shiftCount }, (_, i) => grid[day]?.[i] ?? 0);
-    row[s] = Math.max(0, val);
+    row[s] = n;
     setGrid({ ...grid, [day]: row });
+    // єдиний рядок розбивки — число клітинки і є його кількість (посада/стать лишаються)
+    const k = keyOf(day, s), ls = req[k];
+    if (ls?.length === 1) setReq({ ...req, [k]: [{ ...ls[0]!, count: n }] });
+  };
+  // Розбивка з вікна. Єдиний рядок «будь-яка посада / будь-яка стать» — це просте число, не розбивка.
+  const applyBreakdown = (key: string, linesOut: OrderRequirement[]) => {
+    const [day, sh] = key.split("-") as [string, string];
+    const plain = linesOut.length === 1 && linesOut[0]!.positionId == null && linesOut[0]!.gender === "any";
+    const row = Array.from({ length: shiftCount }, (_, i) => grid[day]?.[i] ?? 0);
+    row[Number(sh) - 1] = sumReq(linesOut);
+    setGrid({ ...grid, [day]: row });
+    const n = { ...req };
+    if (linesOut.length && !plain) n[key] = linesOut; else delete n[key];
+    setReq(n);
+  };
+  const removeBreakdown = (key: string) => {
+    const [day, sh] = key.split("-") as [string, string];
+    const row = Array.from({ length: shiftCount }, (_, i) => grid[day]?.[i] ?? 0);
+    row[Number(sh) - 1] = sumReq(req[key] ?? []); // видиме число лишається
+    setGrid({ ...grid, [day]: row });
+    const n = { ...req }; delete n[key]; setReq(n);
   };
   const copyMon = () => {
-    const mon = Array.from({ length: shiftCount }, (_, i) => grid["mon"]?.[i] ?? 0);
+    const mon = Array.from({ length: shiftCount }, (_, i) => cell("mon", i));
     const g: OrderMap = {};
     const r: ReqMap = {};
     for (const d of DAYS) {
@@ -121,13 +145,16 @@ export default function Orders() {
                   <td className="px-4 py-2 font-medium text-slate-700">{DAY_FULL[d]}</td>
                   {shiftIdx.map(s => {
                     const broken = hasBreak(d, s);
+                    const multi = lines(d, s).length > 1; // кілька рядків — число міняється лише у вікні розбивки
                     return (
                       <td key={s} className="px-4 py-2 align-top">
                         <div className="flex flex-col items-center gap-1">
                           <div className="flex items-center gap-1">
-                            <input type="number" min={0} value={cell(d, s)} disabled={broken}
-                              onChange={e => setCell(d, s, Number(e.target.value))}
-                              className={`w-16 rounded-lg border px-2 py-1.5 text-center outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100 ${broken ? "border-slate-200 bg-slate-50 text-slate-500" : "border-slate-300"}`} />
+                            <input type="number" min={0} value={cell(d, s)} readOnly={multi}
+                              onChange={e => { if (!multi) setCell(d, s, Number(e.target.value)); }}
+                              onClick={() => { if (multi) setEditKey(keyOf(d, s)); }}
+                              title={multi ? t("Кількість задана розбивкою — натисніть, щоб змінити") : undefined}
+                              className={`w-16 rounded-lg border px-2 py-1.5 text-center outline-none focus:border-red-500 focus:ring-2 focus:ring-red-100 ${multi ? "cursor-pointer border-slate-200 bg-slate-50 text-slate-500" : "border-slate-300"}`} />
                             {canBreakdown && (
                               <button onClick={() => setEditKey(keyOf(d, s))} title={t("Розбивка по посадах/статі")}
                                 className={`rounded-lg border p-1.5 transition ${broken ? "border-red-300 bg-red-50 text-red-600" : "border-slate-200 text-slate-400 hover:bg-slate-50 hover:text-slate-600"}`}>
@@ -173,15 +200,16 @@ export default function Orders() {
         <BreakdownModal day={editKey.split("-")[0]!} shift={editKey.split("-")[1]!} positions={facPositions} usesGender={usesGender}
           value={req[editKey] ?? []} fallbackTotal={grid[editKey.split("-")[0]!]?.[Number(editKey.split("-")[1]) - 1] ?? 0}
           onClose={() => setEditKey(null)}
-          onApply={(linesOut) => { setReq(prev => { const n = { ...prev }; if (linesOut.length) n[editKey] = linesOut; else delete n[editKey]; return n; }); setEditKey(null); }} />
+          onRemove={() => { removeBreakdown(editKey); setEditKey(null); }}
+          onApply={(linesOut) => { applyBreakdown(editKey, linesOut); setEditKey(null); }} />
       )}
     </>
   );
 }
 
-function BreakdownModal({ day, shift, positions, usesGender, value, fallbackTotal, onClose, onApply }: {
+function BreakdownModal({ day, shift, positions, usesGender, value, fallbackTotal, onClose, onApply, onRemove }: {
   day: string; shift: string; positions: FactoryPositionConf[]; usesGender: boolean; value: OrderRequirement[]; fallbackTotal: number;
-  onClose: () => void; onApply: (lines: OrderRequirement[]) => void;
+  onClose: () => void; onApply: (lines: OrderRequirement[]) => void; onRemove: () => void;
 }) {
   const t = useT();
   const [lines, setLines] = useState<OrderRequirement[]>(
@@ -226,7 +254,7 @@ function BreakdownModal({ day, shift, positions, usesGender, value, fallbackTota
           <Badge color="slate">{t("Разом")}: {total}</Badge>
         </div>
         <div className="flex justify-end gap-2 pt-1">
-          {value.length > 0 && <Button variant="secondary" onClick={() => onApply([])}>{t("Прибрати розбивку")}</Button>}
+          {value.length > 0 && <Button variant="secondary" onClick={onRemove}>{t("Прибрати розбивку")}</Button>}
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
           <Button onClick={() => onApply(clean())}>{t("Застосувати")}</Button>
         </div>

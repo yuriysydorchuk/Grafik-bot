@@ -2328,6 +2328,7 @@ const EN: Record<string, string> = {
   "К-сть": "Qty",
   "Додати рядок": "Add row",
   "Прибрати розбивку": "Remove breakdown",
+  "Кількість задана розбивкою — натисніть, щоб змінити": "The count comes from the breakdown — click to change",
   "Застосувати": "Apply",
   "Без посади": "No position",
   "ціль": "target",
