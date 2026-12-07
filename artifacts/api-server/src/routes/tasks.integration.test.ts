@@ -153,8 +153,8 @@ test("масові випадки згортаються в одну задач�
   await seedAdmin({ role: "owner", name: "Main", isMain: true });
   const [fa] = await db.insert(factoriesTable).values({ name: "SUSHI" }).returning();
   const [fb] = await db.insert(factoriesTable).values({ name: "SMALL" }).returning();
-  const ws = await db.insert(workersTable).values([...Array(7)].map((_, i) => ({ fullName: `W${i}`, factoryId: fa!.id, isActive: true }))).returning();
-  const small = await db.insert(workersTable).values([{ fullName: "S1", factoryId: fb!.id, isActive: true }, { fullName: "S2", factoryId: fb!.id, isActive: true }]).returning();
+  const ws = await db.insert(workersTable).values([...Array(7)].map((_, i) => ({ fullName: `W${i}`, factoryId: fa!.id, isActive: true, nationality: "ukraine" }))).returning();
+  const small = await db.insert(workersTable).values([{ fullName: "S1", factoryId: fb!.id, isActive: true, nationality: "ukraine" }, { fullName: "S2", factoryId: fb!.id, isActive: true, nationality: "ukraine" }]).returning();
   for (const w of [...ws, ...small]) await db.insert(workerLegalityTable).values({ workerId: w.id, stay: "illegal", work: "illegal", overall: "illegal", reasons: [], requiredMissing: ["stay_basis"], obligations: [], computedAt: new Date() });
   const st = await runAutoTasks(today);
   const all = await db.select().from(tasksTable);
@@ -218,8 +218,8 @@ test("«старі» працівники (додані до legacyBefore без
   await db.insert(taskAutoRulesTable).values({ code: "settings", enabled: true, params: { legacyBefore: today } });
   const [fa] = await db.insert(factoriesTable).values({ name: "SUSHI" }).returning();
   const yesterday = new Date(`${addDaysStr(today, -1)}T10:00:00Z`);
-  const [old] = await db.insert(workersTable).values({ fullName: "Old One", factoryId: fa!.id, isActive: true, createdAt: yesterday }).returning();
-  const [fresh] = await db.insert(workersTable).values({ fullName: "Fresh One", factoryId: fa!.id, isActive: true }).returning(); // createdAt = сьогодні ≥ legacyBefore
+  const [old] = await db.insert(workersTable).values({ fullName: "Old One", factoryId: fa!.id, isActive: true, nationality: "ukraine", createdAt: yesterday }).returning();
+  const [fresh] = await db.insert(workersTable).values({ fullName: "Fresh One", factoryId: fa!.id, isActive: true, nationality: "ukraine" }).returning(); // createdAt = сьогодні ≥ legacyBefore
   const [firedOld] = await db.insert(workersTable).values({ fullName: "Fired Old", factoryId: fa!.id, isActive: false, firedAt: new Date(`${addDaysStr(today, -10)}T10:00:00Z`), createdAt: yesterday }).returning();
   const [firedNew] = await db.insert(workersTable).values({ fullName: "Fired New", factoryId: fa!.id, isActive: false, firedAt: new Date(`${today}T10:00:00Z`), createdAt: yesterday }).returning();
   for (const w of [old, fresh]) await db.insert(workerLegalityTable).values({ workerId: w!.id, stay: "illegal", work: "illegal", overall: "illegal", reasons: [{ code: "contract_missing", axis: "contract" }], requiredMissing: ["stay_basis"], obligations: [], computedAt: new Date() });

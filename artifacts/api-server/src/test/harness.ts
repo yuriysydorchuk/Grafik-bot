@@ -20,7 +20,16 @@ import {
   hoursMonthExclusionsTable,
 } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import app from "../app.ts";
+import { createServer } from "node:http";
+import expressApp from "../app.ts";
+
+// Один HTTP-сервер на тестовий процес, привʼязаний САМЕ до 127.0.0.1. Для голого express-застосунку supertest
+// на кожен запит робить listen(0) на всіх адресах, а macOS дозволяє зайняти так порт, який інша локальна
+// програма (VS Code, Claude, Chrome) уже тримає на 127.0.0.1, — запит тоді летить їй і повертається чужим
+// «404 not found» на живому маршруті (07.12.2026: ~6 випадкових падінь на повний прогін, щоразу інші тести).
+const app = createServer(expressApp);
+await new Promise<void>(resolve => app.listen(0, "127.0.0.1", resolve));
+app.unref(); // не тримає процес після завершення тестів
 import { createToken, SESSION_COOKIE, invalidateRolesCache, hashPassword } from "../lib/auth.ts";
 import { DEFAULT_EXPENSE_CATS, invalidateExpenseCats } from "../services/bankClassify.ts";
 
