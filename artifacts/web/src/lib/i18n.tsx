@@ -4354,6 +4354,7 @@ const EN: Record<string, string> = {
   "Зарплата по фабриках": "Pay by factory",
   "Зарплата працівника в профілі — лише перегляд (години, ставка нетто, премії, потрачення, до виплати; без konto/готівки)": "Worker pay in profile — view only (hours, net rate, bonuses, deductions, payout; no konto/cash split)",
   "Запрошувати й звільняти працівників (лінк у бот, звільнення, виповідзення, повернення) — без решти редагування": "Invite and dismiss workers (bot link, dismissal, notice, rehire) — no other editing",
+  "Правити основні дані профілю (імʼя, друге імʼя, PESEL, стать, посада, фабрика, фірма) — без решти редагування": "Edit basic profile data (name, middle name, PESEL, gender, position, factory, company) — no other editing",
   "Залічки й потрачення — залічки, бадання, одяг (вносити, редагувати, передавати до виплати); без сводних": "Advances and deductions — advances, medical exams, clothing (enter, edit, mark paid); no svodni",
   "Примітка в профілі працівника — читати й писати (без решти закритого шару сводних)": "Note in the worker profile — read and write (without the rest of the restricted svodni layer)",
   "Затверджуйте графік по фабриці на сторінці «Графіки»": "Approve the schedule per factory on the Schedule page",

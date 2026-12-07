@@ -84,6 +84,10 @@ const WORKERS_RO = requireAnyCap("editData", "viewWorkers");
 // Життєвий цикл працівника без решти редагування (08.10.2026, офіс-менеджер): лінк-запрошення в бот,
 // звільнення, виповідзення, повернення. Залічки — окремий cap (без сводних/бадань).
 const LIFECYCLE = requireAnyCap("editData", "workerLifecycle");
+// Основні дані профілю без решти редагування (cap workerProfile, 07.12.2026): офіс-менеджер править імʼя,
+// PESEL, стать, посаду, фабрику й фірму своїх людей. Решта полів PATCH /workers/:id — лише editData.
+const PROFILE_RW = requireAnyCap("editData", "workerProfile");
+const PROFILE_ONLY_FIELDS: ReadonlySet<string> = new Set(["fullName", "middleName", "pesel", "gender", "positionId", "factoryId", "companyId"]);
 const ADV = requireAnyCap("editData", "advances");
 // Документи працівника: додавати/правити/завантажувати файл — editData АБО кадрові cap-и
 // (офіс-менеджер: workerDocs/legalization, 01.10.2026). Видалення лишається на RW.
@@ -577,10 +581,31 @@ async function journalWorkerChanges(workerId: number, before: Record<string, unk
   }
 }
 
-router.patch("/workers/:id", RW, async (req, res) => {
+router.patch("/workers/:id", PROFILE_RW, async (req, res) => {
   const id = Number(req.params.id);
   const { fullName, factoryId, companyId, positionId, gender, fixedShift, telegramId, workerCode, language, hourlyRate, isStudent, under26, selfTransport } = req.body ?? {};
   const [before] = await db.select().from(workersTable).where(eq(workersTable.id, id));
+  // Без editData (лише workerProfile) — тільки білий список полів; чуже поле не ігноруємо мовчки, а відмовляємо
+  // з назвою. Фабрику така роль міняє, але не прибирає, і не забирає людину з основної фабрики поза своїм
+  // доступом (людина у скоупі через додаткову фабрику) — як і «Перевести».
+  const patchAdmin = (req as AuthedRequest).admin!;
+  if (!hasCap(patchAdmin.role, patchAdmin.caps, "editData")) {
+    const extra = Object.keys(req.body ?? {}).filter(k => !PROFILE_ONLY_FIELDS.has(k));
+    if (extra.length) return fail(res, 403, `Ваша роль править лише основні дані профілю (імʼя, PESEL, стать, посада, фабрика, фірма). Недоступно: ${extra.join(", ")}`);
+    if (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim())) return fail(res, 400, "Імʼя не може бути порожнім");
+    for (const k of ["middleName", "pesel"] as const) {
+      const v = req.body?.[k];
+      if (v != null && typeof v !== "string") return fail(res, 400, `Невірне значення ${k}`);
+    }
+    // id — лише null або ціле > 0 (рядок "" чи масив не мають доходити до UPDATE)
+    for (const [k, v] of [["factoryId", factoryId], ["companyId", companyId], ["positionId", positionId]] as const) {
+      if (v != null && !(typeof v === "number" && Number.isInteger(v) && v > 0)) return fail(res, 400, `Невірне значення ${k}`);
+    }
+    if (factoryId !== undefined && before && (factoryId ?? null) !== before.factoryId) {
+      if (factoryId == null) return fail(res, 403, "Прибрати фабрику з профілю ваша роль не може — змініть на іншу або скористайтесь «Звільнити»");
+      if (patchAdmin.scope && before.factoryId != null && !factoryInScope(patchAdmin.scope, before.factoryId)) return fail(res, 403, "Основна фабрика працівника поза вашим доступом — змінити її не можна");
+    }
+  }
   const patch: any = {};
   if (fullName !== undefined) patch.fullName = String(fullName).trim();
   // точне написання в Gratyfikant nexo — живе лише в експорті naliczeń
@@ -1327,7 +1352,7 @@ router.put("/workers/:id/notify-hours", RW, async (req, res) => {
 
 // Посада людини на фабриці (#12 03.11.2026) без пропагації в сводну (для тих, хто без cap svodni; з нею веб
 // іде через /svodni/profile-apply {positionByFactory}). positionId null = як у профілі (рядок пари геть).
-router.put("/workers/:id/factory-position", RW, async (req, res) => {
+router.put("/workers/:id/factory-position", PROFILE_RW, async (req, res) => {
   const workerId = Number(req.params.id);
   const factoryId = Number(req.body?.factoryId);
   const raw = req.body?.positionId;

@@ -229,6 +229,8 @@ export default function WorkerDetail() {
   // viewWorkers-only (напр. бухгалтерія): бачить картку, інлайн-поля — нередаговані
   const canEdit = can(me, "editData");
   const canLifecycle = canEdit || can(me, "workerLifecycle"); // звільнити / виповідзення / відновити (офіс-менеджер)
+  // основні дані профілю (імʼя, PESEL, стать, посада, фабрика, фірма) — і без editData (cap workerProfile)
+  const canProfile = canEdit || can(me, "workerProfile");
   // телефон живе лише в анкеті → правка тим самим PUT, що й модалка анкети (cap workerDocs)
   const canEditPhone = can(me, "workerDocs");
   const phoneSave = useMutation({
@@ -307,8 +309,8 @@ export default function WorkerDetail() {
               ) : (
                 <span className="group inline-flex items-center gap-1.5">
                   <button className="text-left hover:text-sky-700" title={t("Клік — копіювати")} onClick={e => { if (e.detail <= 1) void copyText(w.fullName, t); }}
-                    onDoubleClick={() => { if (canEdit) { setNameDraft(w.fullName); setRenaming(true); } }}>{w.fullName}</button>
-                  {canEdit && (
+                    onDoubleClick={() => { if (canProfile) { setNameDraft(w.fullName); setRenaming(true); } }}>{w.fullName}</button>
+                  {canProfile && (
                     <button onClick={() => { setNameDraft(w.fullName); setRenaming(true); }} title={t("Перейменувати")} aria-label={t("Перейменувати")}
                       className="rounded p-0.5 text-slate-300 opacity-0 transition hover:text-red-600 focus:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
                       <Pencil className="h-3.5 w-3.5" />
@@ -318,8 +320,8 @@ export default function WorkerDetail() {
               )}
               <NatFlag value={w.nationality} className="cursor-default text-lg" />
               <span className={`text-lg font-semibold ${genderClass(w.gender)} ${peselCheck(w.pesel, null, w.gender).genderMismatch ? "rounded bg-red-100 ring-1 ring-red-400" : ""}`} title={t("Стать")}>
-                <select value={w.gender ?? ""} onChange={e => wpatch.mutate({ gender: e.target.value || null })}
-                  className="w-6 cursor-pointer appearance-none border-0 bg-transparent text-center font-semibold focus:outline-none">
+                <select value={w.gender ?? ""} onChange={e => wpatch.mutate({ gender: e.target.value || null })} disabled={!canProfile}
+                  className="w-6 cursor-pointer appearance-none border-0 bg-transparent text-center font-semibold focus:outline-none disabled:cursor-default disabled:opacity-100">
                   <option value="">—</option>
                   <option value="male">{genderIcon("male")}</option>
                   <option value="female">{genderIcon("female")}</option>
@@ -359,13 +361,13 @@ export default function WorkerDetail() {
               {w.workerCode && <span className="font-mono">{w.workerCode}</span>}
               {w.positionName && <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${badgeClass(w.positionColor ?? "slate")}`}><span className={`h-1.5 w-1.5 rounded-full ${dotClass(w.positionColor ?? "slate")}`} />{w.positionName}</span>}
               <InlineBadgeSelect value={w.companyId != null ? String(w.companyId) : ""} color="blue" none={t("— без фірми —")}
-                onChange={v => wpatch.mutate({ companyId: v ? Number(v) : null })}
+                onChange={v => wpatch.mutate({ companyId: v ? Number(v) : null })} disabled={!canProfile} fallback={w.companyName}
                 options={companies.map(c => ({ value: String(c.id), label: c.name }))} />
               <InlineBadgeSelect value={w.factoryId != null ? String(w.factoryId) : ""} color="red" none={t("— без фабрики —")}
-                onChange={v => wpatch.mutate({ factoryId: v ? Number(v) : null })}
+                onChange={v => wpatch.mutate({ factoryId: v ? Number(v) : null })} disabled={!canProfile} fallback={w.factoryName} allowNone={canEdit}
                 options={factories.map(f => ({ value: String(f.id), label: f.name }))} />
               {/* профіль без фабрики: призначити може й роль без права редагування (workerLifecycle), скоуп-адмін — зі своїх фабрик (#20) */}
-              {w.isActive && w.factoryId == null && canLifecycle && !canEdit && (
+              {w.isActive && w.factoryId == null && canLifecycle && !canProfile && (
                 <select value="" onChange={e => { const v = Number(e.target.value); if (v) assignFactory.mutate(v); }} disabled={assignFactory.isPending}
                   className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800" title={t("У профілю немає фабрики — призначте, щоб людину можна було оформити")}>
                   <option value="">{t("Призначити фабрику…")}</option>
@@ -397,10 +399,10 @@ export default function WorkerDetail() {
             <InfoRow icon={Briefcase} label={(w.positionsByFactory?.length ?? 0) > 1 ? t("Посада (основна)") : t("Посада")}>
               <InlineSelect value={w.positionId != null ? String(w.positionId) : ""}
                 onChange={v => { const p = v ? Number(v) : null; if (p != null && !Number.isFinite(p)) return; if (requestChange) requestChange({ positionId: p }, t("Посада")); else wpatch.mutate({ positionId: p }); }}
-                options={posOptions} disabled={!canEdit} />
+                options={posOptions} disabled={!canProfile} />
             </InfoRow>
             <FactoryPositionRows workerId={w.id} mainFactoryId={w.factoryId ?? null} profilePositionId={w.positionId ?? null} rows={w.positionsByFactory ?? []}
-              factories={factories} positions={positions} canEdit={canEdit} onRequest={requestChange} />
+              factories={factories} positions={positions} canEdit={canProfile} onRequest={requestChange} />
             <InfoRow icon={CalendarCheck} label={t("Закріплена зміна")}>
               {/* чергування тиждень через тиждень (23.10.2026): друга зміна + «цього тижня — N»; якір ставить сервер
                   (увімкнули → цього тижня закріплена, наступного друга); ⇄ міняє їх місцями, не чіпаючи якір */}
@@ -443,16 +445,17 @@ export default function WorkerDetail() {
           <InfoGroup title={t("Особисте")}>
             <BirthDateRow workerId={w.id} birthDate={w.birthDate ?? null} pesel={w.pesel ?? null} under26Fallback={w.under26 ?? null} onRequest={requestChange} canEdit={canEdit} />
             {/* Порожні PESEL/друге ім'я — не показуємо рядок (менше інфи в профілі);
-                заповнити все одно можна через «Редагувати» (WorkerModal). */}
-            {w.pesel && (
+                заповнити все одно можна через «Редагувати» (WorkerModal). Роль лише з workerProfile модалки
+                не має — їй порожній PESEL показуємо, щоб було куди вписати. */}
+            {(w.pesel || (canProfile && !canEdit)) && (
               <InfoRow icon={KeyRound} label="PESEL">
-                <InlineText value={w.pesel} placeholder={t("вказати")} width="w-32" onSave={v => wpatch.mutate({ pesel: v.trim() || null })} disabled={!canEdit} />
+                <InlineText value={w.pesel ?? ""} placeholder={t("вказати")} width="w-32" onSave={v => wpatch.mutate({ pesel: v.trim() || null })} disabled={!canProfile} />
                 {peselCheck(w.pesel, null, null).invalid && <span className="rounded bg-red-100 px-1 text-[10px] font-semibold text-red-700 ring-1 ring-red-300">{t("Невалідний PESEL (контрольна сума)")}</span>}
               </InfoRow>
             )}
-            {w.middleName && (
+            {(w.middleName || (canProfile && !canEdit)) && (
               <InfoRow icon={IdCard} label={t("Друге ім'я")}>
-                <InlineText value={w.middleName} placeholder={t("необов'язково")} width="w-32" onSave={v => wpatch.mutate({ middleName: v.trim() || null })} disabled={!canEdit} />
+                <InlineText value={w.middleName ?? ""} placeholder={t("необов'язково")} width="w-32" onSave={v => wpatch.mutate({ middleName: v.trim() || null })} disabled={!canProfile} />
               </InfoRow>
             )}
             <LegalStatusRow workerId={w.id} legalStatus={(w.legalStatus as LegalStatus | null) ?? null} onRequest={requestChange} />
@@ -881,13 +884,18 @@ function InlineSelect({ value, options, onChange, none = "—", disabled }: { va
 // шапці-ідентичності лишались редаговані, не дублюючись ще й рядком у
 // «Робота» нижче (власник 03.09.2026: бейдж уже показує значення, другий
 // рядок з тим самим — зайвий).
-function InlineBadgeSelect({ value, options, onChange, color, none }: {
-  value: string; options: { value: string; label: string }[]; onChange: (v: string) => void; color: "blue" | "red" | "slate"; none: string;
+function InlineBadgeSelect({ value, options, onChange, color, none, disabled, fallback, allowNone = true }: {
+  value: string; options: { value: string; label: string }[]; onChange: (v: string) => void; color: "blue" | "red" | "slate"; none: string; disabled?: boolean; fallback?: string | null; allowNone?: boolean;
 }) {
+  // значення поза списком (фабрика поза скоупом адміна) — показуємо назвою, а не «без фабрики»
+  const missing = !!value && !options.some(o => o.value === value);
+  // без права правки — той самий бейдж, але не список: щоб вибір не закінчувався відмовою сервера
+  if (disabled) return <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeClass(color)}`}>{options.find(o => o.value === value)?.label ?? (value && fallback ? fallback : none)}</span>;
   return (
     <select value={value} onChange={e => onChange(e.target.value)}
       className={`rounded-full border-0 px-2 py-0.5 text-xs font-medium ${badgeClass(color)} cursor-pointer focus:outline-none focus:ring-2 focus:ring-red-300`}>
-      <option value="">{none}</option>
+      {(allowNone || !value) && <option value="">{none}</option>}
+      {missing && <option value={value}>{fallback ?? value}</option>}
       {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
     </select>
   );

@@ -4,6 +4,7 @@ import request from "supertest";
 import { app, hasTestDb, resetDb, seedAdmin, seedRole, closeDb, db, adminsTable, factoriesTable, workersTable, svodniRowsTable, advanceRequestsTable, contractsTable, rolesTable } from "../test/harness.ts";
 import { workerFactoriesTable, tasksTable, workerBadaniaTable, clothingStockTable, clothingItemsTable, scheduleWeeksTable, scheduleEntriesTable, hoursDisputesTable, absenceRequestsTable, penaltiesTable, svodniLocksTable, workerChangesTable } from "@workspace/db";
 import { invalidateRolesCache } from "../lib/auth";
+import { positionsTable, companiesTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 
 // Роль «Офіс-менеджер» (01.10.2026): скоуп міст/фабрик на адміні («заборонено, поки не
@@ -494,4 +495,80 @@ test("сводна зі скоупом: рядки/вкладки/локи ли�
   const all = await request(app).get(`/api/svodni?month=${M}`).set("Cookie", main.cookie);
   assert.deepEqual(all.body.cities, ["Лодзь", "Познань"]);
   assert.equal(all.body.rows.length, 2);
+});
+
+// 07.12.2026: cap workerProfile — основні дані профілю без editData (офіс-менеджер у своєму скоупі)
+test("workerProfile: імʼя/PESEL/стать/посада/фірма/фабрика своєї людини — так; інші поля, чужа людина, чужа фабрика — ні", opts, async () => {
+  const { om, wPoz, wLodz, poz, lodz } = await world();
+  const patch = (id: number, body: Record<string, unknown>) => request(app).patch(`/api/workers/${id}`).set("Cookie", om.cookie).set(H).send(body);
+  const row = async (id: number) => (await db.select().from(workersTable).where(eq(workersTable.id, id)))[0]!;
+  // без права — як і раніше 403
+  assert.equal((await patch(wPoz.id, { gender: "female" })).status, 403);
+  await db.update(rolesTable).set({ caps: [...OM_CAPS, "workerProfile"] }).where(eq(rolesTable.key, "office_manager"));
+  invalidateRolesCache();
+
+  const [pos] = await db.insert(positionsTable).values({ name: "Pakowacz" }).returning();
+  const [co] = await db.insert(companiesTable).values({ name: "ESO" }).returning();
+  const basic = await patch(wPoz.id, { fullName: " Anna Nowa ", middleName: "Maria", pesel: "44051401359", gender: "female", positionId: pos!.id, companyId: co!.id });
+  assert.equal(basic.status, 200, JSON.stringify(basic.body));
+  let w = await row(wPoz.id);
+  assert.deepEqual([w.fullName, w.middleName, w.pesel, w.gender, w.positionId, w.companyId], ["Anna Nowa", "Maria", "44051401359", "female", pos!.id, co!.id]);
+  // зміни лягають у журнал профілю, як і в editData
+  const journal = await db.select().from(workerChangesTable).where(eq(workerChangesTable.workerId, wPoz.id));
+  assert.ok(journal.some(j => j.field === "positionId" && j.adminId === om.adminId), "зміна посади в журналі");
+
+  // поле поза білим списком — 403 з назвою, і нічого з запиту не записано (навіть дозволене поле поруч)
+  const extra = await patch(wPoz.id, { fullName: "Hacked Name", telegramId: "12345", nationality: "ukraine" });
+  assert.equal(extra.status, 403);
+  assert.match(extra.body.error, /telegramId, nationality/);
+  w = await row(wPoz.id);
+  assert.deepEqual([w.fullName, w.telegramId, w.nationality], ["Anna Nowa", null, null]);
+  for (const body of [{ hourlyRate: 40 }, { legalStatus: "student" }, { birthDate: "2000-01-01" }, { fixedShift: "1" }, { workerCode: "777" }, { note: "x" }]) {
+    assert.equal((await patch(wPoz.id, body)).status, 403, JSON.stringify(body));
+  }
+  assert.equal((await patch(wPoz.id, { fullName: "  " })).status, 400);
+  assert.equal((await patch(wPoz.id, { pesel: "123" })).status, 400);
+  // типи: обʼєкт замість рядка, рядок/масив замість id — 400, а не запис чи 500
+  for (const body of [{ fullName: { a: 1 } }, { middleName: ["x"] }, { factoryId: "" }, { factoryId: String(poz.id) }, { companyId: [co!.id] }, { positionId: 0 }]) {
+    assert.equal((await patch(wPoz.id, body)).status, 400, JSON.stringify(body));
+  }
+
+  // чужа людина — скоуп-гейт
+  assert.equal((await patch(wLodz.id, { gender: "male" })).status, 403);
+  // фабрика: на іншу свого міста — так; на чужу — ні; прибрати — ні
+  const [poz2] = await db.insert(factoriesTable).values({ name: "POZ FAB 2", city: "Познань" }).returning();
+  assert.equal((await patch(wPoz.id, { factoryId: lodz.id })).status, 403);
+  assert.equal((await patch(wPoz.id, { factoryId: null })).status, 403);
+  assert.equal((await row(wPoz.id)).factoryId, poz.id);
+  const moved = await patch(wPoz.id, { factoryId: poz2!.id });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal((await row(wPoz.id)).factoryId, poz2!.id);
+
+  // людина у скоупі лише через додаткову фабрику: дані править, основну (чужу) фабрику не забирає
+  const [shared] = await db.insert(workersTable).values({ fullName: "Shared Two", factoryId: lodz.id }).returning();
+  await db.insert(workerFactoriesTable).values({ workerId: shared!.id, factoryId: poz.id });
+  assert.equal((await patch(shared!.id, { gender: "male" })).status, 200);
+  const steal = await patch(shared!.id, { factoryId: poz.id });
+  assert.equal(steal.status, 403);
+  assert.equal((await row(shared!.id)).factoryId, lodz.id);
+
+  // посада по фабриці — своя фабрика так, чужа ні
+  const fp = (factoryId: number) => request(app).put(`/api/workers/${shared!.id}/factory-position`).set("Cookie", om.cookie).set(H).send({ factoryId, positionId: pos!.id });
+  assert.equal((await fp(poz.id)).status, 200);
+  assert.equal((await fp(lodz.id)).status, 403);
+});
+
+test("workerProfile без скоупу: ті самі поля, решта — 403; editData не обмежується", opts, async () => {
+  const { main, wPoz, lodz } = await world();
+  await seedRole("profile_only", ["viewWorkers", "workerProfile"], ["/workers"]);
+  const po = await seedAdmin({ role: "profile_only", name: "Profile Only" });
+  const patch = (cookie: string, body: Record<string, unknown>) => request(app).patch(`/api/workers/${wPoz.id}`).set("Cookie", cookie).set(H).send(body);
+  assert.equal((await patch(po.cookie, { factoryId: lodz.id })).status, 200);
+  assert.equal((await patch(po.cookie, { factoryId: null })).status, 403);
+  assert.equal((await patch(po.cookie, { nationality: "ukraine" })).status, 403);
+  // головний (owner) — без обмежень, як і раніше
+  const full = await patch(main.cookie, { nationality: "ukraine", factoryId: null });
+  assert.equal(full.status, 200, JSON.stringify(full.body));
+  const [w] = await db.select().from(workersTable).where(eq(workersTable.id, wPoz.id));
+  assert.deepEqual([w!.nationality, w!.factoryId], ["ukraine", null]);
 });
