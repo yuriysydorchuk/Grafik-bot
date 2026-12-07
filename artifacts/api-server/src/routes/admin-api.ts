@@ -38,7 +38,7 @@ import { loadWeekShiftOverrides, loadDateShiftOverrides, loadDatesShiftOverrides
 import { hashPassword } from "../lib/auth";
 import { workerFileDownloadName, contentDisposition } from "../lib/downloadName";
 import { parseKzis, KZIS_CODES, KZIS_VERSION } from "../lib/kzis";
-import { scopeGate, workerInScopeSql, factoryInScope, factoryInScopeSql, factoriesOutsideScope, type AdminScope } from "../lib/scope";
+import { scopeGate, workerInScopeSql, factoryInScope, factoryInScopeSql, factoriesOutsideScope, svodniCityAllowed, type AdminScope } from "../lib/scope";
 import { calcPayroll, round2, DEFAULT_RATES, type FinanceRates } from "../lib/payroll";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, deleteStoredFile, sniffDocMime, compressUploadImage } from "../lib/uploads";
 import { fixedShiftForWeek, mondayOf } from "../lib/fixedShift";
@@ -2775,6 +2775,9 @@ router.post("/factories", RW, async (req, res) => {
   if (req.body?.schedulerAdminId !== undefined) values.schedulerAdminId = req.body.schedulerAdminId ? Number(req.body.schedulerAdminId) : null;
   if (req.body?.isOffice !== undefined) values.isOffice = !!req.body.isOffice;
   if (req.body?.city !== undefined) values.city = canonCity(req.body.city); // не String(null)="null"
+  // скоуп-адмін додає фабрику лише у своєму місті (звіряємо те, що запишемо: у доступ вона входить через місто)
+  const scope = scopeOf(req);
+  if (scope && !svodniCityAllowed(scope, values.city)) return fail(res, 403, "Нову фабрику можна додати лише у своєму місті — вкажіть місто зі свого доступу");
   applyFactoryAddr(req.body, values);
   if (req.body?.fuelCommute !== undefined) values.fuelCommute = !!req.body.fuelCommute;
   if (req.body?.paidTransport !== undefined) values.paidTransport = !!req.body.paidTransport;
@@ -2787,7 +2790,11 @@ router.post("/factories", RW, async (req, res) => {
       if (nip && nip.length !== 10) return fail(res, 400, "NIP — 10 цифр");
       values.clientNip = nip || null;
     }
-    if (req.body?.pnlLabel !== undefined) values.pnlLabel = String(req.body.pnlLabel ?? "").trim() || null;
+    // підпис у P&L зливає дохід і собівартість по всій компанії — скоуп-адмін його не задає (рішення власника 07.12.2026)
+    if (req.body?.pnlLabel !== undefined) {
+      if (scopeOf(req)) return fail(res, 403, "Підпис клієнта в P&L задає адміністратор без обмеження по містах");
+      values.pnlLabel = String(req.body.pnlLabel ?? "").trim() || null;
+    }
   }
   if (canFactoryRates(req)) {
     if (invoiceRate !== undefined) values.invoiceRate = parseRate(invoiceRate);
@@ -2873,6 +2880,14 @@ router.patch("/factories/:id", RW, async (req, res) => {
   }
   if (companyId !== undefined) patch.companyId = companyId ?? null;
   if (req.body?.city !== undefined) patch.city = canonCity(req.body.city); // не String(null)="null"
+  // скоуп-адмін: місто фабрики міняється лише на місто зі свого доступу (інакше фабрика «виїхала» б
+  // з його скоупу або в чуже місто); форма шле місто завжди — незмінене значення проходить
+  const scope = scopeOf(req);
+  if (scope && patch.city !== undefined) {
+    const [cur] = await db.select({ city: factoriesTable.city }).from(factoriesTable).where(eq(factoriesTable.id, id));
+    if (!cur) return fail(res, 404, "Не знайдено");
+    if ((cur.city ?? null) !== patch.city && !svodniCityAllowed(scope, patch.city)) return fail(res, 403, "Місто фабрики можна змінити лише на місто зі свого доступу");
+  }
   applyFactoryAddr(req.body, patch);
   if (req.body?.fuelCommute !== undefined) patch.fuelCommute = !!req.body.fuelCommute;
   if (req.body?.paidTransport !== undefined) patch.paidTransport = !!req.body.paidTransport;
@@ -2887,7 +2902,10 @@ router.patch("/factories/:id", RW, async (req, res) => {
       if (nip && nip.length !== 10) return fail(res, 400, "NIP — 10 цифр");
       patch.clientNip = nip || null;
     }
-    if (req.body?.pnlLabel !== undefined) patch.pnlLabel = String(req.body.pnlLabel ?? "").trim() || null;
+    if (req.body?.pnlLabel !== undefined) {
+      if (scopeOf(req)) return fail(res, 403, "Підпис клієнта в P&L задає адміністратор без обмеження по містах");
+      patch.pnlLabel = String(req.body.pnlLabel ?? "").trim() || null;
+    }
   }
   if (canFactoryRates(req)) {
     if (invoiceRate !== undefined) patch.invoiceRate = parseRate(invoiceRate);
@@ -3918,10 +3936,21 @@ router.post("/schedule/email", RW, async (req, res) => {
 
 // Email templates — глобальний список шаблонів листа з графіком (таблиця email_templates).
 // Кожен отримувач фабрики може мати свій; isDefault — для отримувачів без шаблону.
-router.get("/email-templates", RW, async (_req, res) => {
+// Адмін з доступом по містах править лише СВОЇ не стандартні шаблони (lib/scope.ts `ownEmailTemplate`);
+// `editable` — та сама умова для інтерфейсу.
+router.get("/email-templates", RW, async (req, res) => {
   const { listEmailTemplates, SCHEDULE_EMAIL_DEFAULTS } = await import("../services/email");
-  ok(res, { templates: await listEmailTemplates(), defaults: SCHEDULE_EMAIL_DEFAULTS });
+  const a = (req as AuthedRequest).admin!, me = a.adminId;
+  const ownOnly = !!scopeOf(req), canOwn = a.pages.includes("/settings");
+  const templates = (await listEmailTemplates()).map(tp => ({ ...tp, mine: tp.createdByAdminId === me, editable: !ownOnly || (canOwn && tp.createdByAdminId === me && !tp.isDefault) }));
+  ok(res, { templates, defaults: SCHEDULE_EMAIL_DEFAULTS });
 });
+
+// Умова рядка для зміни/видалення: скоуп-адмін — лише свій не стандартний шаблон. Те саме звіряє scopeGate
+// (`ownEmailTemplate`), але умова в самому запиті закриває гонку з «зробити стандартним» (ревʼю codex 07.12.2026).
+const templateWriteCond = (req: any, id: number) => scopeOf(req)
+  ? and(eq(emailTemplatesTable.id, id), eq(emailTemplatesTable.createdByAdminId, (req as AuthedRequest).admin!.adminId), eq(emailTemplatesTable.isDefault, false))
+  : eq(emailTemplatesTable.id, id);
 
 type TemplateInput = { name: string; subject: string; body: string };
 // null = невалідно (причина у другому елементі)
@@ -3938,7 +3967,7 @@ router.post("/email-templates", RW, async (req, res) => {
   const [c, err] = cleanTemplateBody(req.body);
   if (!c) return fail(res, 400, err);
   await (await import("../services/email")).ensureDefaultTemplate();
-  const [row] = await db.insert(emailTemplatesTable).values(c).returning();
+  const [row] = await db.insert(emailTemplatesTable).values({ ...c, createdByAdminId: (req as AuthedRequest).admin!.adminId }).returning();
   ok(res, row);
 });
 
@@ -3947,7 +3976,7 @@ router.put("/email-templates/:id", RW, async (req, res) => {
   const [c, err] = cleanTemplateBody(req.body);
   if (!c) return fail(res, 400, err);
   const [row] = await db.update(emailTemplatesTable).set({ ...c, updatedAt: new Date() })
-    .where(eq(emailTemplatesTable.id, id)).returning();
+    .where(templateWriteCond(req, id)).returning();
   if (!row) return fail(res, 404, "Не знайдено");
   ok(res, row);
 });
@@ -3970,7 +3999,8 @@ router.delete("/email-templates/:id", RW, async (req, res) => {
   const row = (await db.select().from(emailTemplatesTable).where(eq(emailTemplatesTable.id, id)))[0];
   if (!row) return fail(res, 404, "Не знайдено");
   if (row.isDefault) return fail(res, 400, "Стандартний шаблон видалити не можна — спершу зробіть стандартним інший");
-  await db.delete(emailTemplatesTable).where(eq(emailTemplatesTable.id, id));
+  const gone = await db.delete(emailTemplatesTable).where(and(templateWriteCond(req, id), eq(emailTemplatesTable.isDefault, false))).returning({ id: emailTemplatesTable.id });
+  if (!gone.length) return fail(res, 409, "Шаблон щойно змінили — оновіть сторінку");
   ok(res, {});
 });
 

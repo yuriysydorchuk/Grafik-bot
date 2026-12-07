@@ -331,6 +331,7 @@ router.post("/cost-invoices/drive-month", async (req, res) => {
   const month = validMonth(req.body?.month) ? String(req.body.month) : null;
   if (!month) return fail(res, 400, "month=YYYY-MM required");
   const r = await archiveInvoicesToDrive({ month, relocate: true, dryRun: req.query.dry === "1" });
+  if (r.disabled) return fail(res, 409, r.errors[0]!);
   if (r.alreadyRunning) return fail(res, 409, "Архів уже виконується у фоні — спробуй за хвилину");
   ok(res, r);
 });
@@ -342,6 +343,7 @@ router.post("/cost-invoices/ksef/:id/drive", async (req, res) => {
   const [row] = await db.select().from(ksefInvoicesTable).where(eq(ksefInvoicesTable.id, id));
   if (!row) return fail(res, 404, "not found");
   const r = await archiveInvoicesToDrive({ ksefIds: [id], force: true });
+  if (r.disabled) return fail(res, 409, r.errors[0]!);
   if (r.alreadyRunning) return fail(res, 409, "Архів уже виконується у фоні — спробуй за хвилину");
   if (r.errors.length) return fail(res, 502, r.errors[0]!);
   const [updated] = await db.select().from(ksefInvoicesTable).where(eq(ksefInvoicesTable.id, id));
@@ -353,6 +355,7 @@ router.post("/cost-invoices/:id/drive", async (req, res) => {
   const [row] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, id));
   if (!row) return fail(res, 404, "not found");
   const r = await archiveInvoicesToDrive({ localIds: [id], force: true, skipKsef: true });
+  if (r.disabled) return fail(res, 409, r.errors[0]!);
   if (r.alreadyRunning) return fail(res, 409, "Архів уже виконується у фоні — спробуй за хвилину");
   const [updated] = await db.select().from(invoicesTable).where(eq(invoicesTable.id, id));
   ok(res, { driveFileId: updated?.driveFileId ?? null, driveError: updated?.driveError ?? null });

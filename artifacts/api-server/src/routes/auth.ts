@@ -204,7 +204,7 @@ router.get("/auth/me", authRequired, async (req: AuthedRequest, res) => {
     lang: await webLangOf(admin),
     prefs: admin.webPrefs ?? {},
     // доступ по містах/фабриках (null = усе) і ролі для делегованих запрошень — lib/scope.ts
-    scope: req.admin!.scope ? { cities: req.admin!.scope.cities, factoryIds: req.admin!.scope.factoryIds } : null,
+    scope: req.admin!.scope ? { cities: req.admin!.scope.cities, cityNames: req.admin!.scope.cityNames, factoryIds: req.admin!.scope.factoryIds } : null,
     canInviteRoles: req.admin!.canInviteRoles,
     buildVersion: process.env.APP_VERSION ?? "dev",
     // запис екрана вкладки (services/screenReplay.ts): усі, крім головного адміна — він записи дивиться

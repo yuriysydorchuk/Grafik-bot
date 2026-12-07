@@ -124,6 +124,7 @@ router.post("/ksef/invoices/:id/drive", async (req, res) => {
   const [inv] = await db.select().from(ksefInvoicesTable).where(eq(ksefInvoicesTable.id, id));
   if (!inv) return fail(res, 404, "not found");
   const r = await archiveInvoicesToDrive({ ksefIds: [id], force: true });
+  if (r.disabled) return fail(res, 409, r.errors[0]!);
   if (r.alreadyRunning) return fail(res, 409, "Архів уже виконується у фоні — спробуй за хвилину");
   if (r.errors.length) return fail(res, 502, r.errors[0]!);
   const [updated] = await db.select().from(ksefInvoicesTable).where(eq(ksefInvoicesTable.id, id));
@@ -143,6 +144,7 @@ router.post("/ksef/drive-month", async (req, res) => {
     .map(r => r.id);
   if (!ids.length) return ok(res, { processed: 0, uploaded: 0, failed: 0, moved: 0, errors: [] });
   const r = await archiveInvoicesToDrive({ ksefIds: ids, relocate: true, dryRun: req.query.dry === "1" });
+  if (r.disabled) return fail(res, 409, r.errors[0]!);
   if (r.alreadyRunning) return fail(res, 409, "Архів уже виконується у фоні — спробуй за хвилину");
   ok(res, r);
 });

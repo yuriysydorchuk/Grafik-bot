@@ -25,17 +25,19 @@ import { FeedbackSettings } from "./FeedbackSettings";
 import { canAccessPage } from "../lib/roles";
 
 type TabId = "general" | "companies" | "factories" | "positions" | "documents" | "legalRules" | "pracaGov" | "tasks" | "funnels" | "email" | "gratyfikant" | "feedback" | "users";
-const TABS: { id: TabId; label: string; show: (me: Me) => boolean }[] = [
+// scoped — вкладка працює для адміна з доступом по містах/фабриках (lib/scope.ts SCOPE_RULES); решту такому
+// адміну не показуємо: їхні ендпойнти для скоупу закриті (403 на кожен запит)
+const TABS: { id: TabId; label: string; show: (me: Me) => boolean; scoped?: boolean }[] = [
   { id: "general", label: "Фінанси / ставки", show: m => can(m, "viewFinance") },
   { id: "companies", label: "Фірми", show: m => can(m, "editData") },
-  { id: "factories", label: "Фабрики", show: m => can(m, "editData") },
-  { id: "positions", label: "Посади", show: m => can(m, "editData") },
+  { id: "factories", label: "Фабрики", show: m => can(m, "editData"), scoped: true },
+  { id: "positions", label: "Посади", show: m => can(m, "editData"), scoped: true },
   { id: "documents", label: "Документи", show: m => can(m, "editData") },
   { id: "legalRules", label: "Правила легальності", show: m => can(m, "legalization") },
   { id: "pracaGov", label: "praca.gov.pl", show: m => can(m, "legalization") },
   { id: "tasks", label: "Задачі", show: m => canAccessPage(m, "/tasks") },
   { id: "funnels", label: "Воронки рекрутації", show: m => can(m, "editData") },
-  { id: "email", label: "Email-шаблони", show: m => can(m, "editData") },
+  { id: "email", label: "Email-шаблони", show: m => can(m, "editData"), scoped: true },
   { id: "gratyfikant", label: "Gratyfikant", show: m => can(m, "svodniSensitive") },
   { id: "feedback", label: "Зголошення", show: m => m.isMain },
   { id: "users", label: "Користувачі та ролі", show: m => m.isMain },
@@ -44,10 +46,10 @@ const TABS: { id: TabId; label: string; show: (me: Me) => boolean }[] = [
 export default function Settings() {
   const t = useT();
   const me = useMe();
-  const tabs = me ? TABS.filter(tab => tab.show(me)) : [];
+  const tabs = me ? TABS.filter(tab => tab.show(me) && (!me.scope || tab.scoped)) : [];
   // ?tab=… — дип-лінк із загального пошуку (Ctrl+K «Налаштування → …»)
   const [tab, setTab] = useState<TabId>(() => (new URLSearchParams(window.location.search).get("tab") as TabId | null) || tabs[0]?.id || "factories");
-  const active = tabs.some(t => t.id === tab) ? tab : (tabs[0]?.id ?? "factories");
+  const active = tabs.some(t => t.id === tab) ? tab : tabs[0]?.id; // жодної доступної вкладки — нічого не рендеримо
 
   return (
     <>
@@ -66,6 +68,7 @@ export default function Settings() {
         ))}
       </div>
 
+      {me && !tabs.length && <Empty>{t("Немає доступних розділів налаштувань")}</Empty>}
       {active === "general" && <div className="space-y-4"><FinanceRates /><SvodniMinRates /></div>}
       {active === "companies" && <CompaniesSettings />}
       {active === "factories" && <Factories />}
@@ -74,7 +77,7 @@ export default function Settings() {
       {active === "legalRules" && <LegalRulesSettings />}
       {active === "pracaGov" && <PracaGovSettings />}
       {active === "funnels" && <FunnelsSettings />}
-      {active === "email" && <><EmailTemplatesSettings /><TerminationEmailSettings /></>}
+      {active === "email" && <><EmailTemplatesSettings />{!me?.scope && <TerminationEmailSettings />}</>}
       {active === "gratyfikant" && <GratyfikantSettings />}
       {active === "tasks" && <TasksSettings />}
       {active === "feedback" && <FeedbackSettings />}
@@ -541,7 +544,9 @@ function PositionsSettings() {
   const create = useMutation({ mutationFn: () => post("/positions", { name: name.trim(), color }), onSuccess: () => { setName(""); inv(); toast.success(t("Додано")); }, onError: (e: any) => toast.error(e.message) });
   const upd = useMutation({ mutationFn: (v: { id: number; patch: any }) => patch(`/positions/${v.id}`, v.patch), onSuccess: inv, onError: (e: any) => toast.error(e.message) });
   const remove = useMutation({ mutationFn: (id: number) => del(`/positions/${id}`), onSuccess: () => { inv(); toast.success(t("Видалено")); }, onError: (e: any) => toast.error(e.message) });
+  const scoped = !!useMe()?.scope; // доступ по містах: лише посади своїх фабрик; спільний довідник не править
   if (isLoading) return <Spinner />;
+  if (scoped) return <FactoryPositionsCard positions={positions} />;
   return (
     <div className="space-y-4">
     <FactoryPositionsCard positions={positions} />
@@ -576,7 +581,7 @@ function FactoryPositionsCard({ positions }: { positions: Position[] }) {
   const { data: factories = [] } = useQuery<Factory[]>({ queryKey: ["factories"], queryFn: () => get("/factories") });
   const [factoryId, setFactoryId] = useState<string>(() => { try { return localStorage.getItem("settings.facpos.factory") ?? ""; } catch { return ""; } });
   const pick = (v: string) => { setFactoryId(v); try { localStorage.setItem("settings.facpos.factory", v); } catch { /* ignore */ } };
-  const fid = Number(factoryId) || null;
+  const fid = factories.some(f => f.id === Number(factoryId)) ? Number(factoryId) : null; // запамʼятана фабрика мусить бути в моєму списку
   const key = ["factory-positions", fid];
   const { data: rows = [], isLoading } = useQuery<FacPosRow[]>({ queryKey: key, queryFn: () => get(`/factories/${fid}/positions`), enabled: !!fid });
   const inv = () => { qc.invalidateQueries({ queryKey: key }); qc.invalidateQueries({ queryKey: ["factories"] }); };
@@ -677,6 +682,7 @@ function EmailTemplatesSettings() {
   const t = useT();
   const qc = useQueryClient();
   const confirm = useConfirm();
+  const me = useMe();
   const { data, isLoading } = useQuery<{ templates: EmailTemplate[]; defaults: EmailTpl }>({
     queryKey: ["email-templates"], queryFn: () => get("/email-templates"),
   });
@@ -714,6 +720,8 @@ function EmailTemplatesSettings() {
 
   if (isLoading || !data) return <Spinner />;
   const current = typeof selId === "number" ? templates.find(x => x.id === selId) : undefined;
+  const scoped = !!me?.scope;                       // доступ по містах: правити можна лише власні шаблони
+  const locked = !!current && current.editable === false;
   return (
     <div className="flex max-w-4xl flex-col gap-3 md:flex-row">
       <Card className="p-3 md:w-64 md:shrink-0">
@@ -726,7 +734,7 @@ function EmailTemplatesSettings() {
             <button key={tp.id} type="button" onClick={() => pick(tp)}
               className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm ${selId === tp.id ? "bg-red-50 text-red-700" : "text-slate-700 hover:bg-slate-50"}`}>
               <span className="truncate">{tp.name}</span>
-              {tp.isDefault && <Badge color="slate">{t("стандартний")}</Badge>}
+              {tp.isDefault ? <Badge color="slate">{t("стандартний")}</Badge> : scoped && tp.mine && <Badge color="green">{t("мій")}</Badge>}
             </button>
           ))}
           {selId === "new" && <div className="rounded-lg bg-red-50 px-2.5 py-1.5 text-sm text-red-700">{t("Новий шаблон")}</div>}
@@ -738,28 +746,35 @@ function EmailTemplatesSettings() {
           <div className="space-y-3">
             <div>
               <Label>{t("Назва шаблону")}</Label>
-              <Input value={name} onChange={e => setName(e.target.value)} placeholder={t("напр. Standardowy / Dla kierownika zmiany")} />
+              <Input value={name} onChange={e => setName(e.target.value)} readOnly={locked} placeholder={t("напр. Standardowy / Dla kierownika zmiany")} />
             </div>
             <div>
               <Label>{t("Тема листа")}</Label>
-              <Input value={subject} onChange={e => setSubject(e.target.value)} />
+              <Input value={subject} onChange={e => setSubject(e.target.value)} readOnly={locked} />
             </div>
             <div>
               <Label>{t("Текст листа")}</Label>
-              <textarea value={body} onChange={e => setBody(e.target.value)} rows={13}
+              <textarea value={body} onChange={e => setBody(e.target.value)} rows={13} readOnly={locked}
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-red-300 focus:outline-none" />
             </div>
             <p className="text-xs text-slate-400">{t("Плейсхолдери: {data} — дата дня або період тижня, {fabryka} — назва фабрики.")}</p>
+            {locked ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xs text-slate-500">{t("Це спільний шаблон — його можна лише переглядати. Щоб змінити текст, створіть власний на його основі.")}</p>
+                <Button onClick={() => { setSelId("new"); setName(""); }}><Plus className="h-4 w-4" /> {t("Створити свій на основі цього")}</Button>
+              </div>
+            ) : (
             <div className="flex flex-wrap gap-2">
               <Button loading={save.isPending} disabled={!name.trim() || !subject.trim() || !body.trim()} onClick={() => save.mutate()}>{t("Зберегти")}</Button>
               <Button variant="secondary" onClick={() => { setSubject(data.defaults.subject); setBody(data.defaults.body); }}>{t("Скинути до стандартного")}</Button>
-              {current && !current.isDefault && <Button variant="secondary" onClick={() => makeDefault.mutate(current.id)}>{t("Зробити стандартним")}</Button>}
+              {current && !current.isDefault && !scoped && <Button variant="secondary" onClick={() => makeDefault.mutate(current.id)}>{t("Зробити стандартним")}</Button>}
               {current && !current.isDefault && (
                 <Button variant="secondary" onClick={async () => {
                   if (await confirm({ title: t("Видалити шаблон «{name}»?", { name: current.name }), message: t("Отримувачі з цим шаблоном перейдуть на стандартний."), danger: true, confirmText: t("Видалити") })) remove.mutate(current.id);
                 }}><Trash2 className="h-4 w-4" /> {t("Видалити")}</Button>
               )}
             </div>
+            )}
           </div>
         )}
       </Card>

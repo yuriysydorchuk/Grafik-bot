@@ -1128,6 +1128,8 @@ export const emailTemplatesTable = pgTable("email_templates", {
   subject: text("subject").notNull(),
   body: text("body").notNull(),
   isDefault: boolean("is_default").notNull().default(false),
+  // хто створив (07.12.2026): адмін з доступом по містах править і видаляє лише СВОЇ шаблони; NULL — спільний
+  createdByAdminId: integer("created_by_admin_id").references(() => adminsTable.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

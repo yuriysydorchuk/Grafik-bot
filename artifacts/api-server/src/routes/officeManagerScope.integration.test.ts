@@ -572,3 +572,115 @@ test("workerProfile без скоупу: ті самі поля, решта — 
   const [w] = await db.select().from(workersTable).where(eq(workersTable.id, wPoz.id));
   assert.deepEqual([w!.nationality, w!.factoryId], ["ukraine", null]);
 });
+
+test("фабрики зі скоупом міст: правка й нова — лише у своїх містах; чужа фабрика, чуже місто, без міста — 403", opts, async () => {
+  const { poz, lodz } = await world();
+  await seedRole("dyrektor-fab", ["viewWorkers", "editData", "viewFinance"], ["/settings"]);
+  const dyr = await seedAdmin({ role: "dyrektor-fab", name: "Dyr Fab" });
+  await db.update(adminsTable).set({ scopeCities: ["Познань"] }).where(eq(adminsTable.id, dyr.adminId));
+  const send = (m: "post" | "patch" | "put", url: string, body: object) => request(app)[m](`/api${url}`).set("Cookie", dyr.cookie).set(H).send(body);
+  const facOf = async (id: number) => (await db.select().from(factoriesTable).where(eq(factoriesTable.id, id)))[0]!;
+
+  // правка: своя — так (форма шле місто завжди), чужа — ні
+  assert.equal((await send("patch", `/factories/${poz.id}`, { address: "ul. Nowa 1", city: "Познань" })).status, 200);
+  assert.equal((await facOf(poz.id)).address, "ul. Nowa 1");
+  assert.equal((await send("patch", `/factories/${lodz.id}`, { address: "ul. Obca 2" })).status, 403);
+  assert.equal((await facOf(lodz.id)).address, null);
+  // місто — лише на місто зі свого доступу
+  assert.equal((await send("patch", `/factories/${poz.id}`, { city: "Лодзь" })).status, 403);
+  assert.equal((await facOf(poz.id)).city, "Познань");
+  // фінансова привʼязка клієнта (роль з viewFinance): NIP — так, підпис у P&L — ні, і в новій фабриці теж
+  assert.equal((await send("patch", `/factories/${poz.id}`, { clientNip: "7791906082" })).status, 200);
+  assert.equal((await facOf(poz.id)).clientNip, "7791906082");
+  assert.equal((await send("patch", `/factories/${poz.id}`, { pnlLabel: "Свій підпис" })).status, 403);
+  assert.equal((await facOf(poz.id)).pnlLabel, null);
+  assert.equal((await send("post", "/factories", { name: "PNL POZ", city: "Познань", pnlLabel: "X" })).status, 403);
+  // отримувачі графіку
+  assert.equal((await send("put", `/factories/${poz.id}/email-recipients`, { recipients: [{ email: "biuro@poz.pl" }] })).status, 200);
+  assert.equal((await send("put", `/factories/${lodz.id}/email-recipients`, { recipients: [{ email: "x@ldz.pl" }] })).status, 403);
+
+  // нова фабрика: місто обовʼязкове і своє; після створення одразу в доступі
+  const created = await send("post", "/factories", { name: "NEW POZ", city: "Познань" });
+  assert.equal(created.status, 200);
+  assert.equal((await send("post", "/factories", { name: "NEW LDZ", city: "Лодзь" })).status, 403);
+  assert.equal((await send("post", "/factories", { name: "NO CITY" })).status, 403);
+  // звіряється канонічна назва, яку й буде записано: «Poznan» → «Познань» — своє, «Lodz» → «Лодзь» — чуже
+  const latin = await send("post", "/factories", { name: "NEW POZ LATIN", city: "Poznan" });
+  assert.equal(latin.status, 200);
+  assert.equal((await facOf(latin.body.id)).city, "Познань");
+  assert.equal((await send("post", "/factories", { name: "NEW LDZ LATIN", city: "Lodz" })).status, 403);
+  const list = await request(app).get("/api/factories").set("Cookie", dyr.cookie);
+  assert.deepEqual(list.body.map((f: { name: string }) => f.name).sort(), ["NEW POZ", "NEW POZ LATIN", "POZ FAB"]);
+  assert.equal((await send("patch", `/factories/${created.body.id}`, { address: "ul. Druga 3" })).status, 200);
+  assert.equal((await db.select().from(factoriesTable)).length, 4); // POZ, LDZ, NEW POZ, NEW POZ LATIN — відхилені не створились
+
+  // скоуп лише по фабриках: свою править, але не створює й місто не міняє
+  await db.update(adminsTable).set({ scopeCities: [], scopeFactoryIds: [poz.id] }).where(eq(adminsTable.id, dyr.adminId));
+  assert.equal((await send("patch", `/factories/${poz.id}`, { address: "ul. Trzecia 4", city: "Познань" })).status, 200);
+  assert.equal((await send("patch", `/factories/${poz.id}`, { city: "Лодзь" })).status, 403);
+  assert.equal((await send("post", "/factories", { name: "BY IDS", city: "Познань" })).status, 403);
+});
+
+test("налаштування зі скоупом: посади лише на своїй фабриці, довідник — тільки додати; шаблони листів — лише власні", opts, async () => {
+  const { main, poz, lodz } = await world();
+  await seedRole("dyrektor-fab", ["viewWorkers", "editData"], ["/settings"]);
+  const dyr = await seedAdmin({ role: "dyrektor-fab", name: "Dyr Fab" });
+  await db.update(adminsTable).set({ scopeCities: ["Познань"] }).where(eq(adminsTable.id, dyr.adminId));
+  const as = (who: { cookie: string }) => (m: "get" | "post" | "patch" | "put" | "delete", url: string, body?: object) => {
+    const r = request(app)[m](`/api${url}`).set("Cookie", who.cookie).set(H);
+    return body ? r.send(body) : r;
+  };
+  const d = as(dyr), o = as(main);
+
+  // посади: нова в довідник — так; на свою фабрику — так, на чужу — ні; правка/видалення довідника — ні
+  const pos = await d("post", "/positions", { name: "Pakowacz POZ" });
+  assert.equal(pos.status, 200);
+  assert.equal((await d("put", `/factories/${poz.id}/positions/${pos.body.id}`, { contractDuties: "pakowanie" })).status, 200);
+  const mine = await d("get", `/factories/${poz.id}/positions`);
+  assert.equal(mine.status, 200);
+  assert.deepEqual(mine.body.map((p: { name: string; contractDuties: string }) => [p.name, p.contractDuties]), [["Pakowacz POZ", "pakowanie"]]);
+  assert.equal((await d("put", `/factories/${lodz.id}/positions/${pos.body.id}`, {})).status, 403);
+  assert.equal((await d("get", `/factories/${lodz.id}/positions`)).status, 403);
+  assert.equal((await d("delete", `/factories/${lodz.id}/positions/${pos.body.id}`)).status, 403);
+  assert.equal((await d("patch", `/positions/${pos.body.id}`, { name: "Inna" })).status, 403);
+  assert.equal((await d("delete", `/positions/${pos.body.id}`)).status, 403);
+  assert.equal((await d("delete", `/factories/${poz.id}/positions/${pos.body.id}`)).status, 200);
+
+  // шаблони листів: спільний (власника) — лише читати; свій — створити, правити, видалити
+  const shared = await o("post", "/email-templates", { name: "Wspolny", subject: "Grafik {data}", body: "Dzien dobry" });
+  assert.equal(shared.status, 200);
+  const own = await d("post", "/email-templates", { name: "Poznan", subject: "Grafik POZ {data}", body: "Witam" });
+  assert.equal(own.status, 200);
+  const list = await d("get", "/email-templates");
+  assert.equal(list.status, 200);
+  const flags = Object.fromEntries(list.body.templates.map((t: { name: string; mine: boolean; editable: boolean }) => [t.name, [t.mine, t.editable]]));
+  assert.deepEqual(flags["Poznan"], [true, true]);
+  assert.deepEqual(flags["Wspolny"], [false, false]);
+  assert.ok(list.body.templates.filter((t: { isDefault: boolean }) => t.isDefault).every((t: { editable: boolean }) => !t.editable)); // стандартний — не його
+  assert.equal((await d("put", `/email-templates/${own.body.id}`, { name: "Poznan 2", subject: "S", body: "B" })).status, 200);
+  assert.equal((await d("put", `/email-templates/${shared.body.id}`, { name: "X", subject: "S", body: "B" })).status, 403);
+  assert.equal((await d("delete", `/email-templates/${shared.body.id}`)).status, 403);
+  assert.equal((await d("post", `/email-templates/${own.body.id}/default`)).status, 403);
+  // власник зробив його шаблон стандартним — далі це спільний текст, директор його вже не править
+  assert.equal((await o("post", `/email-templates/${own.body.id}/default`)).status, 200);
+  assert.equal((await d("put", `/email-templates/${own.body.id}`, { name: "Poznan 3", subject: "S", body: "B" })).status, 403);
+  assert.equal((await o("post", `/email-templates/${shared.body.id}/default`)).status, 200);
+  assert.equal((await d("delete", `/email-templates/${own.body.id}`)).status, 200);
+  // власник без скоупу править усе, як і раніше
+  assert.equal((await o("put", `/email-templates/${shared.body.id}`, { name: "Wspolny 2", subject: "S", body: "B" })).status, 200);
+  // інші налаштування для скоупу закриті
+  assert.equal((await d("get", "/termination-email-template")).status, 403);
+  assert.equal((await d("get", "/task-auto-rules")).status, 403);
+
+  // те саме право editData і той самий скоуп, але БЕЗ сторінки «Налаштування» (графікова своїх фабрик) — нічого з цього
+  await seedRole("grafik-fab", ["viewWorkers", "editData"], ["/schedule"]);
+  const gr = await seedAdmin({ role: "grafik-fab", name: "Grafik Poz" });
+  await db.update(adminsTable).set({ scopeCities: ["Познань"] }).where(eq(adminsTable.id, gr.adminId));
+  const g = as(gr);
+  assert.equal((await g("patch", `/factories/${poz.id}`, { address: "x" })).status, 403);
+  assert.equal((await g("post", "/factories", { name: "G", city: "Познань" })).status, 403);
+  assert.equal((await g("put", `/factories/${poz.id}/email-recipients`, { recipients: [] })).status, 403);
+  assert.equal((await g("get", `/factories/${poz.id}/positions`)).status, 403);
+  assert.equal((await g("post", "/positions", { name: "G pos" })).status, 403);
+  assert.equal((await g("post", "/email-templates", { name: "g", subject: "s", body: "b" })).status, 403);
+});

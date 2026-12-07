@@ -90,7 +90,7 @@ export type ShiftCode = "1" | "2" | "3" | "4" | "5" | "6";
 
 export interface Me { id: number; name: string; username: string; isMain: boolean; role: import("./roles").Role; roleLabel: string; caps: string[]; pages: string[]; lang?: "uk" | "en" | "ru" | null; prefs?: Record<string, unknown>;
   // доступ по містах/фабриках (null = усе) і ролі, на які можна запрошувати (01.10.2026)
-  scope?: { cities: string[]; factoryIds: number[] } | null; canInviteRoles?: string[];
+  scope?: { cities: string[]; cityNames?: string[]; factoryIds: number[] } | null; canInviteRoles?: string[];
   buildVersion?: string; sessionSince?: string | null; // «sha7 дата» збірки бекенду й початок сесії — лягають у зголошення з панелі
   replay?: boolean } // запис екрана вкладки увімкнено для цього адміна (lib/replay.ts)
 export interface RoleDef { id: number; key: string; label: string; isSystem: boolean; pages: string[]; caps: string[]; notify: string[]; inUse: number }
@@ -265,7 +265,7 @@ export type AvailabilityMode = "off" | "hint" | "quota";
 export interface QuotaCell { ordered: { any: number; male: number; female: number }; taken: { any: number; male: number; female: number }; waitlist: number; total: number; takenTotal: number; free: { male: number; female: number; any: number } }
 // Отримувач графіку фабрики; templateId null = стандартний шаблон
 export interface EmailRecipient { id: number; email: string; name: string | null; templateId: number | null }
-export interface EmailTemplate { id: number; name: string; subject: string; body: string; isDefault: boolean }
+export interface EmailTemplate { id: number; name: string; subject: string; body: string; isDefault: boolean; mine?: boolean; editable?: boolean }
 export interface FactoryPositionConf { positionId: number; name?: string | null; color?: string | null; rate?: number | null; invoiceRate?: number | null; contractDuties?: string | null }
 export interface Factory {
   id: number; name: string; address: string | null; city?: string | null;

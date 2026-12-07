@@ -45,6 +45,8 @@ export default function Factories() {
   // правила konto/готівки сводної: перегляд — svodniSensitive, редагування — viewFinance
   const canPayoutView = can(me, "svodniSensitive");
   const canPayoutEdit = can(me, "viewFinance");
+  // нова фабрика входить у доступ через місто — адмін з доступом лише по окремих фабриках її не створює
+  const canAdd = !me?.scope || (me.scope.cityNames?.length ?? 0) > 0;
   const { data: factories, isLoading } = useQuery<FactoryX[]>({ queryKey: ["factories"], queryFn: () => get("/factories") });
   const [edit, setEdit] = useState<FactoryX | null>(null);
   const [adding, setAdding] = useState(false);
@@ -67,7 +69,7 @@ export default function Factories() {
   return (
     <>
       <PageHeader title={t("Фабрики")} subtitle={`${factories?.length ?? 0}`}
-        action={<Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> {t("Додати")}</Button>} />
+        action={canAdd ? <Button onClick={() => setAdding(true)}><Plus className="h-4 w-4" /> {t("Додати")}</Button> : undefined} />
       <div className="mb-4"><SearchBox value={fq} onChange={setFq} placeholder={t("Пошук: фабрика, місто")} /></div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {!factories?.length && <Empty>{t("Немає фабрик")}</Empty>}
@@ -130,6 +132,11 @@ const initialShifts = (f: FactoryX | null): ShiftTime[] => {
 type PosRow = { positionId: number; rate: string; rateNetto: string; invoiceRate: string; contractDuties: string };
 function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutEdit, onClose, onSaved }: { factory: FactoryX | null; canRates: boolean; canInvoice: boolean; canPayoutView: boolean; canPayoutEdit: boolean; onClose: () => void; onSaved: () => void }) {
   const t = useT();
+  // адмін з доступом по містах: фабрика мусить лишатись у його місті — місто вибирається зі списку доступу
+  const meScope = useMe()?.scope;
+  const scopeCities = meScope?.cityNames ?? [];
+  // підпис клієнта в P&L — лише без скоупу (сервер відхиляє 403); NIP лишається
+  const canPnlLabel = canInvoice && !meScope;
   const { data: companies = [] } = useQuery<Company[]>({ queryKey: ["companies"], queryFn: () => get("/companies") });
   const { data: allPositions = [] } = useQuery<Position[]>({ queryKey: ["positions"], queryFn: () => get("/positions") });
   const { data: admins = [] } = useQuery<{ id: number; name: string }[]>({ queryKey: ["task-admins"], queryFn: () => get("/tasks/admins") });
@@ -224,7 +231,8 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     })) : [],
     shifts, stops: stops.filter(s => s.name.trim()),
     ...(canRates ? { invoiceRate: num(v.invoiceRate), rateBrutto: num(v.rateBrutto), rateNetto: num(v.rateNetto), nightAddon: num(v.nightAddon), contractRateBrutto: num(v.contractRateBrutto) } : {}),
-    ...(canInvoice ? { clientNip: v.clientNip.trim() || null, pnlLabel: v.pnlLabel.trim() || null } : {}),
+    ...(canInvoice ? { clientNip: v.clientNip.trim() || null } : {}),
+    ...(canPnlLabel ? { pnlLabel: v.pnlLabel.trim() || null } : {}),
   });
   const confirm = useConfirm();
   // «Кардинальні» зміни налаштувань наявної фабрики — ті, що ховають її з поверхонь
@@ -290,10 +298,17 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
         </details>
         <div>
           <Label>{t("Місто")}</Label>
-          <Input value={v.city} onChange={set("city")} list="factory-city-options" />
-          <datalist id="factory-city-options">
-            <option value="Люблін" /><option value="Познань" /><option value="Лодзь" />
-          </datalist>
+          {scopeCities.length ? (
+            <Select value={v.city} onChange={set("city")}>
+              {!scopeCities.includes(v.city) && <option value={v.city}>{v.city || "—"}</option>}
+              {scopeCities.map(c => <option key={c} value={c}>{c}</option>)}
+            </Select>
+          ) : (<>
+            <Input value={v.city} onChange={set("city")} list="factory-city-options" />
+            <datalist id="factory-city-options">
+              <option value="Люблін" /><option value="Познань" /><option value="Лодзь" />
+            </datalist>
+          </>)}
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div>
@@ -560,12 +575,16 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
                     <Label>{t("NIP клієнта (для P&L)")}</Label>
                     <Input value={v.clientNip} onChange={set("clientNip")} placeholder="7791906082" inputMode="numeric" />
                   </div>
-                  <div>
-                    <Label>{t("Підпис клієнта в P&L")}</Label>
-                    <Input value={v.pnlLabel} onChange={set("pnlLabel")} placeholder={t("напр. Eurocash")} />
-                  </div>
+                  {canPnlLabel && (
+                    <div>
+                      <Label>{t("Підпис клієнта в P&L")}</Label>
+                      <Input value={v.pnlLabel} onChange={set("pnlLabel")} placeholder={t("напр. Eurocash")} />
+                    </div>
+                  )}
                 </div>
-                <p className="mt-1 text-xs text-slate-400">{t("Фактури KSeF матчаться по NIP; дохід і собівартість зливаються цим підписом. Кілька фабрик одного клієнта — однаковий NIP і підпис.")}</p>
+                <p className="mt-1 text-xs text-slate-400">{canPnlLabel
+                  ? t("Фактури KSeF матчаться по NIP; дохід і собівартість зливаються цим підписом. Кілька фабрик одного клієнта — однаковий NIP і підпис.")
+                  : t("Фактури KSeF матчаться по NIP. Кілька фабрик одного клієнта — однаковий NIP.")}</p>
               </>
             )}
           </div>
@@ -573,7 +592,7 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
         {factory && canPayoutView && <PayoutRulesBlock factoryId={factory.id} canEdit={canPayoutEdit} />}
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-          <Button loading={save.isPending} disabled={!v.name.trim() || !shiftsOk} onClick={submit}>{t("Зберегти")}</Button>
+          <Button loading={save.isPending} disabled={!v.name.trim() || !shiftsOk || (scopeCities.length > 0 && !v.city.trim() && !(factory && !factory.city))} onClick={submit}>{t("Зберегти")}</Button>
         </div>
       </div>
     </Modal>

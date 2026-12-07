@@ -172,8 +172,16 @@ async function uploadFile(folderId: string, name: string, mimeType: string, buff
   return fileId;
 }
 
+// Вимикач архіву для локальної розробки: Диск з продом ОДИН, а drive-id кожна база тримає свої —
+// локальний крон 06:00 і «Синк KSeF» клали в папки офісу другу копію кожної фактури (інцидент
+// 10–12.2026, 229 зайвих файлів). INVOICE_ARCHIVE_ENABLED=0 у локальному .env: нічого не заливається,
+// не переноситься, не перейменовується й не йде в кошик; dry-run (лише звіт) дозволений.
+export const archiveEnabled = (): boolean => !["0", "false"].includes(process.env.INVOICE_ARCHIVE_ENABLED ?? "");
+export const ARCHIVE_DISABLED_MSG = "Архів фактур на Drive вимкнено в цьому середовищі (INVOICE_ARCHIVE_ENABLED=0)";
+
 // Перейменувати файл на Drive (без перезаливу вмісту) — апгрейд схеми назв
 async function renameDriveFile(fileId: string, name: string): Promise<boolean> {
+  if (!archiveEnabled()) return false;
   try {
     const drive = google.drive({ version: "v3", auth: getDriveAuth() });
     await drive.files.update({ fileId, requestBody: { name } });
@@ -215,7 +223,7 @@ async function ensurePlacement(fileId: string, folderId: string, name: string, d
 
 // Прибрати файл з Drive (у кошик) — коли фактуру видалили/переназвали/замінили файл
 export async function retireDriveFile(fileId: string | null | undefined): Promise<void> {
-  if (!fileId) return;
+  if (!fileId || !archiveEnabled()) return;
   try {
     const drive = google.drive({ version: "v3", auth: getDriveAuth() });
     await drive.files.update({ fileId, requestBody: { trashed: true } });
@@ -242,6 +250,7 @@ export interface ArchiveResult {
   processed: number; uploaded: number; failed: number;
   moved: number;         // перенесено/перейменовано без перезаливу (relocate)
   alreadyRunning?: boolean;
+  disabled?: boolean;    // INVOICE_ARCHIVE_ENABLED=0 — прохід не виконувався
   errors: string[];      // помилки рівня фірми/запуску (не по-рядкові)
   plan?: string[];       // dryRun: що було б зроблено, по рядку на файл
 }
@@ -264,6 +273,7 @@ const releaseLease = () => db.delete(settingsTable).where(eq(settingsTable.key, 
 
 export async function archiveInvoicesToDrive(opts: ArchiveOptions = {}): Promise<ArchiveResult> {
   const dryRun = !!opts.dryRun;
+  if (!dryRun && !archiveEnabled()) return { processed: 0, uploaded: 0, failed: 0, moved: 0, disabled: true, errors: [ARCHIVE_DISABLED_MSG] };
   if (running) return { processed: 0, uploaded: 0, failed: 0, moved: 0, alreadyRunning: true, errors: [] };
   if (!dryRun && !(await acquireLease())) return { processed: 0, uploaded: 0, failed: 0, moved: 0, alreadyRunning: true, errors: [] };
   running = true;
@@ -436,6 +446,7 @@ export async function archiveInvoicesToDrive(opts: ArchiveOptions = {}): Promise
 // на Диску лише PDF. Прибирає legacy-XML у кошик і перейменовує вже залиті файли.
 // Guard у settings — виконується один раз на середовище (крон/синк викликають щодня).
 export async function upgradeArchiveNamesV2(): Promise<void> {
+  if (!archiveEnabled()) return;
   const FLAG = "invoice_archive_names_v2";
   if (await getSetting(FLAG)) return;
   const drive = google.drive({ version: "v3", auth: getDriveAuth() });

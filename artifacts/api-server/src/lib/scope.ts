@@ -15,7 +15,7 @@ import { db, factoriesTable, workersTable, workerFactoriesTable, svodniRowsTable
   workerDocumentsTable, workerBadaniaTable, workerBankAccountsTable, contractsTable,
   advanceRequestsTable, tasksTable, taskAssigneesTable, clothingItemsTable,
   scheduleEntriesTable, unplannedWorkersTable, workerFactoryCodesTable, hoursDisputesTable, absenceRequestsTable, workerShiftLogsTable,
-  svodniClearsTable, workerChangesTable, factoryPayoutRulesTable } from "@workspace/db";
+  svodniClearsTable, workerChangesTable, factoryPayoutRulesTable, emailTemplatesTable } from "@workspace/db";
 import { and, eq, isNull, or, sql, type SQL, type AnyColumn } from "drizzle-orm";
 import type { AuthedRequest } from "./auth";
 
@@ -187,11 +187,15 @@ type Check =
   | { kind: "svodniClear" }                           // m[1] = id знімка очищення
   | { kind: "svodniCity" }                            // body.city обовʼязковий і в скоупі
   | { kind: "svodniRowIds" }                          // body.rowIds — кожен рядок у скоупі
+  | { kind: "ownEmailTemplate" }                      // m[1] = id шаблону листа: створений цим адміном і не стандартний
   | { kind: "requireIds"; field: string };            // body[field] — непорожній масив (вибіркова дія; людей звіряє хендлер)
 
 type LookupTable = "doc" | "badania" | "bank" | "wf" | "contract" | "contractRead" | "advance" | "clothing" | "entry" | "unplanned" | "factoryCode" | "shiftLog" | "dispute" | "absenceReq" | "change" | "payoutRule";
-type Rule = { methods: string[]; re: RegExp; check: Check };
-const R = (methods: string, re: RegExp, check: Check): Rule => ({ methods: methods.split(","), re, check });
+// page — правило діє лише для ролі з цією сторінкою панелі (Налаштування зі скоупом — не кожному скоуп-адміну
+// з editData: графікова своїх фабрик без сторінки /settings фабрик і шаблонів не править)
+type Rule = { methods: string[]; re: RegExp; check: Check; page?: string };
+const R = (methods: string, re: RegExp, check: Check, page?: string): Rule => ({ methods: methods.split(","), re, check, page });
+const SETTINGS = "/settings";
 const ANY = "GET,POST,PUT,PATCH,DELETE";
 
 const SCOPE_RULES: Rule[] = [
@@ -233,6 +237,23 @@ const SCOPE_RULES: Rule[] = [
   R(ANY, /^\/admin-invites(?:\/\d+(?:\/invite|\/web-access-prompt)?)?$/, { kind: "free" }),
   // Лінк самореєстрації фабрики
   R("GET", /^\/factories\/(\d+)\/join-link$/, { kind: "factory" }),
+  // Фабрики своїх міст (07.12.2026, регіональний директор; Налаштування → Фабрики): правка й отримувачі
+  // графіку — фабрика зі скоупу; нова — місто обовʼязкове і зі скоупу МІСТ (у доступ вона входить через
+  // factories.city; скоуп лише по фабриках створювати не може). Місто нової й зміну міста наявної звіряють
+  // ХЕНДЛЕРИ — по канонічній назві, яку вони й запишуть (canonCity), а не по сирому тілу.
+  // Усі правила Налаштувань — лише ролі зі сторінкою /settings.
+  R("POST", /^\/factories$/, { kind: "free" }, SETTINGS),
+  R("PATCH", /^\/factories\/(\d+)$/, { kind: "factory" }, SETTINGS),
+  R("PUT", /^\/factories\/(\d+)\/email-recipients$/, { kind: "factory" }, SETTINGS),
+  // Посади на своїй фабриці (Налаштування → Посади): рядок factory_positions — фабрика зі скоупу; у спільний
+  // довідник посад — лише ДОДАТИ нову (перейменування/видалення зачепили б інші міста — поза списком)
+  R("GET", /^\/factories\/(\d+)\/positions$/, { kind: "factory" }, SETTINGS),
+  R("PUT,DELETE", /^\/factories\/(\d+)\/positions\/\d+$/, { kind: "factory" }, SETTINGS),
+  R("POST", /^\/positions$/, { kind: "free" }, SETTINGS),
+  // Шаблони листа з графіком (Налаштування → Email-шаблони): читати всі (правило GET вище), створювати свої,
+  // правити й видаляти лише СВОЇ не стандартні; «зробити стандартним» — поза списком
+  R("POST", /^\/email-templates$/, { kind: "free" }, SETTINGS),
+  R("PUT,DELETE", /^\/email-templates\/(\d+)$/, { kind: "ownEmailTemplate" }, SETTINGS),
   // Персональні лінки реєстрації (routes/signupLinks.ts, 11.10.2026): свої — хендлер віддає лише власні,
   // новий — фабрика у тілі (гейт тіла), рядок — власність перевіряє хендлер (чужий → 404)
   R("GET", /^\/signup-links$/, { kind: "free" }),
@@ -388,7 +409,7 @@ export async function scopeGate(req: AuthedRequest, res: Response, next: NextFun
     if (req.method === "POST" && req.path === "/workers/scan-invite" && bodyFactory == null) return deny(res);
 
     const rule = SCOPE_RULES.find(r => r.methods.includes(req.method) && r.re.test(req.path));
-    if (!rule) return deny(res);
+    if (!rule || (rule.page && !req.admin!.pages.includes(rule.page))) return deny(res);
     const m = req.path.match(rule.re);
     const id = m?.[1] ? Number(m[1]) : NaN;
     switch (rule.check.kind) {
@@ -418,6 +439,11 @@ export async function scopeGate(req: AuthedRequest, res: Response, next: NextFun
         const ids = Array.isArray(b.rowIds) ? (b.rowIds as unknown[]).map(Number) : [];
         for (const rid of ids) if (!(await svodniRowIdAllowed(scope, rid))) return deny(res);
         return next();
+      }
+      case "ownEmailTemplate": {
+        if (!Number.isInteger(id)) return deny(res);
+        const [tpl] = await db.select({ by: emailTemplatesTable.createdByAdminId, isDefault: emailTemplatesTable.isDefault }).from(emailTemplatesTable).where(eq(emailTemplatesTable.id, id));
+        return tpl && tpl.by === req.admin!.adminId && !tpl.isDefault ? next() : deny(res);
       }
       case "requireIds": {
         const arr = b[rule.check.field];
