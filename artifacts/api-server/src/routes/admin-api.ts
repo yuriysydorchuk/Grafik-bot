@@ -1855,10 +1855,28 @@ router.patch("/worker-documents/:id", DOCS_RW, async (req, res) => {
 });
 router.delete("/worker-documents/:id", DOCS_RW, async (req, res) => {
   const id = Number(req.params.id);
-  const [doc] = await db.select({ filePath: workerDocumentsTable.filePath, workerId: workerDocumentsTable.workerId, title: workerDocumentsTable.title }).from(workerDocumentsTable).where(eq(workerDocumentsTable.id, id));
-  await db.delete(workerDocumentsTable).where(eq(workerDocumentsTable.id, id));
-  deleteStoredFile(doc?.filePath);
-  if (doc) await documentChanged({ id, workerId: doc.workerId }, "deleted", { adminId: actingAdminId(req) }, [{ field: "title", from: doc.title, to: null }]);
+  if (!Number.isInteger(id) || id <= 0) return fail(res, 400, "Невірний id документа");
+  // На документ можуть посилатись його «поновлення» (replaces_document_id) і скан анкети (ocr_doc_id) — обидва FK
+  // без ON DELETE, тож видалення такого документа падало 500 (07.12.2026). Ланцюг поновлень перешиваємо на
+  // попередника видаленого, посилання анкети знімаємо (без документа OCR-дані вже нема з чим звіряти).
+  // Рядок беремо під замок: поки він тримається, ніхто не допише нове посилання на документ і не змінить файл.
+  const doc = await db.transaction(async tx => {
+    const [d] = await tx.select({ filePath: workerDocumentsTable.filePath, workerId: workerDocumentsTable.workerId, title: workerDocumentsTable.title, replacesDocumentId: workerDocumentsTable.replacesDocumentId })
+      .from(workerDocumentsTable).where(eq(workerDocumentsTable.id, id)).for("update");
+    if (!d) return null;
+    const prev = d.replacesDocumentId !== id ? d.replacesDocumentId : null;
+    // наступник, що сам є попередником видаленого (цикл у даних), лишається без попередника, а не з посиланням на себе
+    if (prev != null) await tx.update(workerDocumentsTable).set({ replacesDocumentId: prev }).where(and(eq(workerDocumentsTable.replacesDocumentId, id), ne(workerDocumentsTable.id, prev)));
+    await tx.update(workerDocumentsTable).set({ replacesDocumentId: null }).where(eq(workerDocumentsTable.replacesDocumentId, id));
+    await tx.update(workerQuestionnairesTable).set({ ocrDocId: null }).where(eq(workerQuestionnairesTable.ocrDocId, id));
+    await tx.delete(workerDocumentsTable).where(eq(workerDocumentsTable.id, id));
+    return d;
+  });
+  // повторний запит на вже видалений документ — тихе «ок», без другого запису в журнал
+  if (doc) {
+    deleteStoredFile(doc.filePath);
+    await documentChanged({ id, workerId: doc.workerId }, "deleted", { adminId: actingAdminId(req) }, [{ field: "title", from: doc.title, to: null }]);
+  }
   ok(res, { ok: true });
 });
 

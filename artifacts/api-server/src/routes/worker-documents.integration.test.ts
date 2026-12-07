@@ -1,7 +1,7 @@
 import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import request from "supertest";
-import { app, hasTestDb, resetDb, seedAdmin, closeDb, db, workersTable, workerDocumentsTable } from "../test/harness.ts";
+import { app, hasTestDb, resetDb, seedAdmin, closeDb, db, workersTable, workerDocumentsTable, workerQuestionnairesTable } from "../test/harness.ts";
 import { eq } from "drizzle-orm";
 import { ensureUploadDirs } from "../lib/uploads.ts";
 
@@ -61,6 +61,39 @@ test("download streams the file with X-Content-Type-Options: nosniff", opts, asy
   assert.equal(res.headers["x-content-type-options"], "nosniff");
   assert.equal(res.headers["content-type"], "image/png");
   assert.ok(res.body.equals(PNG), "the served bytes match what was uploaded");
+});
+
+test("DELETE: документ, на який посилаються поновлення й скан анкети, видаляється — ланцюг перешивається (500 на проді 07.12.2026)", opts, async () => {
+  const [w] = await db.insert(workersTable).values({ fullName: "W" }).returning({ id: workersTable.id });
+  const mk = async (title: string, replacesDocumentId: number | null) =>
+    (await db.insert(workerDocumentsTable).values({ workerId: w!.id, title, replacesDocumentId }).returning({ id: workerDocumentsTable.id }))[0]!.id;
+  const a = await mk("Karta 1", null);
+  const b = await mk("Karta 2", a);
+  const c = await mk("Karta 3", b);
+  await db.insert(workerQuestionnairesTable).values({ workerId: w!.id, ocrDocId: b });
+
+  const del = await request(app).delete(`/api/worker-documents/${b}`).set("Cookie", owner).set(H);
+  assert.equal(del.status, 200);
+  const left = await db.select({ id: workerDocumentsTable.id, replaces: workerDocumentsTable.replacesDocumentId }).from(workerDocumentsTable).where(eq(workerDocumentsTable.workerId, w!.id));
+  assert.deepEqual(left.sort((x, y) => x.id - y.id), [{ id: a, replaces: null }, { id: c, replaces: a }]);
+  const [q] = await db.select({ ocrDocId: workerQuestionnairesTable.ocrDocId }).from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, w!.id));
+  assert.equal(q!.ocrDocId, null);
+
+  // перший у ланцюгу: наступник лишається без попередника
+  assert.equal((await request(app).delete(`/api/worker-documents/${a}`).set("Cookie", owner).set(H)).status, 200);
+  const [last] = await db.select({ replaces: workerDocumentsTable.replacesDocumentId }).from(workerDocumentsTable).where(eq(workerDocumentsTable.id, c));
+  assert.equal(last!.replaces, null);
+
+  // цикл у даних (X ↔ Y): після видалення Y документ X не посилається сам на себе
+  const x = await mk("X", null);
+  const y = await mk("Y", x);
+  await db.update(workerDocumentsTable).set({ replacesDocumentId: y }).where(eq(workerDocumentsTable.id, x));
+  assert.equal((await request(app).delete(`/api/worker-documents/${y}`).set("Cookie", owner).set(H)).status, 200);
+  const [xr] = await db.select({ replaces: workerDocumentsTable.replacesDocumentId }).from(workerDocumentsTable).where(eq(workerDocumentsTable.id, x));
+  assert.equal(xr!.replaces, null);
+  // повторне видалення — «ок» без помилки; нечисловий id — 400
+  assert.equal((await request(app).delete(`/api/worker-documents/${y}`).set("Cookie", owner).set(H)).status, 200);
+  assert.equal((await request(app).delete(`/api/worker-documents/abc`).set("Cookie", owner).set(H)).status, 400);
 });
 
 test("document file endpoints require authentication", opts, async () => {
