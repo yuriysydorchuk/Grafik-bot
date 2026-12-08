@@ -821,7 +821,78 @@ export async function resignContract(contractId: number, adminId: number | null)
   return { ...r, previousStatus: c.status };
 }
 
-export async function finalizeContractSignature(contractId: number, adminId: number | null): Promise<{ stamped: boolean; reason?: string }> {
+// «Зняти підпис фірми» (зголошення #67, рішення власника 08.12.2026): умову підписано обома, а дату треба
+// виправити. Підписаний обома файл сам не змінюється (updateContractDates пише лише в базу), тож фірма знімає
+// СВІЙ підпис: signed → worker_signed, файли перерендерюються з підписом працівника без печатки. Далі офіс
+// міняє дати (у worker_signed вони потрапляють і у файл) і підписує від фірми знову. Підпис працівника лишається.
+// Лише звичайний пакет, підписаний у системі: подієві документи (аннекс уже подовжив оригінал, zaświadczenie /
+// wypowiedzenie з автопідписом) і завантажені скани так не відкриваються. Старі файли з печаткою лишаються на
+// диску, їхні шляхи — в історії `data._companyUnsigned`.
+export const DATA_COMPANY_UNSIGNED = "_companyUnsigned";
+// Зняття підпису фірми й підпис фірми по одній умові — строго по черзі (процес один): зняття рендерить файли
+// кілька секунд уже в статусі worker_signed, і підпис фірми, що вклинився б у цей проміжок, лишив би умову
+// «підписано» з файлами без печатки (ревʼю codex 08.12.2026).
+const companySignLocks = new Map<number, Promise<unknown>>();
+async function withCompanySignLock<T>(contractId: number, fn: () => Promise<T>): Promise<T> {
+  const run = (companySignLocks.get(contractId) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.catch(() => undefined);
+  companySignLocks.set(contractId, tail);
+  try { return await run; } finally { if (companySignLocks.get(contractId) === tail) companySignLocks.delete(contractId); }
+}
+export function revokeCompanySignature(contractId: number, adminId: number | null): Promise<Contract> {
+  return withCompanySignLock(contractId, () => revokeCompanySignatureLocked(contractId, adminId));
+}
+async function revokeCompanySignatureLocked(contractId: number, adminId: number | null): Promise<Contract> {
+  const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+  if (!c) throw new Error("Умову не знайдено");
+  if (c.status !== "signed") throw new Error(`Зняти підпис фірми можна лише з умови, підписаної обома сторонами (поточний статус: ${c.status})`);
+  const data = (c.data ?? {}) as Record<string, unknown>;
+  if (data[DATA_SOURCE_CONTRACT] || data[DATA_EXTENDS_CONTRACT] || data[DATA_AUTO_FINALIZE]) throw new Error("З аннексу, zaświadczenia й wypowiedzenia підпис фірми не знімається — згенеруйте документ заново");
+  const files = await db.select({ id: contractFilesTable.id, templateId: contractFilesTable.templateId, unsignedPath: contractFilesTable.unsignedPath, signedPath: contractFilesTable.signedPath, signedSha256: contractFilesTable.signedSha256 })
+    .from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  const scan = data.imported === true || !c.workerSignaturePath || !files.length || files.some(f => !f.templateId || !f.unsignedPath)
+    || !fs.existsSync(path.join(UPLOADS_ROOT, c.workerSignaturePath));
+  if (scan) throw new Error("Умова підписана не в системі (завантажений скан) — підпис фірми зняти не можна; завантажте новий підписаний скан");
+  const tplIds = files.map(f => f.templateId!);
+  const kinds = await db.select({ kind: documentTemplatesTable.kind }).from(documentTemplatesTable).where(inArray(documentTemplatesTable.id, tplIds));
+  if (kinds.some(k => EVENT_KINDS.has(k.kind))) throw new Error("З аннексу, zaświadczenia й wypowiedzenia підпис фірми не знімається — згенеруйте документ заново");
+
+  const before = Array.isArray(data[DATA_COMPANY_UNSIGNED]) ? data[DATA_COMPANY_UNSIGNED] as unknown[] : [];
+  const history = [...before, {
+    at: new Date().toISOString(), by: adminId, companySignedAt: c.companySignedAt, companySignedBy: c.companySignedBy,
+    files: files.filter(f => f.signedPath).map(f => ({ fileId: f.id, signedPath: f.signedPath, signedSha256: f.signedSha256 })),
+  }];
+  // умова на статусі: паралельний другий клік або «Підписати заново» не мають пройти двічі. У data дописуємо
+  // лише свій ключ (jsonb ||), а не весь обʼєкт, прочитаний вище: паралельна зміна дат у signed пише в data
+  // «Data rozpoczęcia pracy» — цілий обʼєкт її затер би (ревʼю codex 08.12.2026)
+  const marker = (h: unknown[]) => sql`${contractsTable.data} || ${JSON.stringify({ [DATA_COMPANY_UNSIGNED]: h })}::jsonb`;
+  const [moved] = await db.update(contractsTable).set({
+    status: "worker_signed", companySignedBy: null, companySignedAt: null, data: marker(history), updatedAt: new Date(),
+  }).where(and(eq(contractsTable.id, contractId), eq(contractsTable.status, "signed"))).returning({ id: contractsTable.id });
+  if (!moved) throw new Error("Умову щойно змінили — оновіть сторінку");
+  try {
+    // ті самі дати → перерендер превʼю й підписаних файлів з підписом працівника, без печатки фірми
+    await updateContractDates(contractId, null, null);
+  } catch (err) {
+    // файли з печаткою ще на місці — повертаємо статус, щоб умова не лишилась «підписана працівником» з печаткою у
+    // файлі. Лише якщо умова досі в тому стані, який лишили ми: паралельне «Підписати заново» чи підпис фірми
+    // за час рендеру вже перевели її далі, і відкат їх затер би (ревʼю codex 08.12.2026)
+    await db.update(contractsTable).set({ status: "signed", companySignedBy: c.companySignedBy, companySignedAt: c.companySignedAt, data: marker(before), updatedAt: new Date() })
+      .where(and(eq(contractsTable.id, contractId), eq(contractsTable.status, "worker_signed"), isNull(contractsTable.companySignedAt)));
+    throw err;
+  }
+  await db.insert(signatureEventsTable).values({ contractId, event: "company_unsigned", extra: { by: adminId } })
+    .catch(err => logger.warn({ err: String(err), contractId }, "company_unsigned event failed"));
+  logger.info({ contractId, adminId }, "company signature revoked (signed → worker_signed, files re-rendered without stamp)");
+  await contractLegalityChanged(c.workerId);
+  const [updated] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+  return updated!;
+}
+
+export function finalizeContractSignature(contractId: number, adminId: number | null): Promise<{ stamped: boolean; reason?: string }> {
+  return withCompanySignLock(contractId, () => finalizeContractSignatureLocked(contractId, adminId));
+}
+async function finalizeContractSignatureLocked(contractId: number, adminId: number | null): Promise<{ stamped: boolean; reason?: string }> {
   const [contract] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!contract) throw new Error("Пакет не знайдено");
   if (contract.status !== "worker_signed") {
@@ -886,7 +957,10 @@ export async function finalizeContractSignature(contractId: number, adminId: num
   await contractLegalityChanged(contract.workerId);
   // підписано обома сторонами → задача виконавцю ZUS «зголосити» (services/hireRegistration.ts,
   // рішення власника 28.10.2026: не після підпису працівника, а коли умова повністю підписана); best-effort
-  import("./hireRegistration").then(m => m.startHireRegistrationFlow([contractId], adminId))
-    .catch(err => logger.warn({ err: String(err), contractId }, "hire registration flow failed"));
+  // повторний підпис після «Зняти підпис фірми» (#67) — той самий найм, задачу зголошення вдруге не ставимо
+  if (!Array.isArray((data as Record<string, unknown>)[DATA_COMPANY_UNSIGNED])) {
+    import("./hireRegistration").then(m => m.startHireRegistrationFlow([contractId], adminId))
+      .catch(err => logger.warn({ err: String(err), contractId }, "hire registration flow failed"));
+  }
   return stampOk ? { stamped: stamped > 0 } : { stamped: false, reason: "Печатка фірми не знайдена (uploads/company/stamp-<companyId>.png або COMPANY_STAMP_PNG)" };
 }

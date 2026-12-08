@@ -232,6 +232,65 @@ test("finalize: дозволено лише з worker_signed; ставить com
   assert.equal(again.status, 400, "signed — уже термінальний, повторний finalize неможливий");
 });
 
+// Зголошення #67 (рішення власника 08.12.2026): дату підписаної обома умови у файлі міняємо так — фірма знімає
+// свій підпис, офіс міняє дати (вони потрапляють у документ), фірма підписує знову. Підпис працівника лишається.
+test("company-unsign (#67): signed → worker_signed, дати потрапляють у файл, повторний підпис фірми; подієвий документ і чужий статус — 400", opts, async () => {
+  const { factoryId, companyId } = await mkFactory();
+  const workerId = await mkVerifiedWorker(companyId);
+  const { contractId, token } = await mkSentContract(workerId, factoryId);
+  const act = (url: string, body?: object) => request(app).post(`/api/contracts/${contractId}/${url}`).set("Cookie", owner).set(H).send(body ?? {});
+  const dates = (dateFrom: string) => request(app).patch(`/api/contracts/${contractId}/dates`).set("Cookie", owner).set(H).send({ dateFrom });
+  const shas = async () => (await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId))).map(f => f.signedSha256).sort().join(",");
+  const row = async () => (await db.select().from(contractsTable).where(eq(contractsTable.id, contractId)))[0]!;
+
+  assert.equal((await act("company-unsign")).status, 400, "ще не підписана обома — знімати нічого");
+  await request(app).post(`/api/sign/${token}/consent`).set(H);
+  await request(app).post(`/api/sign/${token}`).set(H).send({ signature: TINY_PNG });
+  assert.equal((await act("company-unsign")).status, 400, "підписав лише працівник — підпису фірми ще нема");
+  assert.equal((await act("finalize")).status, 200);
+  const stamped = await shas();
+  const workerSig = (await row()).workerSignaturePath;
+
+  // як було: у підписаній обома умові дати міняються лише в базі, файл той самий
+  assert.equal((await dates("2026-09-02")).status, 200);
+  assert.equal(await shas(), stamped, "підписаний обома файл не змінюється");
+
+  const un = await act("company-unsign");
+  assert.equal(un.status, 200, JSON.stringify(un.body));
+  assert.equal(un.body.status, "worker_signed");
+  assert.equal(un.body.companySignedAt, null);
+  assert.equal(un.body.companySignedBy, null);
+  assert.equal(un.body.workerSignaturePath, workerSig, "підпис працівника лишається");
+  assert.ok(un.body.signedAt, "час підпису працівника лишається");
+  assert.equal((un.body.data._companyUnsigned as unknown[]).length, 1, "зняття підпису — в історії умови");
+  const unstamped = await shas();
+  assert.notEqual(unstamped, stamped, "файли перерендерено без печатки фірми");
+  assert.equal((await db.select().from(signatureEventsTable).where(eq(signatureEventsTable.contractId, contractId))).filter(e => e.event === "company_unsigned").length, 1);
+
+  // тепер дата потрапляє і в документ
+  assert.equal((await dates("2026-09-03")).status, 200);
+  assert.notEqual(await shas(), unstamped, "у worker_signed зміна дат перерендерює підписаний файл");
+  assert.equal(((await row()).data as Record<string, string>)["Data rozpoczęcia pracy"], "2026-09-03");
+
+  const again = await act("finalize");
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.status, "signed");
+  assert.ok(again.body.companySignedAt);
+
+  // зняття підпису й підпис фірми водночас ідуть по черзі: стан і файли завжди з одного кроку
+  const [un2, fin2] = await Promise.all([act("company-unsign"), act("finalize")]);
+  assert.equal(un2.status, 200, JSON.stringify(un2.body));
+  const after = await row();
+  if (fin2.status === 200) { assert.equal(after.status, "signed"); assert.ok(after.companySignedAt); }
+  else { assert.equal(fin2.status, 400); assert.equal(after.status, "worker_signed"); assert.equal(after.companySignedAt, null); assert.equal((await act("finalize")).status, 200); }
+  assert.equal((after.data as Record<string, unknown[]>)._companyUnsigned!.length, 2);
+
+  // подієвий документ (аннекс / zaświadczenie / wypowiedzenie) так не відкривається
+  await db.update(contractsTable).set({ data: { ...((await row()).data as object), _forContractId: "1" } }).where(eq(contractsTable.id, contractId));
+  assert.equal((await act("company-unsign")).status, 400);
+  assert.equal((await row()).status, "signed");
+});
+
 test("resign (#43): підписану умову можна анулювати й надіслати на підпис знову — старий підпис в історії, новий токен, цикл підпису повторюється", opts, async () => {
   const { factoryId, companyId } = await mkFactory();
   const workerId = await mkVerifiedWorker(companyId);

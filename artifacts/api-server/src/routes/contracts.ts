@@ -752,6 +752,18 @@ router.post("/contracts/:id/finalize", WD, async (req: AuthedRequest, res) => {
   }
 });
 
+// signed → worker_signed: фірма знімає СВІЙ підпис, щоб виправити дати й підписати знову (зголошення #67,
+// services/contracts.ts revokeCompanySignature). Підпис працівника лишається; скани й подієві документи — 400.
+router.post("/contracts/:id/company-unsign", WD, async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  try {
+    const { revokeCompanySignature } = await import("../services/contracts");
+    ok(res, await revokeCompanySignature(id, req.admin?.adminId ?? null));
+  } catch (e: any) {
+    fail(res, /не знайдено/i.test(e?.message ?? "") ? 404 : 400, e?.message ?? "Не вдалося зняти підпис фірми");
+  }
+});
+
 // Будь-який нетермінальний статус → cancelled (з опційною причиною).
 router.post("/contracts/:id/cancel", WD, async (req, res) => {
   const id = Number(req.params.id);

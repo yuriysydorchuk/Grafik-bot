@@ -566,6 +566,12 @@ test("workerProfile без скоупу: ті самі поля, решта — 
   assert.equal((await patch(po.cookie, { factoryId: lodz.id })).status, 200);
   assert.equal((await patch(po.cookie, { factoryId: null })).status, 403);
   assert.equal((await patch(po.cookie, { nationality: "ukraine" })).status, 403);
+  // мова бота й документів (#69): відома мова або порожньо — так, вигадана — 400
+  assert.equal((await patch(po.cookie, { language: "uk" })).status, 200);
+  assert.equal((await db.select().from(workersTable).where(eq(workersTable.id, wPoz.id)))[0]!.language, "uk");
+  assert.equal((await patch(po.cookie, { language: "xx" })).status, 400);
+  assert.equal((await patch(po.cookie, { language: null })).status, 200);
+  assert.equal((await db.select().from(workersTable).where(eq(workersTable.id, wPoz.id)))[0]!.language, null);
   // головний (owner) — без обмежень, як і раніше
   const full = await patch(main.cookie, { nationality: "ukraine", factoryId: null });
   assert.equal(full.status, 200, JSON.stringify(full.body));

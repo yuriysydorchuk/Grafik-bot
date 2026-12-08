@@ -10,8 +10,7 @@ import { toast } from "sonner";
 import {
   ArrowLeft, ArrowRightLeft, Factory as FactoryIcon, Send, Clock, CalendarCheck, UserX, Activity, Gift, X,
   FileText, Plus, Pencil, Trash2, ExternalLink, AlertTriangle, Briefcase, Users, Upload, Car, Cake, IdCard, Wallet, BadgePlus, History, Home, KeyRound, Shirt, ShieldCheck, FileSignature, ChevronDown, ChevronUp, ChevronRight, Ban, Eye, Scale, RefreshCw, XCircle,
-  Download, Printer, Mail, ScanLine, UserCheck, Phone, Link2, GitMerge, RotateCcw, RotateCw, Copy,
-} from "lucide-react";
+  Download, Printer, Mail, ScanLine, UserCheck, Phone, Link2, GitMerge, RotateCcw, RotateCw, Copy, Languages } from "lucide-react";
 import { fmtIban } from "../lib/iban";
 import { SendFileModal, printFile } from "../components/SendFileModal";
 import { PdfPreview } from "../components/PdfPreview";
@@ -463,6 +462,11 @@ export default function WorkerDetail() {
               <InlineSelect value={w.nationality ?? ""} onChange={v => wpatch.mutate({ nationality: v || null })}
                 options={NATIONALITIES.map(n => ({ value: n.value, label: `${n.flag} ${t(n.label)}` }))} disabled={!canEdit} />
             </InfoRow>
+            {/* Мова бота = мова документів умови (#69): ролі з «даними профілю» великої форми «Редагувати» не мають */}
+            <InfoRow icon={Languages} label={t("Мова бота й документів")}>
+              <InlineSelect value={w.language ?? ""} onChange={v => wpatch.mutate({ language: v || null })} none={t("— не обрано —")}
+                options={WORKER_LANGUAGES} disabled={!canProfile} />
+            </InfoRow>
             <InfoRow icon={Send} label="Telegram">
               <span className="flex flex-wrap items-center gap-2">
                 <InlineText value={w.telegramId ?? ""} placeholder={t("не приєднаний")} width="w-32" onSave={v => wpatch.mutate({ telegramId: v.trim() || null })} disabled={!canEdit} />
@@ -711,6 +715,12 @@ function PeselMismatch({ what }: { what: string }) {
 }
 
 // Текстове значення «клік → інпут» для інлайн-редагування рядка інфо-картки
+// мови бота працівника (дзеркало bot/i18n.ts і WorkerModal) — ними ж генеруються документи умови
+const WORKER_LANGUAGES: { value: string; label: string }[] = [
+  { value: "uk", label: "🇺🇦 Українська" }, { value: "pl", label: "🇵🇱 Polski" }, { value: "en", label: "🇬🇧 English" },
+  { value: "es", label: "🇪🇸 Español" }, { value: "ru", label: "🇷🇺 Русский" },
+];
+
 function InlineText({ value, placeholder, width = "w-40", onSave, disabled }: { value: string; placeholder: string; width?: string; onSave: (v: string) => void; disabled?: boolean }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
@@ -1275,6 +1285,14 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
   const today = new Date().toLocaleDateString("sv-SE");
   const current = contracts.filter(c => isCurrentContract(c, today));
   const archive = contracts.filter(c => !isCurrentContract(c, today));
+  // архів (#68): подієві документи — під свою умову, якщо вона теж в архіві; решта — окремими рядками, як були
+  const archiveGroups = (() => {
+    const roots = new Map<number, { root: ContractSummary; docs: ContractSummary[] }>();
+    const isChild = (c: ContractSummary) => { const p = contractParentId(c); const parent = p ? archive.find(x => x.id === p) : undefined; return !!parent && !contractParentId(parent); };
+    for (const c of archive) if (!isChild(c)) roots.set(c.id, { root: c, docs: [] });
+    for (const c of archive) if (isChild(c)) roots.get(contractParentId(c)!)!.docs.push(c);
+    return [...roots.values()];
+  })();
   const standard = current.filter(c => c.factoryId == null);
   // підписані сталі пакети з фірмою — модалка генерації звіряє з фірмою обраної умови (26.10.2026)
   const standardSigned = standard.filter(c => c.status === "worker_signed" || c.status === "signed").map(c => ({ companyId: c.companyId, dateTo: c.dateTo }));
@@ -1339,7 +1357,9 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
                 </button>
                 {archiveOpen && (
                   <div className="divide-y divide-slate-50 border-t border-slate-100 bg-slate-50/40">
-                    {archive.map(c => <ContractRow key={c.id} c={c} workerId={workerId} onSaved={inv} archived showTarget />)}
+                    {archiveGroups.map(g => g.docs.length
+                      ? <ArchiveGroup key={g.root.id} root={g.root} docs={g.docs} workerId={workerId} onSaved={inv} />
+                      : <ContractRow key={g.root.id} c={g.root} workerId={workerId} onSaved={inv} archived showTarget />)}
                   </div>
                 )}
               </div>
@@ -1707,6 +1727,40 @@ function ContractChain({ workerId, title, subtitle, companyName, badge, list, mu
 // Один рядок умови: статус · період (або «дати не вказані · вказати») · дії;
 // нижче — підписи і документи пакета (чипи), «файли» розгортає перегляд/скачати/
 // друк/надіслати. В архіві той самий рядок компактніший і з назвою фабрики.
+// Короткі назви документів пакета: «Umowa — APT (дефолт ES)» → «Umowa», «Regulamin — ES» → «Regulamin»
+const contractDocNames = (c: ContractSummary): string[] => [...new Set((c.files ?? []).map(f => f.title.split(" — ")[0]!.trim()).filter(Boolean))];
+// Подієвий документ (wypowiedzenie, zaświadczenie, аннекс) → id умови, до якої його згенеровано
+const contractParentId = (c: ContractSummary): number | null => Number(c.data?._forContractId ?? c.data?._extendsContractId ?? 0) || null;
+
+// Архів (#68): документи одного періоду роботи — умова та її wypowiedzenie / zaświadczenie / аннекс — одним
+// рядком «фабрика · період» зі списком документів; розгортається в ті самі рядки, що й раніше.
+function ArchiveGroup({ root, docs, workerId, onSaved }: { root: ContractSummary; docs: ContractSummary[]; workerId: number; onSaved: () => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const all = [root, ...docs];
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(o => !o)} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-5 py-2 text-left text-sm hover:bg-slate-50">
+        {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
+        <span className="font-medium text-slate-700">{root.factoryId == null ? t("Стандартний пакет") : (root.factoryName ?? `#${root.factoryId}`)}{root.companyName ? ` · ${root.companyName}` : ""}</span>
+        {fmtPeriod(root) && <span className="tabular-nums text-slate-600">{fmtPeriod(root)}</span>}
+        <span className="flex flex-wrap items-center gap-1">
+          {all.map(c => {
+            const st = CONTRACT_STATUS[c.status] ?? CONTRACT_STATUS.draft!;
+            return <span key={c.id} className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-xs text-slate-600" title={t(st.label)}>{contractDocNames(c).join(" + ") || `#${c.id}`}</span>;
+          })}
+        </span>
+        <span className="ml-auto text-xs text-slate-400">{t("документів: {n}", { n: all.length })}</span>
+      </button>
+      {open && (
+        <div className="divide-y divide-slate-50 border-l-2 border-slate-200 pl-3">
+          {all.map(c => <ContractRow key={c.id} c={c} workerId={workerId} onSaved={onSaved} archived showTarget />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }: {
   c: ContractSummary; workerId: number; onSaved: () => void; newVersion?: boolean; archived?: boolean; showTarget?: boolean;
 }) {
@@ -1729,6 +1783,14 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
   const [termOpen, setTermOpen] = useState(false); // виповідзення на умові
   const isEventDoc = isEvent;
   const clearTerm = useMutation({ mutationFn: () => del(`/contracts/${c.id}/termination`), onSuccess: () => { onSaved(); toast.success(t("Виповідзення скасовано")); }, onError: (e: any) => toast.error(e.message) });
+  // #67: умова підписана обома В СИСТЕМІ (не скан, не подієвий документ) — фірма може зняти свій підпис,
+  // виправити дати (вони потраплять і у файл) і підписати знову; підпис працівника лишається
+  const canUnsignCompany = !archived && c.status === "signed" && !isEvent && !!c.companySignedAt && !c.data?.imported;
+  const unsignCompany = useMutation({
+    mutationFn: (id: number) => post(`/contracts/${id}/company-unsign`),
+    onSuccess: () => { onSaved(); toast.success(t("Підпис фірми знято — змініть дати й натисніть «Підписати від компанії»")); },
+    onError: (e: any) => toast.error(e.message),
+  });
   const finalize = useMutation({ mutationFn: (id: number) => post(`/contracts/${id}/finalize`), onSuccess: () => { onSaved(); toast.success(t("Підписано від компанії — пакет завершено")); }, onError: (e: any) => toast.error(e.message) });
   // підписати заново (#43): підписану умову анулюємо й шлемо той самий документ на підпис знову
   const resign = useMutation({
@@ -1765,8 +1827,10 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
         <Badge color={st.color}>{t(st.label)}</Badge>
         {newVersion && <span className="text-xs text-slate-500">{t("нова версія")}</span>}
         {showTarget && <span className="text-xs text-slate-600">{c.factoryId == null ? t("Стандартний пакет") : (c.factoryName ?? `#${c.factoryId}`)}{c.companyName ? ` · ${c.companyName}` : ""}</span>}
+        {/* в архіві одразу видно, ЩО це за документ (#68) — раніше лише після «файли» */}
+        {archived && contractDocNames(c).length > 0 && <span className="text-xs font-medium text-slate-700">{contractDocNames(c).join(" + ")}</span>}
         {editDates ? (
-          <EditContractDates contractId={c.id} initialFrom={c.dateFrom} initialTo={c.dateTo} onSaved={() => { setEditDates(false); onSaved(); }} onCancel={() => setEditDates(false)} />
+          <EditContractDates contractId={c.id} initialFrom={c.dateFrom} initialTo={c.dateTo} signed={c.status === "signed"} canUnsign={canUnsignCompany} onSaved={() => { setEditDates(false); onSaved(); }} onRefresh={onSaved} onCancel={() => setEditDates(false)} />
         ) : period ? (
           <span className="tabular-nums text-slate-700">{period}{canEditDates && <button type="button" onClick={() => setEditDates(true)} className="ml-1 text-xs text-slate-400 hover:text-red-600" title={t("Змінити дати")}><Pencil className="inline h-3 w-3" /></button>}</span>
         ) : archived ? (
@@ -1801,6 +1865,11 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
           )}
           {!archived && c.status === "worker_signed" && (
             <button onClick={() => finalize.mutate(c.id)} disabled={finalize.isPending} className="rounded-md bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100">{t("Підписати від компанії")}</button>
+          )}
+          {canUnsignCompany && (
+            <button disabled={unsignCompany.isPending}
+              onClick={async () => { if (await confirm({ title: t("Зняти підпис фірми?"), message: t("Умова повернеться у стан «підписав працівник»: печатка й підпис фірми зникнуть з файлів, підпис працівника лишиться. Після цього можна змінити дати — вони потраплять у документ — і підписати від компанії ще раз."), confirmText: t("Зняти підпис фірми") })) unsignCompany.mutate(c.id); }}
+              className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200" title={t("Зняти підпис фірми, щоб виправити дати в документі й підписати знову")}>{t("Зняти підпис фірми")}</button>
           )}
           {!archived && ["worker_signed", "signed"].includes(c.status) && (
             <button disabled={resign.isPending}
@@ -2028,15 +2097,43 @@ function AnnexModal({ contractId, current, onClose, onSaved }: { contractId: num
   );
 }
 
-function EditContractDates({ contractId, initialFrom, initialTo, onSaved, onCancel }: { contractId: number; initialFrom?: string | null; initialTo?: string | null; onSaved: () => void; onCancel?: () => void }) {
+// signed — умова підписана обома: сервер пише нові дати лише в базу, підписаний файл не змінюється (#67).
+// canUnsign — підписана в системі: пропонуємо зняти підпис фірми, тоді дати потраплять і у файл.
+function EditContractDates({ contractId, initialFrom, initialTo, signed, canUnsign, onSaved, onRefresh, onCancel }: { contractId: number; initialFrom?: string | null; initialTo?: string | null; signed?: boolean; canUnsign?: boolean; onSaved: () => void; onRefresh?: () => void; onCancel?: () => void }) {
   const t = useT();
+  const confirm = useConfirm();
   const [dateFrom, setDateFrom] = useState(initialFrom ?? "");
   const [dateTo, setDateTo] = useState(initialTo ?? "");
   const save = useMutation({
-    mutationFn: () => patch(`/contracts/${contractId}/dates`, { dateFrom: dateFrom || null, dateTo: dateTo || null }),
-    onSuccess: () => { toast.success(t("Дати збережено")); onSaved(); },
-    onError: (e: any) => toast.error(e.message),
+    // unsigned — підпис фірми щойно знято цим самим кроком (дати потрапляють і у файл)
+    mutationFn: async (unsigned: boolean) => {
+      await patch(`/contracts/${contractId}/dates`, { dateFrom: dateFrom || null, dateTo: dateTo || null });
+      return unsigned;
+    },
+    onSuccess: unsigned => {
+      if (unsigned) toast.success(t("Підпис фірми знято, дати змінено в документі — натисніть «Підписати від компанії»"));
+      else if (signed) toast.warning(t("Дати збережено в системі. У підписаному файлі вони не змінились."));
+      else toast.success(t("Дати збережено"));
+      onSaved();
+    },
+    // підпис уже знято, а дати не зберіглись — редактор лишається відкритим, рядок оновлюємо (видно справжній стан)
+    onError: (e: any, unsigned) => { toast.error(e.message); if (unsigned) onRefresh?.(); },
   });
+  const [unsigning, setUnsigning] = useState(false);
+  const submit = async () => {
+    if (!canUnsign) { save.mutate(false); return; }
+    if (!(await confirm({ title: t("Умова підписана обома сторонами"), message: t("Щоб нові дати були й у документі, підпис фірми буде знято, дати змінено у файлах (підпис працівника лишається). Після цього натисніть «Підписати від компанії»."), confirmText: t("Зняти підпис і змінити дати") }))) return;
+    setUnsigning(true);
+    try { await post(`/contracts/${contractId}/company-unsign`); }
+    catch (e: any) {
+      // підпис не знімається (старий скан без позначки, бракує файла підпису) — дати все одно можна зберегти в системі
+      setUnsigning(false);
+      if (await confirm({ title: t("Підпис фірми зняти не вдалося"), message: `${e.message} ${t("Зберегти дати лише в системі? У підписаному файлі вони не зміняться.")}`, confirmText: t("Зберегти лише в системі") })) save.mutate(false);
+      return;
+    }
+    setUnsigning(false);
+    save.mutate(true);
+  };
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <Input type="date" autoFocus value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="h-7 w-32 text-xs" />
@@ -2045,8 +2142,8 @@ function EditContractDates({ contractId, initialFrom, initialTo, onSaved, onCanc
       <button onClick={() => {
         if (!dateFrom && !dateTo) { toast.error(t("Вкажіть хоча б одну дату")); return; }
         if (dateFrom && dateTo && dateTo < dateFrom) { toast.error(t("Дата кінця раніше за дату початку")); return; }
-        save.mutate();
-      }} disabled={save.isPending}
+        void submit();
+      }} disabled={save.isPending || unsigning}
         className="rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50">
         {t("Зберегти дати")}
       </button>
@@ -2949,6 +3046,9 @@ function DocRow({ icon: Icon, label, subLabel, state, canLegal, companies, reque
     : type?.code === "stay_case_certificate" ? (doc.caseStatus === "submitted" || doc.caseStatus === "in_progress" || !doc.caseStatus
         ? (doc.submittedAt ? t("подано {date}", { date: fmtDocDate(doc.submittedAt) }) : t("справа в toku"))
         : t(CASE_STATUS_LABEL[doc.caseStatus]))
+    // Powiadomienie (#66): дата подання видна одразу в рядку, а не лише у вікні документа
+    : state.indefinite && type?.code === "powiadomienie_ua" && (doc.submittedAt || doc.validFrom || doc.issuedAt)
+      ? `${t("подано {date}", { date: fmtDocDate((doc.submittedAt || doc.validFrom || doc.issuedAt)!) })} · ${t("безстроково")}`
     : state.indefinite ? t("безстроково")
     : state.expiresAt ? (expiryTone(dLeft, leadDaysCache) ? t("до {date} · {n} дн.", { date: fmtDocDate(state.expiresAt), n: dLeft ?? "" }) : t("до {date}", { date: fmtDocDate(state.expiresAt) }))
     : t("дата не вказана");

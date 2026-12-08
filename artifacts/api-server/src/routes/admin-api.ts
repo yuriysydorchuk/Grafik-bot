@@ -87,7 +87,9 @@ const LIFECYCLE = requireAnyCap("editData", "workerLifecycle");
 // Основні дані профілю без решти редагування (cap workerProfile, 07.12.2026): офіс-менеджер править імʼя,
 // PESEL, стать, посаду, фабрику й фірму своїх людей. Решта полів PATCH /workers/:id — лише editData.
 const PROFILE_RW = requireAnyCap("editData", "workerProfile");
-const PROFILE_ONLY_FIELDS: ReadonlySet<string> = new Set(["fullName", "middleName", "pesel", "gender", "positionId", "factoryId", "companyId"]);
+const PROFILE_ONLY_FIELDS: ReadonlySet<string> = new Set(["fullName", "middleName", "pesel", "gender", "positionId", "factoryId", "companyId", "language"]);
+// мови бота працівника = мови шаблонів документів (bot/i18n.ts)
+const WORKER_LANGS: ReadonlySet<string> = new Set(["uk", "en", "es", "ru", "pl"]);
 const ADV = requireAnyCap("editData", "advances");
 // Документи працівника: додавати/правити/завантажувати файл — editData АБО кадрові cap-и
 // (офіс-менеджер: workerDocs/legalization, 01.10.2026). Видалення лишається на RW.
@@ -591,7 +593,9 @@ router.patch("/workers/:id", PROFILE_RW, async (req, res) => {
   const patchAdmin = (req as AuthedRequest).admin!;
   if (!hasCap(patchAdmin.role, patchAdmin.caps, "editData")) {
     const extra = Object.keys(req.body ?? {}).filter(k => !PROFILE_ONLY_FIELDS.has(k));
-    if (extra.length) return fail(res, 403, `Ваша роль править лише основні дані профілю (імʼя, PESEL, стать, посада, фабрика, фірма). Недоступно: ${extra.join(", ")}`);
+    if (extra.length) return fail(res, 403, `Ваша роль править лише основні дані профілю (імʼя, PESEL, стать, посада, фабрика, фірма, мова). Недоступно: ${extra.join(", ")}`);
+    // мова бота й документів (зголошення #69): лише відома мова або порожньо
+    if (language != null && language !== "" && !(typeof language === "string" && WORKER_LANGS.has(language))) return fail(res, 400, "Невідома мова");
     if (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim())) return fail(res, 400, "Імʼя не може бути порожнім");
     for (const k of ["middleName", "pesel"] as const) {
       const v = req.body?.[k];
