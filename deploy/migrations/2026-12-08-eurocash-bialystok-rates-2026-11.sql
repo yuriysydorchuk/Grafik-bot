@@ -13,7 +13,8 @@
 -- Одноразово: якщо у вкладки 2026-11 блок уже є — нічого не міняємо.
 do $$
 declare
-  lbl text := (select name from factories where id = 8); -- EUROCASH BIAŁYSTOK (EUROCASH_FACTORY_IDS)
+  -- за назвою, не за id (id локальної й прод-бази можуть різнитись)
+  lbl text := (select name from factories where name ilike 'EUROCASH BIA%' order by id limit 1);
   src record;
   blk jsonb := '[
     ["STAWKA EUROCASH", 41.2, 43.5, 47.0, 49.0, 53.0, 56.5, 61.0, 63.5, 65.0, 66.5, 68.0, 69.5],
@@ -23,8 +24,9 @@ declare
     ["Próg wydajnościowy", 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
   ]'::jsonb;
 begin
-  if lbl is null or lbl not ilike 'EUROCASH BIA%' then
-    raise exception 'фабрика id=8 — не EUROCASH BIAŁYSTOK (%)', lbl;
+  if lbl is null then
+    raise notice 'фабрики EUROCASH BIAŁYSTOK немає (порожня база) — пропускаю';
+    return;
   end if;
   if exists (select 1 from svodni_tab_meta
              where period_month = '2026-11' and factory_label = lbl and info ? 'stawkaEurocash') then
@@ -36,7 +38,8 @@ begin
    where factory_label = lbl and info ? 'stawkaEurocash'
    order by period_month desc limit 1;
   if src is null then
-    raise exception 'немає чинного блоку STAWKA EUROCASH для % — нема звідки взяти місто вкладки', lbl;
+    raise notice 'немає чинного блоку STAWKA EUROCASH для % (нема звідки взяти місто вкладки) — пропускаю', lbl;
+    return;
   end if;
   update svodni_tab_meta set info = info || jsonb_build_object('stawkaEurocash', blk)
    where period_month = '2026-11' and factory_label = lbl and city = src.city;

@@ -188,7 +188,13 @@ export interface PayoutRule {
   stazMinHours: number | null;  // мін. годин/міс для стажевого (null = без порога)
   stazSteps: { days: number; add: number }[]; // сходинки за днями стажу на кінець місяця
   premiaCash: boolean;          // колонка Premia — завжди готівкою (крім студентів до 26)
+  kontoAll: boolean;            // хто отримує на конто — отримує всю виплату; księg. години можуть перевищити відпрацьовані
 }
+
+/** Позначка рядка «усе на конто цього місяця» (кнопка сводної, `POST /svodni/rows/:id/konto-all`):
+ *  живе в `extras.kontoAll` ({by, byId, at, prev}), у профіль не пишеться. */
+export const kontoAllMarked = (extras: Record<string, unknown> | null | undefined): boolean =>
+  extras?.kontoAll != null && extras.kontoAll !== false;
 
 // Legacy-правила (діяли хардкодом до 08.2026, лишаються фолбеком для фабрик без
 // записів у factory_payout_rules — сідити БД небезпечно через розʼїзд id
@@ -201,7 +207,7 @@ export function legacyPayoutRule(factoryId: number | null | undefined, factoryLa
   const label = norm(String(factoryLabel ?? ""));
   const rule: PayoutRule = {
     capH: null, capHighH: null, capThresholdH: null, capFirm: null,
-    cashBonus: 0, stazBonus: false, stazMinHours: null, stazSteps: [], premiaCash: false,
+    cashBonus: 0, stazBonus: false, stazMinHours: null, stazSteps: [], premiaCash: false, kontoAll: false,
   };
   if (/DEZYNFEKCJA|SERWIS\s*PLUS|^LST\b/i.test(label)) { rule.capH = 60; rule.capHighH = 70; rule.capThresholdH = 200; }
   else if (/SUSHI/i.test(label)) { rule.capH = 80; rule.capFirm = "ES"; }
@@ -480,10 +486,14 @@ export function ksiegRatesOf(
 ): { netto: number | null; brutto: number | null } {
   const facBonus = typeof row.extras?.facBonus === "number" ? (row.extras.facBonus as number) : 0;
   const netto = row.rateNetto != null ? r2(row.rateNetto - facBonus) : null;
+  // «брутто ≤ нетто» звіряється по НЕокругленій ставці: дробова ставка порогу Eurocash
+  // (34,004898 = 34,004898) після округлення нетто до гроша (34,00) переставала бути
+  // студентською парою — студент ішов по 25,35/31,40 з вигаданим брутто (листопад 2026)
+  const nettoRaw = row.rateNetto != null ? Math.round((row.rateNetto - facBonus) * 1e6) / 1e6 : null;
   const untaxed = (row.isStudent === true || ls === "student")
-    && row.rateBrutto != null && netto != null && row.rateBrutto <= netto + 0.001;
+    && row.rateBrutto != null && nettoRaw != null && row.rateBrutto <= nettoRaw + 0.001;
   return {
-    netto: netto != null ? (untaxed ? netto : Math.min(netto, KSIEG_STD_NETTO())) : null,
+    netto: netto != null ? (untaxed ? nettoRaw : Math.min(netto, KSIEG_STD_NETTO())) : null,
     brutto: row.rateBrutto != null ? (untaxed ? row.rateBrutto : Math.min(row.rateBrutto, KSIEG_STD_BRUTTO())) : null,
   };
 }
@@ -501,6 +511,15 @@ export function applyLegalDefaults(row: SvodniParsedRow, force = false, ctx: Leg
   const rule = ctx.rule !== undefined ? ctx.rule : legacyPayoutRule(ctx.factoryId ?? null, ctx.factoryLabel ?? null);
   const capH = ctx.declaredCapH !== undefined ? ctx.declaredCapH : declaredCapOf(rule, row.hours ?? null, ctx.firm ?? null);
   const { netto: ksiegNettoRate, brutto: ksiegBruttoRate } = ksiegRatesOf(row, ls);
+  // «Усе на конто» понад години (08.12.2026, рішення власника) — виняток із
+  // правила «księg. години ≤ відпрацьованих»: (а) позначка рядка — кнопка
+  // сводної на цей місяць: на конто йде ВСЯ виплата, вкл. готівкові бонуси,
+  // премію й доплату, понад побажання профілю; (б) правило фабрики `kontoAll`:
+  // хто за правилами отримує щось на конто — отримує все (готівкові складові
+  // правила лишаються готівкою, побажання профілю «N год»/«сума» сильніше).
+  // Księg. години оподаткованої пари тоді = конто ÷ księg. нетто.
+  const manualAll = kontoAllMarked(row.extras);
+  const overHours = manualAll || !!rule?.kontoAll;
   // Готівкові складові, які конто НЕ може зʼїсти в жодній гілці (вкл. побажання
   // «все на конто»); виняток — студент до 26: його виплата вся на конто.
   const stud26 = !!(row.isStudent && row.under26);
@@ -516,7 +535,10 @@ export function applyLegalDefaults(row: SvodniParsedRow, force = false, ctx: Leg
   // мінус готівкова доплата (якщо вона всередині doWyplaty), мінус готівкові
   // бонус і премія Agram.
   // Якщо конто обрізане кепом — księgowe години/брутто рахуються від фактичного конто.
-  const cap = Math.max(row.doWyplaty - (doplataInPayout ? doplata : 0) - bonusSum - premiaCash, 0);
+  // позначка рядка: на конто все, що людина отримує, — у Лодзі це ще й Dopłata ES поверх «до виплати»
+  const payAll = row.doWyplaty + (doplataInPayout ? 0 : doplata);
+  const cap = manualAll ? Math.max(payAll, 0)
+    : Math.max(row.doWyplaty - (doplataInPayout ? doplata : 0) - bonusSum - premiaCash, 0);
   // неоподаткована пара (студент: нетто = брутто) — конто може нести й премії: księg. brutto = конто
   const untaxedRates = (row.isStudent === true || ls === "student")
     && ksiegNettoRate != null && ksiegBruttoRate != null && ksiegBruttoRate <= ksiegNettoRate + 0.001;
@@ -532,7 +554,7 @@ export function applyLegalDefaults(row: SvodniParsedRow, force = false, ctx: Leg
     // надлишок — готівкою (брутто понад години не вигадуємо). Неоподаткована —
     // усе на конто, як і було; обрізаються лише години (премія — у брутто = конто).
     if (ctx.kontoHoursCap != null) konto = Math.min(konto, ctx.kontoHoursCap); // сегменти: Σ ємностей вікон
-    else if (!untaxed && workedH != null && ksiegNettoRate != null && ksiegNettoRate > 0)
+    else if (!overHours && !untaxed && workedH != null && ksiegNettoRate != null && ksiegNettoRate > 0)
       konto = Math.min(konto, r2(workedH * ksiegNettoRate));
     row.konto = konto;
     row.ksiegNetto = konto;
@@ -542,7 +564,9 @@ export function applyLegalDefaults(row: SvodniParsedRow, force = false, ctx: Leg
     // лишались повні години при меншій сумі, і пара рвалась рівно на суму знять
     // (BIMIZ 07.2026, рішення 22.08.2026). Стеля — відпрацьовані (див. вище).
     const fromKonto = ksiegNettoRate != null && ksiegNettoRate > 0 ? r2(konto / ksiegNettoRate) : declaredHours;
-    const hoursCapped = fromKonto != null && workedH != null && fromKonto > workedH;
+    // «усе на конто» понад години: оподаткована пара декларує конто ÷ ставка (понад
+    // відпрацьовані); неоподаткована й далі ріже години — її брутто = конто без вигаданих годин
+    const hoursCapped = fromKonto != null && workedH != null && fromKonto > workedH && (untaxed || !overHours);
     row.hoursDeclared = hoursCapped ? workedH : fromKonto;
     // księg. brutto — від фактичного конто: konto ÷ ставка нетто × ставка брутто
     // (не «всі години × брутто» — конто може включати премію чи бути обрізаним)
@@ -554,8 +578,19 @@ export function applyLegalDefaults(row: SvodniParsedRow, force = false, ctx: Leg
         : row.hoursDeclared != null && ksiegBruttoRate != null ? r2(row.hoursDeclared * ksiegBruttoRate) : null;
     row.gotowka = r2(row.doWyplaty! - konto + (doplataInPayout ? 0 : doplata));
   };
-  const pref = ctx.payoutPref;
-  if (pref && (pref.kind === "all_konto" || pref.value != null)) {
+  // Eurocash: без побажання в профілі — «усе на конто» (рішення власника 06.08.2026). Типове
+  // значення живе тут, а не у викликачах: правка клітинки й перерахунки мають давати той самий
+  // розклад, що й «До сводної» (раніше типове знав лише from-hours).
+  // Явний статус «не оформлений» (Nie zgłoszony / маркер from-hours «не оформлений») типове не
+  // перебиває — готівкою, як і було при правці клітинки; from-hours передає своє побажання сам,
+  // його поведінка не міняється.
+  const explicitUnreg = ls === "oczekuje" || /не оформлен/i.test(String(row.extras.zusStatus ?? ""));
+  const pref = ctx.payoutPref
+    ?? (!explicitUnreg && ctx.factoryId != null && EUROCASH_FACTORY_IDS.has(ctx.factoryId) ? { kind: "all_konto" as const, value: null } : null);
+  const notifiedSplit = row.hoursNotified != null && row.hoursNotified > 0 && row.hours != null && ksiegNettoRate != null;
+  if (manualAll) {
+    finish(payAll, row.hours ?? null);
+  } else if (pref && (pref.kind === "all_konto" || pref.value != null)) {
     // побажання працівника — понад статуси й oświadczenie (заробив менше → менша сума через cap)
     if (pref.kind === "all_konto") finish(row.doWyplaty, row.hours ?? null);
     else if (pref.kind === "hours") finish((pref.value ?? 0) * (ksiegNettoRate ?? 0), ksiegNettoRate ? r2(pref.value ?? 0) : null);
@@ -566,9 +601,13 @@ export function applyLegalDefaults(row: SvodniParsedRow, force = false, ctx: Leg
     // не оформлений / без статусу — все готівкою (перед гілкою освядчення:
     // вписані колись години дозволу без статусу конто не відкривають)
     finish(0, 0);
-  } else if (row.hoursNotified != null && row.hoursNotified > 0 && row.hours != null && ksiegNettoRate != null) {
-    const declared = Math.min(row.hoursNotified, row.hours, capH ?? Infinity);
-    finish(declared * ksiegNettoRate, r2(declared));
+  } else if (rule?.kontoAll && (notifiedSplit || ls != null)) {
+    // правило фабрики «усе на конто»: оформлений отримує всю виплату на конто
+    // (без нього — години повідомлення / стеля годин / księg. ставка нижче)
+    finish(row.doWyplaty, row.hours ?? null);
+  } else if (notifiedSplit) {
+    const declared = Math.min(row.hoursNotified!, row.hours!, capH ?? Infinity);
+    finish(declared * ksiegNettoRate!, r2(declared));
   } else if (ls != null) {
     // оформлений без oświadczenia-годин: все на карту, але не вище фабричної
     // стелі годин. Бонусна ставка (платіжна нетто ВИЩА за księgową, напр.
@@ -1351,7 +1390,8 @@ export function computeSegmented(
     }
     // особа обмежена повідомленням, а сегменту ліміту не лишилось → konto 0
     // (інакше applyLegalDefaults трактує «0 годин» як «без oświadczenia — все на карту»)
-    if (notifyLimited && usesNotify && (segNotify ?? 0) <= 0 && row.doWyplaty != null) {
+    // правило фабрики «усе на конто» ліміт повідомлення не застосовує — вікно лишається на конто
+    if (notifyLimited && usesNotify && (segNotify ?? 0) <= 0 && row.doWyplaty != null && !segRule?.kontoAll) {
       // доплата поверх doWyplaty — лише в Лодзі; у Любліні/Познані вона вже всередині
       const doplata = parent.city === "Лодзь" && typeof extras.doplataEs === "number" ? extras.doplataEs : 0;
       row.konto = 0; row.ksiegNetto = 0; row.ksiegBrutto = 0; row.hoursDeclared = 0;
@@ -1395,6 +1435,7 @@ export function computeSegmented(
       a + ((s.isStudent && s.under26) ? 0 : (s.facBonus ?? 0) * (s.hours ?? 0)), 0));
     const prowExtras: Record<string, unknown> = { ...(parent.extras as Record<string, unknown>) };
     delete prowExtras.facBonus;
+    delete prowExtras.kontoAll; // позначка рядка на порізаний місяць не діє (і превʼю порізки її не бачить)
     if (bonusTotal > 0 && parentOut.hours) prowExtras.facBonus = r2(bonusTotal / parentOut.hours);
     const prow: any = {
       hours: parentOut.hours, rateNetto: parentOut.rateNetto, rateBrutto: parentOut.rateBrutto,
@@ -1435,7 +1476,9 @@ export function computeSegmented(
       const share = wSumK > 0 ? kontoM * Math.max(weights[i]!, 0) / wSumK : 0;
       if (share <= 0) continue;
       const hMax = Math.max(c.hours, 0); // коригувальні мінусові години вікна не віднімають księgowych
-      hd += c.kn != null && c.kn > 0 ? Math.min(share / c.kn, hMax) : hMax;
+      // правило фабрики «усе на конто»: оподатковане вікно декларує конто ÷ ставка (понад відпрацьовані)
+      const overWin = !!segRule?.kontoAll && !c.untaxed;
+      hd += c.kn != null && c.kn > 0 ? (overWin ? share / c.kn : Math.min(share / c.kn, hMax)) : hMax;
       if (kb != null) kb = c.untaxed ? kb + share : c.kn != null && c.kn > 0 && c.kb != null ? kb + share / c.kn * c.kb : null;
     }
     prow.hoursDeclared = r2(hd);

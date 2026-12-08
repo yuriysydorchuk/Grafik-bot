@@ -4,7 +4,7 @@ import {
   parseLublinTab, parseWorkList, parseLodzFullTab, parseGotowkaTab, overlayGotowka, computeMismatch, parseOfficeTab,
   legalStatusOf, applyLegalDefaults, computePayout, agramBonusPerHour, monthsBetween, monthEndStr, ksiegRatesOf,
   segmentsBase, splitTotalByWindows, computeSegmented, debtCarryFromRow,
-  eurocashRatesFromBlock, eurocashBracketIndex,
+  eurocashRatesFromBlock, eurocashBracketIndex, legacyPayoutRule, kontoAllMarked,
 } from "./svodni.ts";
 
 const near = (actual: number | null | undefined, expected: number, msg?: string) =>
@@ -1221,4 +1221,157 @@ test("порізаний рядок «N годин» з відрахування
   // мінусові години коригувального вікна не дають мінусових księg. год
   const { parent: b } = computeSegmented({ ...base, hostel: 300, extras: { premiaEs: 50 } } as any, [win(-10, 30, 31.4), win(20, 20, 25)], { kind: "amount", value: 150 });
   assert.ok((b.hoursDeclared ?? 0) >= 0, `години ${b.hoursDeclared}`);
+});
+
+// ── «Усе на конто» понад години (08.12.2026): кнопка рядка і правило фабрики ───
+const mkKontoRow = (hours: number | string, brutto: number | string, netto: number | string, doW: number, status: string) => parseLublinTab("TESTOWA", [
+  [46174, "Ilość godz w powiadomieniu", "Ilość godzin", "Stawka brutto", "Stawka netto", "Do wypłaty Netto", "Księgowość"],
+  ["TEST OSOBA", "", hours, brutto, netto, doW, status],
+])!.rows[0]!;
+const KONTO_MARK = { by: "Test", byId: 1, at: "2026-12-08 10:00", prev: {} };
+
+test("кнопка «усе на конто» на рядку: вся виплата на конто, księg. години понад відпрацьовані", () => {
+  // не студент, нетто 31,40 > księg. 25,35: без позначки 1 149,80 лишається готівкою (тест 22.10.2026)
+  const a = mkKontoRow(276, 31.4, 31.4, 8146.4, "");
+  a.extras.kontoAll = KONTO_MARK;
+  assert.equal(kontoAllMarked(a.extras), true);
+  applyLegalDefaults(a, true, { factoryLabel: "DAWTONA", profileLegal: "polak" });
+  near(a.konto, 8146.4); near(a.ksiegNetto, 8146.4); near(a.gotowka, 0);
+  near(a.hoursDeclared, 321.36, "години = конто ÷ 25,35");
+  near(a.ksiegBrutto, 10090.61, "брутто = години × 31,40");
+  // позначка сильніша за побажання профілю і забирає на конто готівкові складові:
+  // вшитий бонус (facBonus), премію «завжди готівкою» і доплату ES
+  const b = mkKontoRow(100, 31.4, 26.85, 2685 + 200 + 150, "Zgłoszony, Wyżej 26");
+  b.premia = 200; b.extras.facBonus = 1.5; b.extras.doplataEs = 150; b.extras.kontoAll = KONTO_MARK;
+  applyLegalDefaults(b, true, {
+    factoryLabel: "TESTOWA", city: "Люблін", payoutPref: { kind: "amount", value: 500 },
+    rule: { ...legacyPayoutRule(null, "TESTOWA"), cashBonus: 1.5, premiaCash: true },
+  });
+  near(b.konto, 3035); near(b.gotowka, 0);
+  near(b.hoursDeclared, 3035 / 25.35);
+  // студент до 26 (нетто = брутто) з премією: усе на конто, години — не більше відпрацьованих, брутто = конто
+  const c = mkKontoRow(100, 31.4, 31.4, 3340, "Zgłoszony, do 26, student");
+  c.extras.kontoAll = KONTO_MARK;
+  applyLegalDefaults(c, true, { factoryLabel: "TESTOWA" });
+  near(c.konto, 3340); near(c.ksiegBrutto, 3340); near(c.hoursDeclared, 100); near(c.gotowka, 0);
+  // мінусова виплата — на конто нуль, борг лишається в готівці
+  const d = mkKontoRow(10, 31.4, 25.35, -120, "Zgłoszony, Wyżej 26");
+  d.extras.kontoAll = KONTO_MARK;
+  applyLegalDefaults(d, true, { factoryLabel: "TESTOWA" });
+  near(d.konto, 0); near(d.gotowka, -120);
+  // Лодзь: Dopłata ES іде ПОВЕРХ «до виплати» — з позначкою теж на конто, готівки нуль
+  const e = mkKontoRow(100, 31.4, 25.35, 2535, "Zgłoszony, Wyżej 26");
+  e.extras.doplataEs = 150; e.extras.kontoAll = KONTO_MARK;
+  applyLegalDefaults(e, true, { factoryLabel: "TESTOWA", city: "Лодзь" });
+  near(e.konto, 2685); near(e.gotowka, 0); near(e.hoursDeclared, 2685 / 25.35);
+  // без позначки (false / відсутня) — звичайні правила
+  assert.equal(kontoAllMarked({ kontoAll: false }), false);
+  assert.equal(kontoAllMarked({}), false);
+});
+
+test("правило фабрики «усе на конто»: Eurocash Białystok — нічна доплата теж на конто, побажання профілю сильніше", () => {
+  const rule = { ...legacyPayoutRule(8, "EUROCASH BIAŁYSTOK"), kontoAll: true };
+  const noRule = legacyPayoutRule(8, "EUROCASH BIAŁYSTOK");
+  // 22 год × 24,60 + 12 нічних × 3,50 = 583,20; без статусу в профілі (Eurocash — типово «усе на конто»)
+  const a0 = mkKontoRow(22, 30.5, 24.6, 583.2, "");
+  applyLegalDefaults(a0, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule: noRule });
+  near(a0.konto, 541.2, "без правила: стеля відпрацьовані × нетто"); near(a0.gotowka, 42); near(a0.hoursDeclared, 22);
+  const a = mkKontoRow(22, 30.5, 24.6, 583.2, "");
+  applyLegalDefaults(a, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule });
+  near(a.konto, 583.2); near(a.gotowka, 0);
+  near(a.hoursDeclared, 23.71); near(a.ksiegBrutto, 723.07);
+  // нетто 26,24 > księg. 25,35 і нічні: 228 × 26,24 + 89 × 3,50 − 70 = 6 224,22 → усе на конто, 245,53 год
+  const b = mkKontoRow(228, 32.5, 26.24, 6224.22, "Zgłoszony, Wyżej 26");
+  applyLegalDefaults(b, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule });
+  near(b.konto, 6224.22); near(b.gotowka, 0); near(b.hoursDeclared, 245.53); near(b.ksiegBrutto, 6224.22 / 25.35 * 31.4);
+  // побажання профілю «2000 на конто» (Валенс: рядок без годин) — правило його не перебиває
+  const v = mkKontoRow("", "", "", 6156.71, "Zgłoszony, student");
+  applyLegalDefaults(v, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule, payoutPref: { kind: "amount", value: 2000 } });
+  near(v.konto, 2000); near(v.gotowka, 4156.71);
+  // студент до 26 — як і без правила: усе на конто, години не накручуються
+  const s = mkKontoRow(212, 32.5, 32.5, 7189, "Zgłoszony, do 26, student");
+  applyLegalDefaults(s, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule });
+  near(s.konto, 7189); near(s.hoursDeclared, 212); near(s.ksiegBrutto, 7189); near(s.gotowka, 0);
+});
+
+test("правило фабрики «усе на конто» на звичайній фабриці: не оформлений — готівкою, бонус правила — готівкою", () => {
+  const rule = { ...legacyPayoutRule(null, "TESTOWA"), kontoAll: true };
+  // не оформлений / без статусу — правило конто не відкриває
+  const a = mkKontoRow(100, 31.4, 25.35, 2535, "");
+  applyLegalDefaults(a, true, { factoryLabel: "TESTOWA", rule });
+  near(a.konto, 0); near(a.gotowka, 2535);
+  // оформлений з годинами повідомлення 40: без правила на конто 40 год, з правилом — усе
+  const mkN = () => parseLublinTab("TESTOWA", [
+    [46174, "Ilość godz w powiadomieniu", "Ilość godzin", "Stawka brutto", "Stawka netto", "Premia", "Do wypłaty Netto", "Księgowość"],
+    ["TEST OSOBA", 40, 100, 31.4, 25.35, 300, 2835, "Zgłoszony, Wyżej 26"],
+  ])!.rows[0]!;
+  const b0 = mkN();
+  applyLegalDefaults(b0, true, { factoryLabel: "TESTOWA", rule: legacyPayoutRule(null, "TESTOWA") });
+  near(b0.konto, 40 * 25.35); near(b0.hoursDeclared, 40);
+  const b = mkN();
+  applyLegalDefaults(b, true, { factoryLabel: "TESTOWA", rule });
+  near(b.konto, 2835); near(b.gotowka, 0); near(b.hoursDeclared, 2835 / 25.35);
+  // готівковий бонус правила (вшитий у ставку) лишається готівкою — на конто решта
+  const c = mkKontoRow(100, 31.4, 26.85, 2685, "Zgłoszony, Wyżej 26");
+  c.extras.facBonus = 1.5;
+  applyLegalDefaults(c, true, { factoryLabel: "TESTOWA", rule: { ...rule, cashBonus: 1.5 } });
+  near(c.konto, 2535); near(c.gotowka, 150);
+});
+
+test("Eurocash: типове «усе на конто» знає сам рушій — правка клітинки не скидає розклад у готівку", () => {
+  // без побажання й без статусу в профілі: раніше перерахунок поза «До сводної» клав усе готівкою
+  const a = mkKontoRow(22, 30.5, 24.6, 541.2, "");
+  applyLegalDefaults(a, true, { factoryLabel: "EUROCASH LUBLIN", factoryId: 9 });
+  near(a.konto, 541.2); near(a.gotowka, 0);
+  // явний «не оформлений» типове Eurocash не перебиває — готівкою (і з правилом фабрики теж)
+  for (const status of ["не оформлений", "Nie zgłoszony"]) {
+    const u = mkKontoRow(22, 30.5, 24.6, 541.2, status);
+    applyLegalDefaults(u, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule: { ...legacyPayoutRule(8, "EUROCASH BIAŁYSTOK"), kontoAll: true } });
+    near(u.konto, 0, status); near(u.gotowka, 541.2, status);
+  }
+  // та сама людина на звичайній фабриці — без статусу все готівкою
+  const b = mkKontoRow(22, 30.5, 24.6, 541.2, "");
+  applyLegalDefaults(b, true, { factoryLabel: "TESTOWA", factoryId: 50 });
+  near(b.konto, 0); near(b.gotowka, 541.2);
+});
+
+test("порізаний місяць і «усе на конто»: правило фабрики діє по вікнах, позначка рядка — ні", () => {
+  const rule = { ...legacyPayoutRule(null, "TESTOWA"), kontoAll: true };
+  const base = {
+    city: "Люблін", factoryLabel: "TESTOWA", firm: null, factoryId: 50, rule, hoursNotified: 40,
+    premia: null, zaliczka: null, zaliczkaBd: null, hostel: null, odziez: null, dojazd: null, kara: null,
+    komornik: null, kaucja: null, potracenia: null, extras: {} as Record<string, unknown>,
+  };
+  const win = (hours: number, netto: number, brutto: number) => ({ hours, rateNetto: netto, rateBrutto: brutto, isStudent: false, under26: false, legal: "powiadomienie", facBonus: null });
+  // два вікна по 60 год, повідомлення 40 год вичерпує перше: без правила друге пішло б готівкою
+  const { parent, segs } = computeSegmented(base as any, [win(60, 26.24, 32.5), win(60, 26.24, 32.5)], null);
+  near(parent.doWyplaty, 3148.8); near(parent.konto, 3148.8); near(parent.gotowka, 0);
+  near(segs[1]!.konto, 1574.4, "друге вікно теж на конто");
+  near(parent.hoursDeclared, 2 * r2t(1574.4 / 25.35), "години понад відпрацьовані — сумою вікон");
+  // побажання профілю «усе на конто» + правило: години батька не обрізаються відпрацьованими
+  const { parent: p2 } = computeSegmented(base as any, [win(60, 26.24, 32.5), win(60, 26.24, 32.5)], { kind: "all_konto", value: null });
+  near(p2.konto, 3148.8); near(p2.hoursDeclared, 3148.8 / 25.35); near(p2.ksiegBrutto, 3148.8 / 25.35 * 31.4);
+  // позначка рядка в extras батька порізаний місяць не зачіпає (без правила — звичайний розклад)
+  const noRule = { ...base, rule: legacyPayoutRule(null, "TESTOWA"), extras: { kontoAll: { by: "Test" } } };
+  const { parent: p3 } = computeSegmented(noRule as any, [win(60, 26.24, 32.5), win(60, 26.24, 32.5)], { kind: "amount", value: 500 });
+  near(p3.konto, 500); near(p3.gotowka, 2648.8);
+});
+const r2t = (n: number) => Math.round(n * 100) / 100;
+
+test("студент з дробовою ставкою порогу Eurocash (34,004898): пара лишається неоподаткованою — brutto = конто, годин не більше відпрацьованих", () => {
+  // нетто, округлене до гроша (34,00), менше за брутто 34,0049 — раніше студент ішов по 25,35/31,40
+  const kr = ksiegRatesOf({ rateNetto: 34.004898, rateBrutto: 34.004898, isStudent: true, extras: {} }, "student");
+  near(kr.netto, 34.004898); near(kr.brutto, 34.004898);
+  // оподаткована пара з дробовою ставкою — як і було: стандартна 25,35 / 31,40
+  const taxed = ksiegRatesOf({ rateNetto: 27.45503, rateBrutto: 34.004898, isStudent: false, extras: {} }, "powiadomienie");
+  near(taxed.netto, 25.35); near(taxed.brutto, 31.4);
+  for (const rule of [legacyPayoutRule(8, "EUROCASH BIAŁYSTOK"), { ...legacyPayoutRule(8, "EUROCASH BIAŁYSTOK"), kontoAll: true }]) {
+    // 100 год × 34,004898 + 10 нічних × 4,5 = 3445,49
+    const s = mkKontoRow(100, 34.004898, 34.004898, 3445.49, "Student");
+    s.isStudent = true; s.under26 = true;
+    applyLegalDefaults(s, true, { factoryLabel: "EUROCASH BIAŁYSTOK", factoryId: 8, rule });
+    near(s.konto, 3445.49); near(s.gotowka, 0);
+    near(s.ksiegNetto, 3445.49); near(s.ksiegBrutto, 3445.49, "студент: brutto = netto");
+    near(s.hoursDeclared, 100, "години — не більше відпрацьованих");
+  }
 });

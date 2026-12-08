@@ -1236,3 +1236,143 @@ test("зміна за документами: авто в незалочену A
   const [entry] = await db.select().from(workerChangesTable).where(eq(workerChangesTable.id, c!.id));
   assert.equal((entry!.appliedRows as any[]).length, 2); assert.equal(entry!.skippedLocked, null);
 });
+
+// ── «Усе на конто» (08.12.2026): кнопка рядка на цей місяць і правило фабрики ──
+test("POST /svodni/rows/:id/konto-all: уся виплата на конто, години понад відпрацьовані; скасування повертає розклад до кліку", opts, async () => {
+  // оформлений, 100 год на конто з 160: 2535 конто + 1521 готівкою (розклад вписано вручну)
+  await seedRow({ isStudent: false, under26: false, extras: { zusStatus: "Zgłoszony, Powiadomienie, Wyżej 26" } });
+  const owner = (await seedAdmin({ role: "owner" })).cookie;
+  const [row] = await db.select().from(svodniRowsTable);
+  const on = await request(app).post(`/api/svodni/rows/${row!.id}/konto-all`).set("Cookie", owner).set(H).send({ on: true });
+  assert.equal(on.status, 200);
+  assert.equal(on.body.konto, 4056, "уся виплата на конто");
+  assert.equal(on.body.ksiegNetto, 4056);
+  assert.equal(on.body.gotowka, 0);
+  assert.equal(on.body.hoursDeclared, 160, "4056 ÷ 25,35 = 160");
+  assert.ok(on.body.extras.kontoAll?.by, "позначка з автором");
+  // правка клітинки позначку не скидає: премія 300 → на конто 4356, години 171,83 > 160 відпрацьованих
+  const edit = await request(app).patch(`/api/svodni/rows/${row!.id}`).set("Cookie", owner).set(H).send({ field: "premia", value: 300 });
+  assert.equal(edit.status, 200);
+  assert.equal(edit.body.konto, 4356);
+  assert.equal(edit.body.gotowka, 0);
+  assert.equal(edit.body.hoursDeclared, 171.83, "księg. години понад відпрацьовані");
+  assert.ok(edit.body.extras.kontoAll, "позначка на місці");
+  // повторне «увімкнути» нічого не ламає
+  const again = await request(app).post(`/api/svodni/rows/${row!.id}/konto-all`).set("Cookie", owner).set(H).send({ on: true });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.konto, 4356);
+  // скасування після зміни виплати — перерахунок за звичайними правилами (премія понад години — готівкою)
+  const off = await request(app).post(`/api/svodni/rows/${row!.id}/konto-all`).set("Cookie", owner).set(H).send({ on: false });
+  assert.equal(off.status, 200);
+  assert.equal(off.body.extras.kontoAll, undefined);
+  assert.equal(off.body.konto, 4056, "стеля: 160 год × 25,35");
+  assert.equal(off.body.gotowka, 300);
+});
+
+test("konto-all: скасування без змін у рядку повертає розклад точно як був (вкл. ручні księgowe); гейти", opts, async () => {
+  await seedRow({ isStudent: false, under26: false, extras: { zusStatus: "Zgłoszony, Powiadomienie, Wyżej 26" } });
+  const owner = (await seedAdmin({ role: "owner" })).cookie;
+  await seedRole("svodniBase", ["svodni"], ["/svodni"]);
+  const base = (await seedAdmin({ role: "svodniBase" })).cookie;
+  const [row] = await db.select().from(svodniRowsTable);
+  const url = `/api/svodni/rows/${row!.id}/konto-all`;
+  // без закритого шару — 403; без CSRF-заголовка — 403
+  assert.equal((await request(app).post(url).set("Cookie", base).set(H).send({ on: true })).status, 403);
+  assert.equal((await request(app).post(url).set("Cookie", owner).send({ on: true })).status, 403);
+  await request(app).post(url).set("Cookie", owner).set(H).send({ on: true }).expect(200);
+  const off = await request(app).post(url).set("Cookie", owner).set(H).send({ on: false });
+  assert.equal(off.status, 200);
+  for (const [k, v] of [["hoursDeclared", 100], ["ksiegBrutto", 3140], ["ksiegNetto", 2535], ["konto", 2535], ["gotowka", 1521]] as const)
+    assert.equal(off.body[k], v, `${k} як до кліку`);
+  // немає готівки (уже все на конто) — 409; затверджена вкладка — 409
+  await db.update(svodniRowsTable).set({ konto: 4056, ksiegNetto: 4056, gotowka: 0 }).where(eq(svodniRowsTable.id, row!.id));
+  assert.equal((await request(app).post(url).set("Cookie", owner).set(H).send({ on: true })).status, 409);
+  await db.update(svodniRowsTable).set({ konto: 2535, ksiegNetto: 2535, gotowka: 1521 }).where(eq(svodniRowsTable.id, row!.id));
+  await request(app).post("/api/svodni/lock").set("Cookie", owner).set(H)
+    .send({ month: "2026-06", city: "Люблін", factoryLabel: "TESTOWA" }).expect(200);
+  assert.equal((await request(app).post(url).set("Cookie", owner).set(H).send({ on: true })).status, 409);
+});
+
+test("правило фабрики kontoAll: версія з «діє з» кладе на конто всю виплату; раніший місяць не чіпає", opts, async () => {
+  const owner = (await seedAdmin({ role: "owner" })).cookie;
+  const [fac] = await db.insert(factoriesTable).values({ name: "TESTOWA", city: "Люблін" } as any).returning();
+  // нетто 26,24 > księg. 25,35 + нічні: до виплати 228 × 26,24 + 89 × 3,50 = 6 294,22
+  const mk = (periodMonth: string) => seedRow({
+    periodMonth, factoryId: fac!.id, hours: 228, rateBrutto: 32.5, rateNetto: 26.24, doWyplaty: 6294.22,
+    hoursDeclared: 228, ksiegBrutto: 7159.2, ksiegNetto: 5779.8, konto: 5779.8, gotowka: 514.42,
+    isStudent: false, under26: false, extras: { zusStatus: "Zgłoszony, Powiadomienie, Wyżej 26", nocneH: 89, doplataNocna: 3.5 },
+  });
+  await mk("2026-10"); await mk("2026-11");
+  const created = await request(app).post("/api/svodni/factory-rules").set("Cookie", owner).set(H)
+    .send({ factoryId: fac!.id, effectiveFrom: "2026-11-01", kontoAll: true });
+  assert.equal(created.status, 200);
+  assert.equal(created.body.kontoAll, true);
+  const impact = await request(app).post("/api/svodni/factory-rules/impact").set("Cookie", owner).set(H)
+    .send({ factoryId: fac!.id, fromMonth: "2026-10" });
+  assert.equal(impact.status, 200);
+  assert.deepEqual(impact.body.rows.map((r: any) => r.month), ["2026-11"], "жовтень — за старими правилами, без змін");
+  await request(app).post("/api/svodni/factory-rules/recompute").set("Cookie", owner).set(H)
+    .send({ factoryId: fac!.id, fromMonth: "2026-10" }).expect(200);
+  const rows = await db.select().from(svodniRowsTable).orderBy(svodniRowsTable.periodMonth);
+  assert.equal(rows[0]!.konto, 5779.8, "жовтень не зачеплено");
+  assert.equal(rows[1]!.konto, 6294.22, "листопад: усе на конто");
+  assert.equal(rows[1]!.gotowka, 0);
+  assert.equal(rows[1]!.hoursDeclared, 248.29, "6294,22 ÷ 25,35");
+  // галочку зняли — листопад повертається під стелю відпрацьованих годин
+  await request(app).patch(`/api/svodni/factory-rules/${created.body.id}`).set("Cookie", owner).set(H).send({ kontoAll: false }).expect(200);
+  await request(app).post("/api/svodni/factory-rules/recompute").set("Cookie", owner).set(H)
+    .send({ factoryId: fac!.id, fromMonth: "2026-11" }).expect(200);
+  const [, nov] = await db.select().from(svodniRowsTable).orderBy(svodniRowsTable.periodMonth);
+  assert.equal(nov!.konto, 5779.8);
+  assert.equal(nov!.gotowka, 514.42);
+});
+
+test("konto-all: змінився ввід (год. повідомлення) — скасування не повертає застарілий знімок; ручна правка конто знімає позначку; Лодзь — доплата теж на конто", opts, async () => {
+  await seedRow({ isStudent: false, under26: false, hoursNotified: 100, extras: { zusStatus: "Zgłoszony, Powiadomienie, Wyżej 26" } });
+  const owner = (await seedAdmin({ role: "owner" })).cookie;
+  const [row] = await db.select().from(svodniRowsTable);
+  const url = `/api/svodni/rows/${row!.id}/konto-all`;
+  await request(app).post(url).set("Cookie", owner).set(H).send({ on: true }).expect(200);
+  // під позначкою міняємо години повідомлення 100 → 120: знімок (100 год на конто) застарів
+  await request(app).patch(`/api/svodni/rows/${row!.id}`).set("Cookie", owner).set(H).send({ field: "hoursNotified", value: 120 }).expect(200);
+  const off = await request(app).post(url).set("Cookie", owner).set(H).send({ on: false });
+  assert.equal(off.body.hoursDeclared, 120, "перераховано за новими годинами повідомлення");
+  assert.equal(off.body.konto, 3042);
+  assert.equal(off.body.gotowka, 1014);
+  // ручна правка конто на позначеному рядку знімає позначку
+  await request(app).post(url).set("Cookie", owner).set(H).send({ on: true }).expect(200);
+  const manual = await request(app).patch(`/api/svodni/rows/${row!.id}`).set("Cookie", owner).set(H).send({ field: "konto", value: 2000 });
+  assert.equal(manual.status, 200);
+  assert.equal(manual.body.extras.kontoAll, undefined, "ручний розклад сильніший");
+  assert.equal(manual.body.gotowka, 2056);
+  // Лодзь: Dopłata ES поверх «до виплати» — з позначкою на конто йде і вона, готівки нуль і після правки
+  await db.update(svodniRowsTable).set({ city: "Лодзь", konto: 2535, ksiegNetto: 2535, gotowka: 1671, extras: { zusStatus: "Zgłoszony, Powiadomienie, Wyżej 26", doplataEs: 150 } }).where(eq(svodniRowsTable.id, row!.id));
+  const lodz = await request(app).post(url).set("Cookie", owner).set(H).send({ on: true });
+  assert.equal(lodz.body.konto, 4206, "4056 + 150 доплати");
+  assert.equal(lodz.body.gotowka, 0);
+  const lodzEdit = await request(app).patch(`/api/svodni/rows/${row!.id}`).set("Cookie", owner).set(H).send({ field: "extras.doplataEs", value: 300 });
+  assert.equal(lodzEdit.status, 200);
+  assert.equal(lodzEdit.body.konto, 4356);
+  assert.equal(lodzEdit.body.gotowka, 0);
+});
+
+test("konto-all: побажання в профілі змінили, поки стояла позначка, — скасування перераховує, а не повертає старий знімок; ознака «правили на сайті» повертається", opts, async () => {
+  const [w] = await db.insert(workersTable).values({ fullName: "KOWALSKI JAN", language: "pl", isActive: true } as any).returning();
+  await seedRow({ workerId: w!.id, linkStatus: "confirmed", manual: false, isStudent: false, under26: false, extras: { zusStatus: "Zgłoszony, Powiadomienie, Wyżej 26" } });
+  const owner = (await seedAdmin({ role: "owner" })).cookie;
+  const [row] = await db.select().from(svodniRowsTable);
+  const url = `/api/svodni/rows/${row!.id}/konto-all`;
+  // без змін: скасування повертає і розклад, і manual=false (рядок, якого на сайті не правили)
+  await request(app).post(url).set("Cookie", owner).set(H).send({ on: true }).expect(200);
+  assert.equal((await db.select().from(svodniRowsTable))[0]!.manual, true, "поки позначка стоїть — рядок сайту");
+  await request(app).post(url).set("Cookie", owner).set(H).send({ on: false }).expect(200);
+  const [back] = await db.select().from(svodniRowsTable);
+  assert.equal(back!.konto, 2535); assert.equal(back!.gotowka, 1521); assert.equal(back!.manual, false);
+  // позначка стоїть, у профілі зʼявилось побажання «1000 на конто»: знімок 2535/1521 застарів
+  await request(app).post(url).set("Cookie", owner).set(H).send({ on: true }).expect(200);
+  await db.update(workersTable).set({ payoutPrefKind: "amount", payoutPrefValue: 1000 } as any).where(eq(workersTable.id, w!.id));
+  const off = await request(app).post(url).set("Cookie", owner).set(H).send({ on: false });
+  assert.equal(off.status, 200);
+  assert.equal(off.body.konto, 1000, "за новим побажанням профілю");
+  assert.equal(off.body.gotowka, 3056);
+});

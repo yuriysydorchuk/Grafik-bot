@@ -1977,6 +1977,7 @@ export const factoryPayoutRulesTable = pgTable("factory_payout_rules", {
   stazMinHours: real("staz_min_hours"),      // мін. годин/міс для стажевого (NULL = без порога)
   stazSteps: jsonb("staz_steps"),            // сходинки [{days, add}] за днями стажу на кінець місяця
   premiaCash: boolean("premia_cash").notNull().default(false),  // колонка Premia — завжди готівкою (крім студентів до 26)
+  kontoAll: boolean("konto_all").notNull().default(false),      // хто отримує на конто — отримує всю виплату (księg. години можуть перевищити відпрацьовані)
   note: text("note"),
   createdBy: integer("created_by").references(() => adminsTable.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),

@@ -25,7 +25,7 @@ export function ruleOfRow(row: PayoutRuleRow): PayoutRule {
   return {
     capH: row.capH, capHighH: row.capHighH, capThresholdH: row.capThresholdH, capFirm: row.capFirm,
     cashBonus: row.cashBonus, stazBonus: row.stazBonus, stazMinHours: row.stazMinHours,
-    stazSteps: stazStepsOf(row.stazSteps), premiaCash: row.premiaCash,
+    stazSteps: stazStepsOf(row.stazSteps), premiaCash: row.premiaCash, kontoAll: row.kontoAll,
   };
 }
 

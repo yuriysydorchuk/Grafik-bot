@@ -15,7 +15,7 @@ import { logger } from "../lib/logger";
 import { matchWorker, findLikelyDuplicate } from "../bot/workerMatch";
 import { cleanName } from "../services/payrollSummaries";
 import { rematchSvodni, applyRatesFromSvodni, ensureSvodniFactories, dedupeWorkers, parseSheetDate, isUnder26, cityOfRegion, factoryCityMap, OFFICE_TAB_RE, EXTRA_STUDENTS_LABEL } from "../services/svodniSync";
-import { computePayout, legalStatusOf, normalizeProfileLegal, applyLegalDefaults, ksiegRatesOf, KSIEG_STD_NETTO, KSIEG_STD_BRUTTO, EUROCASH_FACTORY_IDS, eurocashRatesFromBlock, eurocashBracketIndex, factoryBonusPerHour, hasCashBonus, legacyPayoutRule, resolveBaseRates, monthEndStr, splitTotalByWindows, computeSegmented, findSvodniRowForPair, SEG_SHARE_COLS, debtCarryFromRow, type PayoutRule, type RateRules, type SegmentCalcIn, type EurocashRates } from "../services/svodni";
+import { computePayout, kontoAllMarked, legalStatusOf, normalizeProfileLegal, applyLegalDefaults, ksiegRatesOf, KSIEG_STD_NETTO, KSIEG_STD_BRUTTO, EUROCASH_FACTORY_IDS, eurocashRatesFromBlock, eurocashBracketIndex, factoryBonusPerHour, hasCashBonus, legacyPayoutRule, resolveBaseRates, monthEndStr, splitTotalByWindows, computeSegmented, findSvodniRowForPair, SEG_SHARE_COLS, debtCarryFromRow, type PayoutRule, type RateRules, type SegmentCalcIn, type EurocashRates } from "../services/svodni";
 import { PayoutRules } from "../services/factoryRules";
 import { effectiveView, effectiveViewOf, manualStudent, studentForStatus } from "../services/effectiveStatus";
 import { releaseSourcesForRows, remarkSources, findSourceConflicts, releasedCount, type ReleasedSources, type Executor } from "../services/svodniSourceMarkers";
@@ -52,11 +52,18 @@ router.use(authRequired);
 const ok = (res: any, data: any) => res.json(data);
 const fail = (res: any, c: number, m: string) => res.status(c).json({ error: m });
 const validMonth = (m: any) => typeof m === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
+// Готівка = «до виплати» − конто. Dopłata ES додається лише в Лодзі: там вона йде ПОВЕРХ
+// «до виплати», а в Любліні/Познані вже сидить усередині (як у applyLegalDefaults) — безумовний
+// плюс подвоював би її (ревʼю 08.12.2026; у даних доплата є лише в Лодзі).
+const cashRest = (m: { doWyplaty: number; ksiegNetto: number; city?: string | null; extras?: Record<string, unknown> | null }): number => {
+  const doplata = m.city === "Лодзь" && typeof m.extras?.doplataEs === "number" ? (m.extras.doplataEs as number) : 0;
+  return Math.round((m.doWyplaty - m.ksiegNetto + doplata) * 100) / 100;
+};
 const canSensitive = (req: AuthedRequest) => hasCap(req.admin!.role, req.admin!.caps, "svodniSensitive");
 
 // Відповідь API: закритий шар (księgowość/готівка/конто + чутливі extras)
 // віддається лише з capability svodniSensitive — фільтрація тут, не в UI.
-const SENSITIVE_EXTRAS = new Set(["kontoH", "gotowkaH", "doplataEs", "godzFaktBlock", "zaliczkaBlock"]);
+const SENSITIVE_EXTRAS = new Set(["kontoH", "gotowkaH", "doplataEs", "godzFaktBlock", "zaliczkaBlock", "kontoAll"]);
 const SENSITIVE_HR = new Set(["kontoNr"]); // номер банківського рахунку
 function serializeRow(r: typeof svodniRowsTable.$inferSelect, workerName: string | null, sensitive: boolean, workerLegal?: string | null, workerPref?: { kind: string; value: number | null } | null) {
   const base: Record<string, unknown> = {
@@ -626,6 +633,7 @@ function parseRuleBody(body: Record<string, unknown>): { set?: Partial<typeof fa
   if ("capFirm" in body) set.capFirm = String(body.capFirm ?? "").trim() || null;
   if ("stazBonus" in body) set.stazBonus = !!body.stazBonus;
   if ("premiaCash" in body) set.premiaCash = !!body.premiaCash;
+  if ("kontoAll" in body) set.kontoAll = !!body.kontoAll;
   if ("note" in body) set.note = String(body.note ?? "").trim() || null;
   if ("stazSteps" in body) {
     if (body.stazSteps == null) set.stazSteps = [];
@@ -685,6 +693,7 @@ router.post("/svodni/factory-rules", requireCap("viewFinance"), async (req: Auth
     capH: set.capH ?? null, capHighH: set.capHighH ?? null, capThresholdH: set.capThresholdH ?? null,
     capFirm: set.capFirm ?? null, cashBonus: set.cashBonus ?? 0, stazBonus: set.stazBonus ?? false,
     stazMinHours: set.stazMinHours ?? null, stazSteps: set.stazSteps ?? [], premiaCash: set.premiaCash ?? false,
+    kontoAll: set.kontoAll ?? false,
     note: set.note ?? null, createdBy: req.admin!.adminId,
   }).returning();
   ok(res, created);
@@ -1611,6 +1620,14 @@ async function recomputeSegmentedParent(parentId: number): Promise<void> {
   const segs = await db.select().from(svodniRowsTable)
     .where(eq(svodniRowsTable.segmentOf, parentId)).orderBy(asc(svodniRowsTable.segmentFrom));
   if (!segs.length) return;
+  // позначка «усе на конто цього місяця» діє лише на цілий рядок: порізаний місяць розкладає
+  // konto/готівку по вікнах, тож позначка з нього знімається (кнопки для такого рядка немає)
+  if (kontoAllMarked(parent.extras as Record<string, unknown>)) {
+    const cleaned = { ...(parent.extras as Record<string, unknown>) };
+    delete cleaned.kontoAll;
+    await db.update(svodniRowsTable).set({ extras: cleaned }).where(eq(svodniRowsTable.id, parentId));
+    parent.extras = cleaned as typeof parent.extras;
+  }
   let w: typeof workersTable.$inferSelect | undefined;
   if (parent.workerId != null) [w] = await db.select().from(workersTable).where(eq(workersTable.id, parent.workerId));
   const parentRule = await payoutRuleForRow(parent);
@@ -2575,6 +2592,9 @@ router.patch("/svodni/rows/:id", requireCap("svodni"), async (req: AuthedRequest
   }
   // перерахунок похідних (сайт — джерело: mismatch скидається);
   // порізаний батько похідні НЕ рахує тут — після запису піде сегментним двигуном
+  // ручна правка розкладу (księg. години/нетто/брутто, конто, готівка) сильніша за позначку
+  // «усе на конто цього місяця» — позначка знімається, інакше наступна правка рядка повернула б нуль готівки
+  if (SENS_NUM_FIELDS.has(field) && kontoAllMarked(extras)) { delete extras.kontoAll; set.extras = extras; }
   const merged: any = { ...row, ...set, extras: set.extras ?? row.extras };
   const affectsPayout = !isSegParent && (PAYOUT_COMPONENTS.has(field) || (isExtra && !NON_PAYOUT_EXTRAS.has(extraKey!)));
   if (affectsPayout) {
@@ -2625,13 +2645,103 @@ router.patch("/svodni/rows/:id", requireCap("svodni"), async (req: AuthedRequest
   if (field === "ksiegNetto") set.konto = merged.ksiegNetto;
   const touchesKsieg = ["hoursDeclared", "ksiegNetto", "ksiegBrutto", "konto"].includes(field);
   if ((affectsPayout || touchesKsieg) && merged.ksiegNetto != null && merged.doWyplaty != null) {
-    const doplata = typeof merged.extras?.doplataEs === "number" ? merged.extras.doplataEs : 0;
-    set.gotowka = rnd(merged.doWyplaty - merged.ksiegNetto + doplata);
+    set.gotowka = cashRest(merged);
   }
 
   await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, id));
   if (isSegParent) await recomputeSegmentedParent(id); // місячні вводи → перерозподіл між сегментами
   if (row.workerId) await syncWorkerProfile(row.workerId, field, merged);
+  const [updated] = await db.select({ r: svodniRowsTable, workerName: workersTable.fullName, workerLegal: workersTable.legalStatus, prefKind: workersTable.payoutPrefKind, prefValue: workersTable.payoutPrefValue })
+    .from(svodniRowsTable)
+    .leftJoin(workersTable, eq(svodniRowsTable.workerId, workersTable.id))
+    .where(eq(svodniRowsTable.id, id));
+  const out = await withSegments(
+    serializeRow(updated!.r, updated!.workerName, canSensitive(req), updated!.workerLegal, updated!.prefKind ? { kind: updated!.prefKind, value: updated!.prefValue ?? null } : null),
+    id, canSensitive(req), updated!.workerLegal);
+  await enrichFirms([out]);
+  ok(res, out);
+});
+
+// «Усе на конто» на рядку — лише на ЦЕЙ місяць (08.12.2026, рішення власника):
+// кнопка сводної для людини, в якої є і конто, і готівка. Позначка живе в
+// `extras.kontoAll` ({by, byId, at, prev}) і в профіль не пишеться; поки вона
+// стоїть, рушій (`applyLegalDefaults`) кладе на конто ВСЮ виплату, вкл. готівкові
+// бонуси й доплату, і не ріже księgowe години відпрацьованими — тож правка
+// клітинки й повторне «До сводної» її не скидають. `on:false` повертає розклад,
+// який був до кліку (знімок `prev`), а якщо виплата чи години відтоді змінились —
+// перераховує за звичайними правилами. Закритий шар: лише svodniSensitive.
+router.post("/svodni/rows/:id/konto-all", requireCap("svodni"), async (req: AuthedRequest, res) => {
+  if (!canSensitive(req)) return fail(res, 403, "forbidden");
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return fail(res, 400, "bad id");
+  const on = req.body?.on !== false;
+  const [row] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, id));
+  if (!row) return fail(res, 404, "not found");
+  if (row.segmentOf != null) return fail(res, 400, "у сегменті недоступно — дія на рядку людини");
+  if (OFFICE_TAB_RE.test(row.factoryLabel) || row.factoryLabel === EXTRA_STUDENTS_LABEL)
+    return fail(res, 400, "на цій вкладці розклад конто/готівки не рахується");
+  if (isLocked(await monthLocks(row.periodMonth), row.city, row.factoryLabel))
+    return fail(res, 409, "Фабрику затверджено — спершу розблокуй");
+  const [segMark] = await db.select({ id: svodniRowsTable.id }).from(svodniRowsTable)
+    .where(eq(svodniRowsTable.segmentOf, row.id)).limit(1);
+  const isSegParent = !!segMark;
+  const extras = { ...(row.extras as Record<string, unknown>) };
+  const marked = kontoAllMarked(extras);
+  const SPLIT = ["hoursDeclared", "ksiegBrutto", "ksiegNetto", "konto", "gotowka"] as const;
+  // профіль і правило фабрики — теж входи розкладу: побажання по виплаті чи правило могли змінитись, поки стояла позначка
+  let profileLegal: string | null = null;
+  let payoutPref: { kind: "all_konto" | "hours" | "amount"; value: number | null } | null = null;
+  if (row.workerId) {
+    const [pw] = await db.select({ ls: workersTable.legalStatus, pk: workersTable.payoutPrefKind, pv: workersTable.payoutPrefValue })
+      .from(workersTable).where(eq(workersTable.id, row.workerId));
+    profileLegal = pw?.ls ?? null;
+    payoutPref = pw?.pk ? { kind: pw.pk as any, value: pw.pv ?? null } : null;
+  }
+  const rule = await payoutRuleForRow(row);
+  // відбиток усього, від чого залежить розклад: змінилось хоч щось — знімок розкладу застарів
+  const fingerprint = (r: typeof row, ex: Record<string, unknown>) => JSON.stringify([
+    r.hours, r.doWyplaty, r.hoursNotified, r.rateNetto, r.rateBrutto, r.premia, r.isStudent, r.under26, r.legalStatus,
+    ex.zusStatus ?? null, ex.doplataEs ?? null, ex.facBonus ?? null, ex.premiaEs ?? null,
+    r.firm ?? null, profileLegal, payoutPref?.kind ?? null, payoutPref?.value ?? null, rule ?? null,
+  ]);
+  const set: Record<string, unknown> = {};
+  if (on && !marked) {
+    if (isSegParent) return fail(res, 409, "рядок розбитий на сегменти — «усе на конто» для нього недоступне");
+    const konto = row.konto ?? row.ksiegNetto ?? 0;
+    if (!(row.doWyplaty != null && row.doWyplaty > 0) || !(konto > 0.005) || !((row.gotowka ?? 0) > 0.005))
+      return fail(res, 409, "у рядку немає одночасно конто і готівки");
+    const now = new Date();
+    const p2 = (n: number) => String(n).padStart(2, "0");
+    extras.kontoAll = {
+      by: req.admin!.name, byId: req.admin!.adminId,
+      at: `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())} ${p2(now.getHours())}:${p2(now.getMinutes())}`,
+      // розклад до кліку — «Скасувати» повертає саме його (вкл. ручні правки księgowości)
+      prev: Object.fromEntries(SPLIT.map(k => [k, row[k]])),
+      prevManual: row.manual,
+      fp: fingerprint(row, extras),
+    };
+  } else if (!on && marked) {
+    delete extras.kontoAll;
+  }
+  if (on !== marked) {
+    set.extras = extras;
+    set.manual = true;
+    set.mismatch = null;
+    const merged: any = { ...row, extras };
+    const oldMark = !on ? ((row.extras as any)?.kontoAll as { prev?: Record<string, number | null>; prevManual?: boolean; fp?: string } | undefined) : undefined;
+    const prev = oldMark?.prev;
+    if (prev && oldMark?.fp === fingerprint(row, extras)) {
+      for (const k of SPLIT) merged[k] = prev[k] ?? null;
+      // рядок повернувся точно як був — разом з ознакою «правили на сайті»
+      if (typeof oldMark.prevManual === "boolean") set.manual = oldMark.prevManual;
+    } else if (!isSegParent) {
+      applyLegalDefaults(merged, true, { profileLegal: (row.legalStatus ?? profileLegal) as any, factoryLabel: row.factoryLabel, payoutPref, city: row.city, firm: row.firm, factoryId: row.factoryId, rule });
+    }
+    for (const k of SPLIT) if (merged[k] !== row[k]) set[k] = merged[k];
+    await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, id));
+    // позначку зняли з уже порізаного рядка (порізали після кліку) — розклад дає сегментний рушій
+    if (isSegParent) await recomputeSegmentedParent(id);
+  }
   const [updated] = await db.select({ r: svodniRowsTable, workerName: workersTable.fullName, workerLegal: workersTable.legalStatus, prefKind: workersTable.payoutPrefKind, prefValue: workersTable.payoutPrefValue })
     .from(svodniRowsTable)
     .leftJoin(workersTable, eq(svodniRowsTable.workerId, workersTable.id))
@@ -3406,8 +3516,7 @@ router.post("/svodni/apply-transport-deductions", requireCap("svodni"), async (r
       }
     }
     if (merged.ksiegNetto != null && merged.doWyplaty != null) {
-      const doplata = typeof merged.extras?.doplataEs === "number" ? merged.extras.doplataEs : 0;
-      set.gotowka = r2(merged.doWyplaty - merged.ksiegNetto + doplata);
+      set.gotowka = cashRest(merged);
     }
     await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, row.id));
     expectedRows.push({ rowId: row.id, workerName: w?.fullName ?? row.rawName, factoryLabel: row.factoryLabel, amount });
@@ -3512,8 +3621,7 @@ router.post("/svodni/apply-clothing-deductions", requireCap("svodni"), async (re
         }
       }
       if (merged.ksiegNetto != null && merged.doWyplaty != null) {
-        const doplata = typeof merged.extras?.doplataEs === "number" ? merged.extras.doplataEs : 0;
-        set.gotowka = r2(merged.doWyplaty - merged.ksiegNetto + doplata);
+        set.gotowka = cashRest(merged);
       }
       await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, row.id));
     }
@@ -3612,8 +3720,7 @@ router.post("/svodni/apply-badania-deductions", requireCap("svodni"), async (req
         }
       }
       if (merged.ksiegNetto != null && merged.doWyplaty != null) {
-        const doplata = typeof merged.extras?.doplataEs === "number" ? merged.extras.doplataEs : 0;
-        set.gotowka = r2(merged.doWyplaty - merged.ksiegNetto + doplata);
+        set.gotowka = cashRest(merged);
       }
       await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, row.id));
     }
@@ -3697,8 +3804,7 @@ router.post("/svodni/undo-badania-deduction", requireCap("svodni"), async (req: 
         }
       }
       if (merged.ksiegNetto != null && merged.doWyplaty != null) {
-        const doplata = typeof merged.extras?.doplataEs === "number" ? merged.extras.doplataEs : 0;
-        set.gotowka = r2(merged.doWyplaty - merged.ksiegNetto + doplata);
+        set.gotowka = cashRest(merged);
       }
       await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, row.id));
     }
@@ -3749,8 +3855,7 @@ async function writeDeductionCell(
     }
   }
   if (merged.ksiegNetto != null && merged.doWyplaty != null) {
-    const doplata = typeof merged.extras?.doplataEs === "number" ? merged.extras.doplataEs : 0;
-    set.gotowka = r2(merged.doWyplaty - merged.ksiegNetto + doplata);
+    set.gotowka = cashRest(merged);
   }
   await db.update(svodniRowsTable).set(set as any).where(eq(svodniRowsTable.id, row.id));
 }

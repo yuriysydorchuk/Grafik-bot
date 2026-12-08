@@ -9,7 +9,7 @@ import {
   RefreshCw, Link2, CircleAlert, CircleCheck, Users, PencilLine, Columns3,
   Coins, CreditCard, Banknote, PiggyBank, HandCoins,
   Home, Gavel, IdCard, GraduationCap, Wallet, UserPlus, Trash2,
-  Search as SearchIcon, Lock, LockOpen, Download, ArrowUp, ArrowDown, Combine, Eraser, History,
+  Search as SearchIcon, Lock, LockOpen, Download, ArrowUp, ArrowDown, Combine, Eraser, History, Undo2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "wouter";
@@ -201,6 +201,18 @@ const STD_RATIO = 31.4 / 25.35;
 // решта — нижча зі ставок (мінімальна пара року, з налаштувань — GET /svodni)
 let KSIEG_MIN = { netto: 25.35, brutto: 31.4 };
 const untaxedStud = (r: Row) => (r.isStudent || r.legalStatus === "student") && r.rateBrutto != null && r.rateNetto != null && r.rateBrutto <= r.rateNetto + 0.001;
+// «Усе на конто цього місяця» — позначка рядка (кнопка сводної; бекенд кладе її в
+// extras.kontoAll і віддає лише закритому шару). Кнопка — тим, у кого є і конто, і готівка.
+type KontoAllMark = { by?: string; at?: string };
+const kontoAllOf = (r: Row): KontoAllMark | null => {
+  const v = (r.extras as Record<string, unknown>).kontoAll;
+  return v && typeof v === "object" ? (v as KontoAllMark) : v === true ? {} : null;
+};
+const kontoOf = (r: Row) => r.konto ?? r.ksiegNetto ?? 0;
+const canKontoAll = (r: Row) => !kontoAllOf(r) && !r.segments?.length
+  && (r.doWyplaty ?? 0) > 0 && kontoOf(r) > 0.005 && (r.gotowka ?? 0) > 0.005;
+const kontoMarkTitle = (m: KontoAllMark, t: (s: string) => string) =>
+  `${t("Усе на конто цього місяця — вручну")}${[m.by, m.at].filter(Boolean).length ? ` (${[m.by, m.at].filter(Boolean).join(", ")})` : ""}`;
 const ksiegRate = (r: Row) => untaxedStud(r) ? r.rateNetto! : Math.min(r.rateNetto ?? KSIEG_MIN.netto, KSIEG_MIN.netto);
 const ksiegRateBr = (r: Row) => untaxedStud(r) ? r.rateBrutto! : Math.min(r.rateBrutto ?? KSIEG_MIN.brutto, KSIEG_MIN.brutto);
 
@@ -223,6 +235,18 @@ function cellFormula(r: Row, key: string, t: (s: string) => string): string | nu
     if (!used.length || total == null) return null;
     return used.map(([l, v, s], i) => `${i === 0 ? (s < 0 ? "−" : "") : s > 0 ? " + " : " − "}${l} ${f(Math.abs(v!))}`).join("") + ` = ${f(total)}`;
   };
+  // «усе на конто» кнопкою сводної: вся виплата на конто, години — конто ÷ księg. ставка
+  const mark = kontoAllOf(r);
+  if (mark && (key === "hoursDeclared" || key === "ksiegNetto" || key === "konto" || key === "gotowka")) {
+    const head = kontoMarkTitle(mark, t);
+    if (key === "gotowka") return `${head}: ${t("готівки немає")} = ${f(r.gotowka)}`;
+    if (key === "hoursDeclared") return untaxedStud(r)
+      ? `${head}: ${t("книжкові години — не більше відпрацьованих")} = ${f(r.hoursDeclared)}`
+      : `${head}: ${t("Конто")} ${f(r.ksiegNetto)} ÷ ${t("Ставка нет.")} ${f(ksiegRate(r))} = ${f(r.hoursDeclared)} (${t("відпрацьовано")} ${f(r.hours)})`;
+    // Лодзь: Dopłata ES іде поверх «до виплати» — на конто разом із нею
+    const top = r.city === "Лодзь" && ex("doplataEs") ? ` + Dopłata ES ${f(ex("doplataEs"))}` : "";
+    return `${head}: ${t("уся сума «До виплати»")} ${f(r.doWyplaty)}${top} = ${f(key === "konto" ? r.konto : r.ksiegNetto)}`;
+  }
   switch (key) {
     case "doWyplaty": {
       if (r.city === "Лодзь") return build([
@@ -257,6 +281,9 @@ function cellFormula(r: Row, key: string, t: (s: string) => string): string | nu
       return parts.map(k => `${extraLabel(k)} ${f(ex(k))}`).join(" + ") + ` = ${f(r.premia)}`;
     }
     case "hoursDeclared": {
+      // правило фабрики «усе на конто» (або ручна правка księgowości): години понад відпрацьовані
+      if (!untaxedStud(r) && r.hoursDeclared != null && r.hours != null && r.hoursDeclared > r.hours + 0.01 && r.ksiegNetto != null)
+        return `${t("Усе на конто: книжкові години більші за відпрацьовані")}: ${t("Конто")} ${f(r.ksiegNetto)} ÷ ${t("Ставка нет.")} ${f(ksiegRate(r))} = ${f(r.hoursDeclared)} (${t("відпрацьовано")} ${f(r.hours)})`;
       if (prefText) return `${prefText}; ${t("книжкові години — не більше відпрацьованих")} = ${f(r.hoursDeclared)}`;
       if (studentDo26) return `${t("Студент до 26: усі години офіційні")} = ${f(r.hoursDeclared)}`;
       if (r.hoursNotified != null && r.hoursNotified > 0 && r.hours != null && r.hoursDeclared != null)
@@ -1201,6 +1228,25 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
   const qc = useQueryClient();
   const confirm = useConfirm();
   const [adding, setAdding] = useState(false);
+  // «усе на конто цього місяця»: кнопка в клітинці «Готівка» + вікно для кількох людей
+  const [kontoModal, setKontoModal] = useState(false);
+  // id рядка унікальний — оновлюємо його в кеші будь-якого місяця («Скасувати» з тосту після
+  // перемикання місяця має влучити у свій місяць, а не у відкритий)
+  const putRow = (updated: Row) =>
+    qc.setQueriesData<Data>({ queryKey: ["svodni"] }, old => old && Array.isArray(old.rows)
+      ? { ...old, rows: old.rows.map(r => r.id === updated.id ? updated : r) } : old);
+  const kontoAll = useMutation({
+    mutationFn: (v: { id: number; on: boolean }) => post<Row>(`/svodni/rows/${v.id}/konto-all`, { on: v.on }),
+    onSuccess: (updated, v) => {
+      putRow(updated);
+      const name = updated.workerName ?? updated.rawName;
+      if (v.on) toast.success(t("{name}: усе на конто", { name }), { action: { label: t("Скасувати"), onClick: () => kontoAll.mutate({ id: v.id, on: false }) } });
+      else toast.success(t("{name}: розклад повернуто як було", { name }));
+    },
+    onError: (e: any) => toast.error(e.message),
+  });
+  const kontoCandidates = sensitive && !locked ? rows.filter(canKontoAll) : [];
+  const kontoMarked = sensitive ? rows.filter(r => kontoAllOf(r) && !r.segments?.length) : [];
   // сортування кліком по заголовку: none → desc → asc; дефолт — секції+алфавіт
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(null);
   // Персональний порядок колонок (drag за заголовок) — окремий на КОЖНУ фабрику
@@ -1345,6 +1391,14 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
           : <span className="flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700"><CircleCheck className="h-3.5 w-3.5" /> {t("звірено")}</span>}
         {locked && <Badge color="green">🔒 {t("затверджено")}</Badge>}
         <span className="ml-auto text-[11px] text-slate-400">{locked ? t("затверджено — редагування вимкнено") : t("клік по клітинці — редагування")}</span>
+        {sensitive && !locked && (kontoCandidates.length > 0 || kontoMarked.length > 0) && (
+          <button onClick={() => setKontoModal(true)}
+            title={t("Перенести готівкову частину на конто — лише в сводній цього місяця, з можливістю повернути")}
+            className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100">
+            <CreditCard className="h-3.5 w-3.5" /> {t("Усе на конто")}
+            {kontoMarked.length > 0 && <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-bold leading-4 text-white">{kontoMarked.length}</span>}
+          </button>
+        )}
         {!locked && rows.length > 0 && (
           <button disabled={clearTab.isPending}
             onClick={async () => {
@@ -1370,6 +1424,8 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
           </button>
         )}
       </div>
+      {kontoModal && <KontoAllModal month={month} label={label} candidates={kontoCandidates} marked={kontoMarked} locked={locked}
+        onRow={putRow} onClose={() => setKontoModal(false)} />}
       {adding && <AddPersonModal month={month} factoryLabel={label} onClose={() => setAdding(false)}
         city={rows[0]?.city ?? (label === EXTRA_STUDENTS ? OFFICE_CITY : city)} />}
       {meta?.info?.stawkaEurocash && (
@@ -1521,13 +1577,40 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
                     // «усе на конто», а частина не влізла (конто ≤ відпрацьовані × księg. нетто) — видно одразу
                     const notFit = k === "gotowka" && r.payoutPref?.kind === "all_konto" && (r.gotowka ?? 0) > 0.005
                       && r.hours != null && r.hoursDeclared != null && Math.abs(r.hoursDeclared - r.hours) < 0.01; // уперлось у відпрацьовані
+                    // «усе на конто цього місяця» (кнопка): конто й готівка — зеленим; години понад
+                    // відпрацьовані (кнопка або правило фабрики) — зеленою рамкою, щоб було видно одразу
+                    const mark = !r.segments?.length ? kontoAllOf(r) : null;
+                    const markCell = !!mark && (k === "ksiegNetto" || k === "konto" || k === "gotowka");
+                    const overHours = k === "hoursDeclared" && !untaxedStud(r) && r.hoursDeclared != null && r.hours != null && r.hoursDeclared > r.hours + 0.01;
+                    const kontoBtn = k === "gotowka" && !locked && !mark && canKontoAll(r);
                     return (
-                      <td key={k} className={`px-1 py-0.5 text-right ${broken ? "bg-rose-100 text-rose-800 ring-1 ring-inset ring-rose-300" : notFit ? "bg-amber-100 text-amber-900 ring-1 ring-inset ring-amber-400" : "bg-amber-50/50 text-slate-700"} ${ci === 0 ? "border-l-2 border-amber-300" : ""}`}
+                      <td key={k} className={`px-1 py-0.5 text-right ${k === "gotowka" ? "group/ka relative" : ""} ${broken ? "bg-rose-100 text-rose-800 ring-1 ring-inset ring-rose-300" : markCell ? "bg-emerald-50 text-emerald-900" : overHours ? "bg-emerald-50 text-emerald-900 ring-1 ring-inset ring-emerald-300" : notFit ? "bg-amber-100 text-amber-900 ring-1 ring-inset ring-amber-400" : "bg-amber-50/50 text-slate-700"} ${ci === 0 ? "border-l-2 border-amber-300" : ""}`}
                         title={[broken ? t("Розрив пари: księg. brutto ≠ год. księg. × ставка брутто") : null,
                           notFit ? t("Усе на конто: ця сума не влізла — книжкові години не можуть перевищити відпрацьовані") : null,
+                          overHours ? t("Усе на конто: книжкові години більші за відпрацьовані") : null,
                           cellLockTitle(r, k, t)].filter(Boolean).join("\n") || undefined}>
-                        <EditableCell row={r} field={k} value={r[k]} month={month} formula={cellFormula(r, k, t)}
-                          locked={locked || cellIsSegLocked(r, k)} />
+                        {k === "gotowka" && mark && (locked
+                          ? <span title={kontoMarkTitle(mark, t)}
+                              className="absolute left-1 top-1/2 flex h-5 -translate-y-1/2 items-center rounded-full bg-emerald-600 px-1.5 text-white">
+                              <CreditCard className="h-3 w-3" />
+                            </span>
+                          : <button type="button" disabled={kontoAll.isPending} onClick={() => kontoAll.mutate({ id: r.id, on: false })}
+                              title={`${kontoMarkTitle(mark, t)}\n${t("Клік — повернути розклад, як був")}`}
+                              className="group/kb absolute left-1 top-1/2 flex h-5 -translate-y-1/2 items-center rounded-full bg-emerald-600 px-1.5 text-white shadow-sm transition hover:bg-slate-600 disabled:opacity-50">
+                              <CreditCard className="h-3 w-3 group-hover/kb:hidden" />
+                              <Undo2 className="hidden h-3 w-3 group-hover/kb:block" />
+                            </button>)}
+                        {kontoBtn && (
+                          <button type="button" disabled={kontoAll.isPending} onClick={() => kontoAll.mutate({ id: r.id, on: true })}
+                            title={t("Усе на конто цього місяця: перенести готівку на конто (можна повернути)")}
+                            className="absolute left-1 top-1/2 flex h-5 -translate-y-1/2 items-center rounded-full border border-emerald-300 bg-white px-1.5 text-emerald-700 opacity-40 shadow-sm transition hover:bg-emerald-50 focus:opacity-100 group-hover/ka:opacity-100 disabled:opacity-30">
+                            <CreditCard className="h-3 w-3" />
+                          </button>
+                        )}
+                        <div className={k === "gotowka" && (mark || kontoBtn) ? "pl-7" : undefined}>
+                          <EditableCell row={r} field={k} value={r[k]} month={month} formula={cellFormula(r, k, t)}
+                            locked={locked || cellIsSegLocked(r, k)} />
+                        </div>
                       </td>
                     );
                   })}
@@ -1915,6 +1998,128 @@ function TotalBreakdown({ rows, sensitive }: { rows: Row[]; sensitive: boolean }
 
 // Додавання людини у сводну фабрики: пошук по базі (рядок префілиться з
 // профілю) або створення нового працівника — профіль зʼявляється автоматично.
+// «Усе на конто» для кількох людей вкладки: вибрати, у кого готівковий залишок
+// перенести на конто цього місяця, і повернути тих, кого перенесли раніше. Іде тим
+// самим порядковим запитом, що й кнопка в клітинці (окремого масового ендпойнта нема).
+function KontoAllModal({ month, label, candidates, marked, locked, onRow, onClose }: {
+  month: string; label: string; candidates: Row[]; marked: Row[]; locked: boolean;
+  onRow: (r: Row) => void; onClose: () => void;
+}) {
+  const t = useT();
+  const nameOf = (r: Row) => r.workerName ?? r.rawName;
+  // людей із побажанням у профілі («N год» / «сума» на конто) типово не чіпаємо — там готівка свідома
+  const hasOwnSplit = (r: Row) => r.payoutPref?.kind === "hours" || r.payoutPref?.kind === "amount";
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(candidates.filter(r => !hasOwnSplit(r)).map(r => r.id)));
+  const [busy, setBusy] = useState(false);
+  const toggle = (id: number) => setPicked(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const run = async (ids: number[], on: boolean) => {
+    setBusy(true);
+    let done = 0; const failed: string[] = []; const failedIds = new Set<number>();
+    for (const id of ids) {
+      try { onRow(await post<Row>(`/svodni/rows/${id}/konto-all`, { on })); done++; }
+      catch (e: any) { failed.push(e?.message ?? String(e)); failedIds.add(id); }
+    }
+    setBusy(false);
+    if (done) toast.success(on ? t("Перенесено на конто: {n}", { n: done }) : t("Повернуто як було: {n}", { n: done }));
+    if (failed.length) toast.error(`${t("Не вдалося ({n})", { n: failed.length })}: ${failed[0]}`);
+    if (on) setPicked(failedIds); // кого не вдалося — лишаються вибраними
+  };
+  const pickedRows = candidates.filter(r => picked.has(r.id));
+  const pickedCash = r2(pickedRows.reduce((a, r) => a + (r.gotowka ?? 0), 0));
+  const z = (v: number | null | undefined) => `${fmt(r2(v ?? 0))} zł`;
+  return (
+    <Modal open onClose={onClose} title={`${t("Усе на конто")} — ${label} · ${month}`} size="lg">
+      <p className="mb-3 text-sm text-slate-500">
+        {t("Готівкова частина переноситься на конто лише в сводній цього місяця — профіль не змінюється, наступного місяця людина рахується як звичайно. Księgowe години при цьому стають більшими за відпрацьовані. Будь-кого можна повернути.")}
+      </p>
+      {candidates.length > 0 && (
+        <div className="mb-4">
+          <div className="mb-1.5 flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t("Є і конто, і готівка")} · {candidates.length}</span>
+            <button type="button" className="ml-auto text-xs font-medium text-emerald-700 hover:underline"
+              onClick={() => setPicked(picked.size === candidates.length ? new Set() : new Set(candidates.map(r => r.id)))}>
+              {picked.size === candidates.length ? t("Зняти всі") : t("Вибрати всіх")}
+            </button>
+          </div>
+          <div className="max-h-72 overflow-auto rounded-lg border border-slate-200">
+            <table className="w-full border-collapse text-sm">
+              <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="w-8 px-2 py-1.5" />
+                  <th className="px-2 py-1.5 text-left font-semibold">{t("Працівник")}</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">{t("Конто")}</th>
+                  <th className="px-2 py-1.5 text-right font-semibold">{t("Готівка")}</th>
+                  <th className="whitespace-nowrap px-2 py-1.5 text-right font-semibold">{t("Стане на конто")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {candidates.map(r => (
+                  <tr key={r.id} onClick={() => !busy && toggle(r.id)}
+                    className={`cursor-pointer border-t border-slate-100 ${picked.has(r.id) ? "bg-emerald-50/60" : "hover:bg-slate-50"}`}>
+                    <td className="px-2 py-1.5 text-center">
+                      <input type="checkbox" checked={picked.has(r.id)} readOnly disabled={busy} />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <span className="font-medium text-slate-800">{nameOf(r)}</span>
+                      {hasOwnSplit(r) && (
+                        <span className="ml-2 whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+                          {t("побажання в профілі")}: {r.payoutPref!.kind === "hours" ? `${fmt(r.payoutPref!.value ?? 0)} ${t("год")}` : z(r.payoutPref!.value)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-slate-600">{z(kontoOf(r))}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-amber-700">{z(r.gotowka)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right font-semibold tabular-nums text-emerald-700">{z(kontoOf(r) + (r.gotowka ?? 0))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {marked.length > 0 && (
+        <div className="mb-4">
+          <div className="mb-1.5 flex items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t("Уже все на конто (вручну)")} · {marked.length}</span>
+            {!locked && marked.length > 1 && (
+              <button type="button" disabled={busy} className="ml-auto text-xs font-medium text-slate-600 hover:underline disabled:opacity-50"
+                onClick={() => run(marked.map(r => r.id), false)}>{t("Повернути всім")}</button>
+            )}
+          </div>
+          <div className="max-h-48 divide-y divide-slate-100 overflow-auto rounded-lg border border-slate-200">
+            {marked.map(r => {
+              const m = kontoAllOf(r);
+              return (
+                <div key={r.id} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+                  <CreditCard className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span className="font-medium text-slate-800">{nameOf(r)}</span>
+                  <span className="tabular-nums text-emerald-700">{z(kontoOf(r))}</span>
+                  <span className="truncate text-xs text-slate-400">{[m?.by, m?.at].filter(Boolean).join(", ")}</span>
+                  {!locked && (
+                    <button type="button" disabled={busy} onClick={() => run([r.id], false)}
+                      className="ml-auto flex shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">
+                      <Undo2 className="h-3 w-3" /> {t("Повернути")}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {!candidates.length && !marked.length && <p className="mb-4 text-sm text-slate-400">{t("На цій вкладці більше немає людей з готівковим залишком.")}</p>}
+      <div className="flex items-center justify-end gap-2">
+        <Button variant="secondary" onClick={onClose}>{t("Закрити")}</Button>
+        {candidates.length > 0 && (
+          <Button disabled={!pickedRows.length} loading={busy} onClick={() => run(pickedRows.map(r => r.id), true)}>
+            <CreditCard className="h-4 w-4" /> {t("На конто ({n})", { n: pickedRows.length })}{pickedRows.length ? ` · ${z(pickedCash)}` : ""}
+          </Button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function AddPersonModal({ month, city, factoryLabel, onClose }: {
   month: string; city: string; factoryLabel: string; onClose: () => void;
 }) {

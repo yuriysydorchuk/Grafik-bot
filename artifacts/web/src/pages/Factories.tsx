@@ -609,6 +609,7 @@ type PayoutRuleCore = {
   capH: number | null; capHighH: number | null; capThresholdH: number | null; capFirm: string | null;
   cashBonus: number; stazBonus: boolean; stazMinHours: number | null; stazSteps: StazStep[] | null;
   premiaCash: boolean;
+  kontoAll?: boolean; // хто отримує на конто — отримує всю виплату (księg. години можуть перевищити відпрацьовані)
 };
 type PayoutRuleV = PayoutRuleCore & { id: number; factoryId: number; effectiveFrom: string; note: string | null };
 type RulesResp = {
@@ -634,6 +635,7 @@ function ruleChips(r: PayoutRuleCore, t: (s: string) => string): string[] {
     chips.push(`${t("стаж")} ${steps || "—"}${r.stazMinHours != null ? ` (${t("від")} ${r.stazMinHours} ${t("год/міс")})` : ""}`);
   }
   if (r.premiaCash) chips.push(t("Premia готівкою"));
+  if (r.kontoAll) chips.push(t("усе на конто"));
   if (!chips.length) chips.push(t("без особливих правил"));
   return chips;
 }
@@ -653,7 +655,7 @@ function PayoutRulesBlock({ factoryId, canEdit }: { factoryId: number; canEdit: 
   const inv = () => qc.invalidateQueries({ queryKey: qk });
 
   const openForm = (ver: PayoutRuleV | null) => {
-    const base: PayoutRuleCore = ver ?? data?.effective ?? { capH: null, capHighH: null, capThresholdH: null, capFirm: null, cashBonus: 0, stazBonus: false, stazMinHours: null, stazSteps: [], premiaCash: false };
+    const base: PayoutRuleCore = ver ?? data?.effective ?? { capH: null, capHighH: null, capThresholdH: null, capFirm: null, cashBonus: 0, stazBonus: false, stazMinHours: null, stazSteps: [], premiaCash: false, kontoAll: false };
     setForm({
       id: ver?.id ?? null,
       v: {
@@ -666,6 +668,7 @@ function PayoutRulesBlock({ factoryId, canEdit }: { factoryId: number; canEdit: 
         stazBonus: base.stazBonus,
         stazMinHours: base.stazMinHours != null ? String(base.stazMinHours) : "",
         premiaCash: base.premiaCash,
+        kontoAll: !!base.kontoAll,
         note: (ver?.note ?? "") as string,
       },
       steps: (base.stazSteps ?? []).map(s => ({ days: String(s.days), add: String(s.add) })),
@@ -697,6 +700,7 @@ function PayoutRulesBlock({ factoryId, canEdit }: { factoryId: number; canEdit: 
           .filter(s => s.days.trim() !== "" && s.add.trim() !== "")
           .map(s => ({ days: Number(s.days.replace(",", ".")), add: Number(s.add.replace(",", ".")) })),
         premiaCash: !!form.v.premiaCash,
+        kontoAll: !!form.v.kontoAll,
         note: String(form.v.note ?? "").trim() || null,
       };
       const prev = form.id != null ? (data?.versions ?? []).find(x => x.id === form.id) : null;
@@ -832,6 +836,13 @@ function PayoutRulesBlock({ factoryId, canEdit }: { factoryId: number; canEdit: 
             <input type="checkbox" checked={!!form.v.premiaCash} onChange={e => setForm(f => f && ({ ...f, v: { ...f.v, premiaCash: e.target.checked } }))} />
             {t("Колонка Premia — завжди готівкою")}
           </label>
+          <div>
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+              <input type="checkbox" checked={!!form.v.kontoAll} onChange={e => setForm(f => f && ({ ...f, v: { ...f.v, kontoAll: e.target.checked } }))} />
+              {t("Усе на конто — księgowe години можуть перевищувати відпрацьовані")}
+            </label>
+            <p className="ml-6 mt-0.5 text-xs text-slate-400">{t("Хто за правилами отримує щось на конто — отримує всю виплату; księg. години = конто ÷ księg. ставка. Не оформлені — й далі готівкою; побажання з профілю («N год», «сума») сильніше; готівковий бонус і Premia цього правила лишаються готівкою.")}</p>
+          </div>
           <div>
             <Label>{t("Нотатка")}</Label>
             <Input value={String(form.v.note)} onChange={e => setForm(f => f && ({ ...f, v: { ...f.v, note: e.target.value } }))} placeholder={t("напр. рішення власника 09.2026")} />
