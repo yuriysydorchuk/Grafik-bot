@@ -332,6 +332,17 @@ export async function uaUploadConfirmation(task: Task, workerId: number, file: {
   return `${w.name}${w.companyName ? ` (${w.companyName})` : ""}: підтвердження внесено в профіль (${typeName})`;
 }
 
+// «Праця від» документа (valid_from) = дата початку праці з картки форми PSZ-PPWPU — та, яку офіс переносить
+// на портал, — а не дата подання (#71: підтвердження із задачі писало дату подання і в «праця від», тож рядок
+// профілю не збігався з умовою й першим днем). Дата невідома або пізніша за подання — лишається дата подання
+// (робот теж не подає з початком у майбутньому); робот після вставки перезаписує поле датою зі своєї форми.
+async function uaWorkStart(workerId: number, companyId: number | null, submitted: string): Promise<string> {
+  try {
+    const start = (await uaCard(workerId, companyId)).groups.flatMap(g => g.fields).find(f => f.key === "start")?.value ?? "";
+    return /^\d{4}-\d{2}-\d{2}$/.test(start) && start <= submitted ? start : submitted;
+  } catch { return submitted; }
+}
+
 // Сам документ powiadomienie_ua (present, verified, submitted_at) — спільний для задачі ступеня 2 і робота
 // praca.gov.pl, запущеного з профілю без задачі (14.10.2026). Без companyId роботодавець = фірма профілю.
 export async function uaInsertConfirmationDoc(workerId: number, file: { relPath: string; fileName: string; mime: string | null }, submittedAt: string | null, actor: { adminId: number }, companyId: number | null): Promise<{ id: number; typeName: string }> {
@@ -342,7 +353,7 @@ export async function uaInsertConfirmationDoc(workerId: number, file: { relPath:
   const sub = submittedAt && /^\d{4}-\d{2}-\d{2}$/.test(submittedAt) ? submittedAt : warsawToday();
   const [d] = await db.insert(workerDocumentsTable).values({
     workerId, docTypeId: ty.id, title: ty.name, status: "present", filePath: file.relPath, fileName: file.fileName, fileMime: file.mime,
-    submittedAt: sub, validFrom: sub, issuedAt: sub, employerCompanyId, source: "office", verifiedAt: new Date(), verifiedBy: actor.adminId,
+    submittedAt: sub, validFrom: await uaWorkStart(workerId, employerCompanyId, sub), issuedAt: sub, employerCompanyId, source: "office", verifiedAt: new Date(), verifiedBy: actor.adminId,
   }).returning();
   await documentChanged({ id: d!.id, workerId }, "created", { adminId: actor.adminId });
   return { id: d!.id, typeName: ty.name };

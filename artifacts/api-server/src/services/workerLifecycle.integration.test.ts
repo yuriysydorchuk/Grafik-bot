@@ -184,6 +184,8 @@ test("powiadomienie UA: ступінь 1 на 3-й день графіковій
   assert.match(m2, /внесено/);
   const docs = await db.select().from(workerDocumentsTable).where(and(eq(workerDocumentsTable.workerId, w!.id), eq(workerDocumentsTable.docTypeId, (await ensureDocumentType("powiadomienie_ua")).id)));
   assert.equal(docs.length, 1); assert.equal(docs[0]?.status, "present"); assert.equal(String(docs[0]?.submittedAt), today); assert.equal(docs[0]?.employerCompanyId, es!.id);
+  // «праця від» — перший робочий день з картки форми, а не дата подання (#71)
+  assert.equal(String(docs[0]?.validFrom), start); assert.equal(String(docs[0]?.issuedAt), today);
   const [t2b] = await db.select().from(tasksTable).where(eq(tasksTable.id, t2!.id));
   assert.equal(t2b?.status, "auto_resolved");
   assert.equal((await recomputeWorkerLegality(w!.id, today))?.obligations[0]?.satisfied, true);
