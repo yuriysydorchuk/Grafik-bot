@@ -113,8 +113,29 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
     // нікого; задача потрібна лише за чинного зголошення (її одразу ставить fireWorker → startZwuaOnly)
     const notStarted = new Set(fired.length ? (await db.select({ workerId: workerChangesTable.workerId, d: workerChangesTable.effectiveDate }).from(workerChangesTable)
       .where(and(inArray(workerChangesTable.workerId, fired.map(f => f.id)), eq(workerChangesTable.field, "fireNote"), eq(workerChangesTable.oldValue, "notStarted")))).map(r => `${r.workerId}:${String(r.d)}`) : []);
+    // задача по фірмі ЦЬОГО звільнення (startTerminationFlow, кілька фірм; та сама дата звільнення) на фірму,
+    // з якої воно справді виреєстровує, — загальну zwua:<w> поруч не ставимо: вона ставала третьою, дублем
+    // (08.12.2026). Беремо задачі в будь-якому статусі: закрита офісом задача по фірмі теж означає «рішення
+    // є» — інакше загальна, уже погашена як дубль, оживала б наступної ночі. Якщо ж по фірмі є лише хибні
+    // задачі (їх нижче гасить перевірка фірми), загальна лишається — людина не має зостатись без задачі
+    const openZAll = await db.select().from(tasksTable).where(and(eq(tasksTable.source, "auto:termination_zus"), inArray(tasksTable.status, OPEN_STATUSES)));
+    const { zwuaCompaniesFor } = await import("./terminationFlow");
+    const firedZ = fired.length ? await db.select({ workerId: tasksTable.workerId, sourceKey: tasksTable.sourceKey, autoParams: tasksTable.autoParams }).from(tasksTable)
+      .where(and(eq(tasksTable.source, "auto:termination_zus"), inArray(tasksTable.workerId, fired.map(f => f.id)))) : [];
+    const perCompany = new Map<string, (number | null)[]>(); // «працівник:дата звільнення» → фірми задач по фірмі
+    for (const t of firedZ) {
+      const p = (t.autoParams ?? {}) as { fireDate?: string; companyId?: number | null; factoryEnd?: boolean };
+      if ((t.sourceKey ?? "").split(":").length !== 3 || p.factoryEnd || !p.fireDate) continue;
+      const k = `${t.workerId}:${p.fireDate}`;
+      perCompany.set(k, [...(perCompany.get(k) ?? []), p.companyId ?? null]);
+    }
     for (const f of fired) {
       const fireDate = dateStr(f.firedAt)!;
+      const taskCos = perCompany.get(`${f.id}:${fireDate}`);
+      if (taskCos) {
+        const cos = await zwuaCompaniesFor(f.id, fireDate);
+        if (taskCos.some(c => c != null && cos.includes(c))) continue;
+      }
       if (zwuaCoversFiring(firedZus.get(f.id) ?? [], { fireDate, companyId: null })) continue;
       if (notStarted.has(`${f.id}:${fireDate}`) && !openRegistrations(firedZus.get(f.id) ?? [], null).length) continue;
       const due = addDaysStr(fireDate, lead);
@@ -126,11 +147,18 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
     // активною, тож у fired її нема) живуть, поки не внесено ZWUA після задачі; без цього
     // нічний прогін закривав їх наступного ранку без документа
     const pushed = new Set(out.map(c => c.sourceKey));
-    const openZ = (await db.select().from(tasksTable).where(and(eq(tasksTable.source, "auto:termination_zus"), inArray(tasksTable.status, OPEN_STATUSES))))
-      .filter(t => t.sourceKey && t.workerId && !pushed.has(t.sourceKey) && t.sourceKey.split(":").length === 3);
+    const openZ = openZAll.filter(t => t.sourceKey && t.workerId && !pushed.has(t.sourceKey) && t.sourceKey.split(":").length === 3);
     const zDocs = await loadZusPairsMany(openZ.map(t => t.workerId!));
     for (const t of openZ) {
       if (zwuaSatisfied(t, zDocs, zwuaCoversFiring)) continue;
+      // задача на фірму, з якої це звільнення людину не виреєстровує (умова з нею скінчилась раніше —
+      // до 08.12.2026 бралась кожна підписана умова): причина зникла. Виповідзення по фабриці й
+      // «не приступив» мають власну логіку фірми — їх не чіпаємо
+      const zp = (t.autoParams ?? {}) as { fireDate?: string; companyId?: number | null; factoryEnd?: boolean; notStarted?: boolean };
+      if (!zp.factoryEnd && !zp.notStarted && zp.fireDate && zp.companyId != null) {
+        const cos = await zwuaCompaniesFor(t.workerId!, zp.fireDate);
+        if (cos.length && !cos.includes(zp.companyId)) continue;
+      }
       out.push({ sourceKey: t.sourceKey!, rule: "termination_zus", title: t.title, priority: t.priority as TaskPriority, dueAt: dateStr(t.dueAt), workerId: t.workerId, factoryId: t.factoryId, autoParams: (t.autoParams ?? {}) as Record<string, unknown>, assign: { factoryId: null } });
     }
   }

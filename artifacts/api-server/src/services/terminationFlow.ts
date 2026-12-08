@@ -7,7 +7,7 @@
 //   2) задача «Виреєструвати з ZUS (ZWUA)» виконавцю правила termination_zus
 //      (фолбек правила → головний), строк 7 днів від дати звільнення; закривається сама,
 //      коли в профілі зʼявляється документ типу zus_zwua (нічний синк у taskAutoRules).
-import { db, tasksTable, documentTemplatesTable, contractsTable, factoriesTable, companiesTable, workersTable, documentTypesTable, workerDocumentsTable, type Worker } from "@workspace/db";
+import { db, tasksTable, documentTemplatesTable, contractsTable, contractFilesTable, factoriesTable, companiesTable, workersTable, documentTypesTable, workerDocumentsTable, type Worker } from "@workspace/db";
 import { and, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { addDaysStr } from "../lib/dates";
 import { createTask, resolveAssignee, loadTaskSettings, OPEN_STATUSES } from "./tasks";
@@ -15,6 +15,7 @@ import { normalizeChecklist, dateStr } from "./taskUtils";
 import { logger } from "../lib/logger";
 import { effectiveViewOf } from "./effectiveStatus";
 import { isUnder26 } from "./svodniSync";
+import { firingCompanies } from "../lib/zwuaCompanies";
 
 const fmtDate = (d: string) => d.split("-").reverse().join(".");
 
@@ -39,6 +40,35 @@ export async function zwuaTaskDescription(workerId: number, fireDate: string, co
   return lines.join("\n");
 }
 
+
+/**
+ * Фірми, з яких людину виреєстровує звільнення цією датою (08.12.2026; правила — lib/zwuaCompanies.ts):
+ * фірми підписаних УМОВ, що дожили до дати звільнення (сталий пакет ZUS/PIT і подієві документи умовою
+ * не є), плюс фірма з чинним зголошенням до ZUS у профілі (ZUA/ZZA з фірмою, не закрите ZWUA) — таку
+ * виреєструвати треба, навіть коли її умова скінчилась раніше.
+ */
+export async function loadFiringCompanies(workerId: number, fireDate: string): Promise<number[]> {
+  const rows = await db.select({ id: contractsTable.id, companyId: sql<number | null>`coalesce(${contractsTable.companyId}, ${factoriesTable.companyId})`, dateFrom: contractsTable.dateFrom, dateTo: contractsTable.dateTo, data: contractsTable.data })
+    .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
+    .where(and(eq(contractsTable.workerId, workerId), eq(contractsTable.status, "signed")));
+  // умова = у пакеті є файл із шаблону umowa або це імпортований скан/HRappka-умова (як legalityRecompute.loadWorkerContracts)
+  const withUmowa = new Set(rows.length ? (await db.select({ contractId: contractFilesTable.contractId })
+    .from(contractFilesTable).innerJoin(documentTemplatesTable, eq(contractFilesTable.templateId, documentTemplatesTable.id))
+    .where(and(inArray(contractFilesTable.contractId, rows.map(r => r.id)), inArray(documentTemplatesTable.kind, ["umowa", "sprzatanie_umowa"])))).map(r => r.contractId) : []);
+  const umowy = rows.filter(r => withUmowa.has(r.id) || (r.data as Record<string, unknown> | null)?.imported === true)
+    .map(r => ({ companyId: r.companyId, dateFrom: dateStr(r.dateFrom), dateTo: dateStr(r.dateTo) }));
+  const { loadZusPairs, openRegistrations } = await import("./zusPairs");
+  const registered = openRegistrations(await loadZusPairs(workerId), null).map(r => r.companyId).filter((c): c is number => c != null);
+  return firingCompanies(umowy, fireDate, registered);
+}
+
+/** Те саме з фолбеком ланцюжка звільнення: жодної фірми з умов і зголошень — фірма профілю (як у startTerminationFlow). */
+export async function zwuaCompaniesFor(workerId: number, fireDate: string): Promise<number[]> {
+  const cos = await loadFiringCompanies(workerId, fireDate);
+  if (cos.length) return cos;
+  const [w] = await db.select({ companyId: workersTable.companyId }).from(workersTable).where(eq(workersTable.id, workerId));
+  return w?.companyId != null ? [w.companyId] : [];
+}
 
 // Дату звільнення виправлено (workerFire.changeFireDate): відкриті задачі ZWUA людини несуть стару
 // дату в описі («звільнення / виреєстрування = +1 день»), строку й autoParams — оновлюємо одразу
@@ -65,19 +95,13 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
   //    таке заднім числом = історія, нічний скан (taskAutoRules) її теж не бере — інакше
   //    задача зʼявилась би тут і зникла наступної ночі
   //    ПО ФІРМІ (рішення власника 20.09.2026): людина може бути одночасно на двох фірмах —
-  //    задача на кожну фірму, з якою є підписана умова (contracts.company_id ?? фірма фабрики);
-  //    без жодної умови — фірма профілю. Ключ zwua:<worker>:<company> (як у startFactoryEndFlow);
+  //    задача на кожну фірму, умова з якою дожила до дати звільнення (loadFiringCompanies; умова з
+  //    іншою фірмою, що скінчилась раніше, задачі не дає — 08.12.2026); без жодної умови — фірма профілю. Ключ zwua:<worker>:<company> (як у startFactoryEndFlow);
   //    старий ключ zwua:<worker> лишається дедуп-гардом для вже відкритих задач.
   const legacyBefore = (await loadTaskSettings()).legacyBefore;
   if (!(legacyBefore && fireDate < legacyBefore)) {
     const [exOld] = await db.select({ id: tasksTable.id }).from(tasksTable).where(and(eq(tasksTable.sourceKey, `zwua:${worker.id}`), inArray(tasksTable.status, OPEN_STATUSES)));
-    const { eventContractIds } = await import("./contractEndDocs");
-    const signedIds = await db.select({ id: contractsTable.id, companyId: sql<number | null>`coalesce(${contractsTable.companyId}, ${factoriesTable.companyId})` })
-      .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
-      .where(and(eq(contractsTable.workerId, worker.id), eq(contractsTable.status, "signed")));
-    const events = await eventContractIds(signedIds.map(r => r.id));
-    const companyIds = new Set(signedIds.filter(r => !events.has(r.id)).map(r => r.companyId).filter((x): x is number => x != null));
-    if (!companyIds.size && worker.companyId != null) companyIds.add(worker.companyId);
+    const companyIds = new Set(await zwuaCompaniesFor(worker.id, fireDate));
     // одна фірма (або жодної відомої) — одна задача зі старим ключем zwua:<worker> (сумісність з
     // нічним синком/тестами); кілька фірм — по задачі на фірму з ключем zwua:<worker>:<company>
     const list: (number | null)[] = companyIds.size ? [...companyIds] : [null];

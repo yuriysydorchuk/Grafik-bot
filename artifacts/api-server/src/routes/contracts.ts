@@ -29,7 +29,7 @@ import { factoryInScope } from "../lib/scope";
 import { KSIEG_STD_BRUTTO } from "../services/svodni";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, sniffDocMime, compressUploadImage } from "../lib/uploads";
 import { processPassport, passportOcrConfigured, mrzNationalityToCatalog, trustedPassportDraft, type PassportDraft, type MrzResult } from "../services/docai";
-import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractDuties, sendContractForSignature, EVENT_KINDS } from "../services/contracts";
+import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractDuties, sendContractForSignature, EVENT_KINDS, asLang } from "../services/contracts";
 import { ensureDocumentType } from "../services/workerDocuments";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
 import { randomInviteCode } from "../lib/invite";
@@ -299,10 +299,13 @@ router.post("/workers/:id/passport-scan", WD, uploadScan.single("file"), async (
 // чекліста (§2.2 плану), інакше автовибір через resolveDocumentSet.
 router.post("/workers/:id/contracts", WD, async (req, res) => {
   const workerId = Number(req.params.id);
-  const { factoryId, templateIds, dateFrom, dateTo, supersedesId, contractRateBrutto, companyId } = req.body ?? {};
+  const { factoryId, templateIds, dateFrom, dateTo, supersedesId, contractRateBrutto, companyId, lang } = req.body ?? {};
   if (dateFrom && dateTo && String(dateTo) < String(dateFrom)) return fail(res, 400, "Дата кінця раніше за дату початку");
+  // мова документів — вибір офісу; порожньо = мова бота працівника. Невідоме значення не ігноруємо мовчки
+  if (lang != null && lang !== "" && asLang(lang) !== lang) return fail(res, 400, "Невідома мова документів");
   try {
     const contract = await generateContract({
+      lang: lang ? asLang(lang) : null,
       workerId, factoryId: factoryId ? Number(factoryId) : null, companyId: companyId ? Number(companyId) : null,
       templateIds: Array.isArray(templateIds) ? templateIds.map(Number) : undefined,
       dateFrom: dateFrom ? String(dateFrom) : null, dateTo: dateTo ? String(dateTo) : null,

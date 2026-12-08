@@ -29,6 +29,16 @@ const LANGS: Lang[] = ["pl", "en", "es", "ru", "uk"];
 export function asLang(v: string | null | undefined): Lang {
   return (LANGS as string[]).includes(v ?? "") ? (v as Lang) : "pl";
 }
+// Мова документів пакета фіксується при генерації (08.12.2026): офіс обирає її в модалці «Згенерувати
+// документи» (типово — мова бота працівника), і всі наступні перерендери (дати, підпис працівника,
+// печатка фірми) йдуть тією самою мовою. Раніше мова щоразу бралась з профілю: без мови бота умова
+// виходила польською без вибору, а зміна мови бота між генерацією й підписом міняла мову документа.
+// Пакети без маркера (до 08.12.2026) — як раніше, за мовою бота.
+export const DATA_LANG = "_lang";
+export function contractLang(data: unknown, workerLanguage: string | null | undefined): Lang {
+  const v = (data as Record<string, unknown> | null)?.[DATA_LANG];
+  return typeof v === "string" && (LANGS as string[]).includes(v) ? (v as Lang) : asLang(workerLanguage);
+}
 
 // ── Плейсхолдери ─────────────────────────────────────────────────────────────
 // {%Ключ%} або {%Ключ модифікатор%} — модифікатор завжди останній «токен»:
@@ -509,6 +519,8 @@ export async function generateContract(opts: {
   allowUnverified?: boolean;
   /** Додаткові плейсхолдери подієвих документів (напр. «Data zawarcia umowy» оригінальної умови для wypowiedzenia/aneksu) */
   extraData?: Record<string, string>;
+  /** Мова документів (вибір офісу в модалці генерації); без неї — мова бота працівника, порожня = польська */
+  lang?: Lang | null;
 }): Promise<Contract> {
   const [questionnaire] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, opts.workerId));
   if (!opts.allowUnverified && (!questionnaire || questionnaire.status !== "verified")) {
@@ -523,7 +535,7 @@ export async function generateContract(opts: {
   if (!templates.length) throw new Error("Не знайдено жодного шаблону для цього комплекту — прив'яжіть шаблони у бібліотеці");
 
   const companyId = await resolveContractCompanyId(opts.workerId, opts.factoryId, opts.companyId ?? null);
-  const lang = asLang(worker.language);
+  const lang = opts.lang ?? asLang(worker.language);
   const bodies = templates.map(tpl => (tpl.body as Record<string, string>)[lang] || (tpl.body as Record<string, string>).pl || "");
   const data = await addTranslatedValues(
     { ...(await buildContractData(opts.workerId, opts.factoryId, { dateFrom: opts.dateFrom ?? null, dateTo: opts.dateTo ?? null }, opts.contractRateBrutto ?? null, companyId)), ...(opts.extraData ?? {}) },
@@ -545,7 +557,7 @@ export async function generateContract(opts: {
     workerId: opts.workerId, factoryId: opts.factoryId, companyId,
     payoutMethod: opts.factoryId == null ? questionnaire?.payoutMethod ?? null : null,
     status: "draft", dateFrom: opts.dateFrom ?? null, dateTo: opts.dateTo ?? null,
-    supersedesId: opts.supersedesId ?? null, data, generatedAt: new Date(),
+    supersedesId: opts.supersedesId ?? null, data: { ...data, [DATA_LANG]: lang }, generatedAt: new Date(),
     contractRateBrutto: opts.contractRateBrutto ?? null,
   }).returning();
 
@@ -602,11 +614,11 @@ export async function updateContractDates(contractId: number, dateFrom: string |
 
   const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
   const [worker] = await db.select().from(workersTable).where(eq(workersTable.id, contract.workerId));
-  const lang = asLang(worker?.language);
+  const lang = contractLang(contract.data, worker?.language);
   // draft — повний перерахунок даних (профіль міг змінитись); після відправки/підпису —
   // ТІ САМІ дані, що бачив працівник (дата укладення, ставка, адреса), міняються лише дати
-  const data = contract.status === "draft"
-    ? await buildContractData(contract.workerId, contract.factoryId, { dateFrom: from, dateTo }, contract.contractRateBrutto, contract.companyId ?? null)
+  const data: Record<string, string> = contract.status === "draft"
+    ? { ...(await buildContractData(contract.workerId, contract.factoryId, { dateFrom: from, dateTo }, contract.contractRateBrutto, contract.companyId ?? null)), [DATA_LANG]: lang }
     : { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" };
   const workerSigned = contract.status === "worker_signed" && !!contract.workerSignaturePath;
   const workerSignatureDataUrl = workerSigned
@@ -665,7 +677,7 @@ export async function applyWorkerSignature(contractId: number, signaturePngBase6
   const workerSignatureDataUrl = `data:image/png;base64,${sigBytes.toString("base64")}`;
 
   const [worker] = await db.select().from(workersTable).where(eq(workersTable.id, contract.workerId));
-  const lang = asLang(worker?.language);
+  const lang = contractLang(contract.data, worker?.language);
   const data = contract.data as Record<string, string>;
   const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
 
@@ -730,7 +742,7 @@ export async function stampDraftWithCompany(contractId: number, adminId: number 
   if (!["draft", "pending_approval", "approved"].includes(contract.status)) throw new Error(`Печатку на чернетку можна поставити лише до відправки (поточний статус: ${contract.status})`);
   const stamp = await companyStampDataUrl(contract.companyId ?? null);
   const [worker] = await db.select().from(workersTable).where(eq(workersTable.id, contract.workerId));
-  const lang = asLang(worker?.language);
+  const lang = contractLang(contract.data, worker?.language);
   const data = contract.data as Record<string, string>;
   const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
   let stamped = 0;
@@ -911,7 +923,7 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
     ? `data:image/png;base64,${(await fs.promises.readFile(path.join(UPLOADS_ROOT, contract.workerSignaturePath))).toString("base64")}` : undefined;
 
   const [worker] = await db.select().from(workersTable).where(eq(workersTable.id, contract.workerId));
-  const lang = asLang(worker?.language);
+  const lang = contractLang(contract.data, worker?.language);
   const data = contract.data as Record<string, string>;
   const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
 

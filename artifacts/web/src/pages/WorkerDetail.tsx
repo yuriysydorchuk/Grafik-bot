@@ -2208,6 +2208,15 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 // кінець умови/комплекту типово = кінець поточного року (рішення власника 29.10.2026; іншу дату правлять руками)
 const endOfYearIso = (from?: string) => `${(from && /^\d{4}/.test(from) ? from.slice(0, 4) : String(new Date().getFullYear()))}-12-31`;
 
+// мови, якими існують шаблони документів (ті самі, що мови бота працівника)
+const DOC_LANGUAGES: { value: string; label: string }[] = [
+  { value: "pl", label: "🇵🇱 Polski" },
+  { value: "uk", label: "🇺🇦 Українська" },
+  { value: "en", label: "🇬🇧 English" },
+  { value: "es", label: "🇪🇸 Español" },
+  { value: "ru", label: "🇷🇺 Русский" },
+];
+
 function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, defaultDateFrom, factories, employers, standardSigned, onClose, onSaved }: {
   workerId: number; defaultFactoryId: number | null; defaultCompanyId?: number | null; defaultDateFrom?: string; factories: Factory[]; employers: EmployerRef[];
   standardSigned: { companyId: number | null; dateTo: string | null }[];
@@ -2218,7 +2227,12 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   // «Фабрика · фірма фабрики», мультифірмова (Sushi) — по рядку на кожну нашу
   // фірму. Фабрики працівника — зверху окремою групою.
   const { data: companies = [] } = useQuery<Company[]>({ queryKey: ["companies"], queryFn: () => get("/companies") });
-  const { data: profile } = useQuery<{ companyId: number | null; firstWorkDate?: string | null; employmentStartDate?: string | null }>({ queryKey: ["worker", String(workerId)], queryFn: () => get(`/workers/${workerId}`) });
+  const { data: profile } = useQuery<{ companyId: number | null; firstWorkDate?: string | null; employmentStartDate?: string | null; language?: string | null; nationality?: string | null }>({ queryKey: ["worker", String(workerId)], queryFn: () => get(`/workers/${workerId}`) });
+  // Мова документів (08.12.2026): типово мова бота працівника; бота ще не відкривав — українцю українська,
+  // решті польська. Офіс може обрати іншу — вона фіксується в пакеті й не міняється при підписі
+  const [docLang, setDocLang] = useState("");
+  const botLang = DOC_LANGUAGES.find(l => l.value === profile?.language)?.value ?? null;
+  const lang = docLang || botLang || (profile?.nationality === "ukraine" ? "uk" : "pl");
   const allOptions = employerOptions(factories, companies);
   const mineValues = new Set(employers.map(e => employerValue(e.factoryId, e.companyId, factories)));
   const mineOptions = allOptions.filter(o => mineValues.has(o.value));
@@ -2369,7 +2383,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
           factoryId: Number(factoryId), templateIds: [...checkedFactory],
           dateFrom: dateFrom || null, dateTo: dateTo || null,
           contractRateBrutto: rate == null || rate === rateInfo?.defaultRate ? null : rate,
-          companyId: companyId ? Number(companyId) : null,
+          companyId: companyId ? Number(companyId) : null, lang,
         });
       }
       if (showStandardSection && checkedStandard.size > 0) {
@@ -2379,7 +2393,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
         await post(`/workers/${workerId}/contracts`, {
           factoryId: null, templateIds: [...checkedStandard],
           dateFrom: dateFrom || null, dateTo: dateTo || null,
-          companyId: companyId ? Number(companyId) : null,
+          companyId: companyId ? Number(companyId) : null, lang,
         });
       }
     },
@@ -2411,6 +2425,19 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
               {factories.find(f => String(f.id) === factoryId)?.multiFirm && ` · ${t("мультифірмова фабрика — фірму обрано в списку вище")}`}
             </div>
           )}
+        </div>
+
+        <div>
+          <Label>{t("Мова документів")}</Label>
+          <Select value={lang} onChange={e => setDocLang(e.target.value)} className="w-56">
+            {DOC_LANGUAGES.map(l => <option key={l.value} value={l.value}>{l.label}</option>)}
+          </Select>
+          <div className="pt-0.5 text-xs text-slate-400">
+            {botLang
+              ? t("Мова бота працівника: {lang}.", { lang: DOC_LANGUAGES.find(l => l.value === botLang)!.label })
+              : t("Працівник ще не обрав мову в боті.")}{" "}
+            {t("Шаблон без перекладу цією мовою генерується польською.")}
+          </div>
         </div>
 
         {showStandardSection && (
