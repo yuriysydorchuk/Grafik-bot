@@ -4082,6 +4082,8 @@ const EN: Record<string, string> = {
   "не потрібно": "not required",
   "немає": "none",
   "безстроково": "indefinite",
+  "праця від {date}": "work from {date}",
+  "фактично {date}": "actually {date}",
   "до {date}": "until {date}",
   "до {date} · {n} дн.": "until {date} · {n} d.",
   "прострочено {date}": "overdue since {date}",

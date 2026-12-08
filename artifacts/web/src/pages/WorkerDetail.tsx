@@ -3012,6 +3012,16 @@ function SlotAddMenu({ onAdd, onAuto }: { onAdd: () => void; onAuto: () => void 
   );
 }
 
+// Дата початку праці з powiadomienia — та, що вписана у форму подачі («Data podjęcia pracy» = «Праця від»,
+// рішення власника 08.12.2026: саме її звіряють з датою умови). Фактичний перший день (attrs.dateFromActual)
+// буває іншим, коли подали із запізненням і портал прийняв лише пізнішу дату, — його показуємо поруч.
+function uaWorkDates(doc: { validFrom?: string | null; attrs?: Record<string, unknown> | null }): { from: string | null; actual: string | null } {
+  const day = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 10) : null);
+  const actual = day(doc.attrs?.dateFromActual);
+  const from = day(doc.validFrom) ?? day(doc.attrs?.dateFrom) ?? actual;
+  return { from, actual: actual && actual !== from ? actual : null };
+}
+
 function DocRow({ icon: Icon, label, subLabel, state, canLegal, companies, requestCandidates, requestTitle, onAdd, onAuto, onEdit, onRequest, onHistory, onDelete, onVerify, onReject, onPreview, onSend, onScan, scanTitle }: {
   icon: any; label: string; subLabel?: string | null; state: DocRowState; canLegal: boolean; companies: Company[];
   requestCandidates?: DocumentType[]; requestTitle?: string;
@@ -3059,6 +3069,7 @@ function DocRow({ icon: Icon, label, subLabel, state, canLegal, companies, reque
   const tone = docTone(state);
   const toneCls = DOC_TONE_CLS[tone];
   const dLeft = state.expiresAt ? daysUntil(state.expiresAt) : null;
+  const ua = uaWorkDates(doc);
   const stateText = state.requested ? (doc.requestedAt ? `${t("немає")} · ${t("запрошено {date}", { date: fmtShortDate(doc.requestedAt) })}${doc.requestedBy == null ? " 🤖" : ""}${(doc.requestRemindCount ?? 0) > 0 ? ` · ${t("нагад.")} ${doc.requestRemindCount}` : ""}` : t("немає файлу"))
     : state.pending ? t("⏳ на перевірці")
     : state.expired ? (state.expiresAt ? t("прострочено {date}", { date: fmtDocDate(state.expiresAt) }) : t("прострочено")) // статус expired без дати (справа/ZWUA) — без null.slice
@@ -3073,9 +3084,11 @@ function DocRow({ icon: Icon, label, subLabel, state, canLegal, companies, reque
     : type?.code === "stay_case_certificate" ? (doc.caseStatus === "submitted" || doc.caseStatus === "in_progress" || !doc.caseStatus
         ? (doc.submittedAt ? t("подано {date}", { date: fmtDocDate(doc.submittedAt) }) : t("справа в toku"))
         : t(CASE_STATUS_LABEL[doc.caseStatus]))
-    // Powiadomienie (#66): дата подання видна одразу в рядку, а не лише у вікні документа
-    : state.indefinite && type?.code === "powiadomienie_ua" && (doc.submittedAt || doc.validFrom || doc.issuedAt)
-      ? `${t("подано {date}", { date: fmtDocDate((doc.submittedAt || doc.validFrom || doc.issuedAt)!) })} · ${t("безстроково")}`
+    // Powiadomienie (#66, #70): у рядку — дата початку праці з форми подачі (її звіряють з датою умови) і дата
+    // подання, коли вона відома. «Праця від» як «подано» не показуємо — це різні дати
+    : state.indefinite && type?.code === "powiadomienie_ua" && (ua.from || doc.submittedAt)
+      ? [ua.from ? t("праця від {date}", { date: fmtDocDate(ua.from) }) + (ua.actual ? ` (${t("фактично {date}", { date: fmtDocDate(ua.actual) })})` : "") : null,
+          doc.submittedAt ? t("подано {date}", { date: fmtDocDate(doc.submittedAt) }) : null, t("безстроково")].filter(Boolean).join(" · ")
     : state.indefinite ? t("безстроково")
     : state.expiresAt ? (expiryTone(dLeft, leadDaysCache) ? t("до {date} · {n} дн.", { date: fmtDocDate(state.expiresAt), n: dLeft ?? "" }) : t("до {date}", { date: fmtDocDate(state.expiresAt) }))
     : t("дата не вказана");
