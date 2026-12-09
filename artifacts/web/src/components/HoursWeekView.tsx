@@ -121,8 +121,8 @@ export function HoursWeekView({ factoryId, month, weekStart, canEdit, onImport }
           <span className="ml-auto inline-flex flex-wrap items-center gap-2">
             <button onClick={() => remind.mutate(notSubmitted)} disabled={remind.isPending || !notSubmitted.length}
               className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 font-medium text-sky-700 hover:bg-sky-100 disabled:opacity-50"
-              title={t("Нагадати в бот усім, хто ще не подав години за цей тиждень")}>
-              <BellRing className="h-3.5 w-3.5" /> {t("Нагадати не подавшим")} ({notSubmitted.length})
+              title={t("Попросити в боті рапорт за ЦЕЙ тиждень у тих, хто його ще не подав. Запит рапорту за місяць — на вкладці «Місяць»")}>
+              <BellRing className="h-3.5 w-3.5" /> {t("Попросити рапорт за тиждень")} ({notSubmitted.length})
             </button>
             <button onClick={() => onImport(weekStart)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-700 hover:bg-amber-100"

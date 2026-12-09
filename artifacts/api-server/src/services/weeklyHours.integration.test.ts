@@ -325,3 +325,30 @@ test("GET /hours/weeks: тижні місяця з рядками, імпорт 
   assert.deepEqual(res.body.rows[0].days, { "2026-10-26": 8, "2026-10-27": 8, "2026-10-28": 8, "2026-10-30": 8, "2026-10-31": 10 });
   assert.equal(res.body.rows[1].hours, 42.5); assert.equal(res.body.rows[1].days, null);
 });
+
+test("запит МІСЯЧНОГО рапорту по фабриці (09.12.2026): окремо від тижневого — кнопка repi: за місяць × фабрику, лише тим, хто не здав", opts, async () => {
+  const { factoryId, workerId } = await seedWeeklyFactory("06:00");
+  const now = nowWarsaw();
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const post = (body: object) => request(app).post("/api/hours/report-remind").set("Cookie", owner).set(H).send(body);
+  let res = await post({ factoryId, month, workerIds: [workerId] });
+  assert.equal(res.status, 200); assert.equal(res.body.notified, 1); assert.equal(res.body.total, 1); assert.equal(res.body.month, month);
+  // тижнева фабрика: текст каже «за весь місяць, окремо від тижневих»; тижневий запит не створюється
+  assert.match(sentText(), /Рапорт за місяць[\s\S]*весь[\s\S]*Sezonowa[\s\S]*окремо від тижневих/);
+  assert.deepEqual(sent.at(-1)!.extra.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data), [`repi:${month}:${factoryId}`]);
+  assert.equal((await db.select().from(weeklyReportsTable)).length, 0);
+  // кнопка відкриває місячний рапорт
+  resetSent();
+  await pressButton(TID, `repi:${month}:${factoryId}`);
+  assert.ok(sent.length > 0);
+  // рапорт за місяць × фабрику вже є — запит не йде
+  await db.insert(monthlyReportsTable).values({ workerId, month, factoryId, hoursReported: 160 });
+  resetSent();
+  res = await post({ factoryId, month, workerIds: [workerId] });
+  assert.equal(res.status, 200); assert.equal(res.body.notified, 0); assert.equal(res.body.total, 0); assert.equal(sent.length, 0);
+  // без списку людей — ті, хто має явки місяця на фабриці (тут нікого); сміття й давній місяць — 400
+  assert.equal((await post({ factoryId, month })).body.total, 0);
+  assert.equal((await post({ factoryId, month: "2026-13" })).status, 400);
+  assert.equal((await post({ factoryId, month: "2020-01", workerIds: [workerId] })).status, 400);
+  assert.equal((await post({ factoryId: 999999, month, workerIds: [workerId] })).status, 404);
+});

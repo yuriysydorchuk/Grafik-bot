@@ -184,6 +184,17 @@ export default function Hours() {
     }),
     onError: (e: any) => toast.error(e.message),
   });
+  // Запит місячного рапорту по одній фабриці за місяць сторінки: людям без рапорту (або лише виділеним),
+  // у боті — кнопка, що відкриває рапорт саме за цей місяць × фабрику. На тижневій фабриці це окремо
+  // від запиту за тиждень (кнопка на вкладці тижня).
+  const requestMonth = useMutation({
+    mutationFn: (p: { factoryId: number; workerIds: number[] }) =>
+      post<{ notified: number; skipped: number; total: number; month: string }>("/hours/report-remind", { month, ...p }),
+    onSuccess: (r) => toast.success(t("Запит рапорту за місяць надіслано: {n} з {total}", { n: r.notified, total: r.total }), {
+      description: r.skipped ? t("Не отримали (без бота або давно звільнені): {n}", { n: r.skipped }) : (months.find(m => m.value === r.month)?.label ?? r.month),
+    }),
+    onError: (e: any) => toast.error(e.message),
+  });
   // «Години підтверджені → до сводної»: весь місяць, одне місто або одна фабрика.
   // Джерело годин вибирається в модалці: рапорти працівників / години з
   // фабрики / чисті явки.
@@ -613,6 +624,26 @@ export default function Hours() {
                         {t("приховано {n}", { n: hid.length })}
                       </button>
                     ) : null;
+                  })()}
+                  {canEdit && g.factoryId != null && !wk && (() => {
+                    // без рапорту за місяць; якщо на вкладці є виділені рядки — лише вони
+                    // (виділено лише тих, хто вже здав, — запит не йде нікому, а не всім)
+                    const noRep = g.rows.filter(w => w.reportHours == null);
+                    const anyPicked = g.rows.some(w => selWorkers[w.workerId]);
+                    const list = anyPicked ? noRep.filter(w => selWorkers[w.workerId]) : noRep;
+                    return (
+                      <button disabled={requestMonth.isPending || !list.length}
+                        onClick={() => {
+                          if (window.confirm(t("Надіслати в бот запит рапорту за {month} — «{name}»? Отримають {n} людей без рапорту за цей місяць.", { month: monthLabel, name: g.name, n: list.length })))
+                            requestMonth.mutate({ factoryId: g.factoryId!, workerIds: list.map(w => w.workerId) });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-medium text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        title={weeklyIds.has(g.factoryId!)
+                          ? t("Попросити в боті рапорт за ВЕСЬ місяць у тих, хто його ще не здав (виділіть рядки — запит піде лише їм). Запит рапорту за тиждень — на вкладці тижня")
+                          : t("Попросити в боті рапорт за місяць у тих, хто його ще не здав (виділіть рядки — запит піде лише їм)")}>
+                        <BellRing className="h-3.5 w-3.5" /> {t("Попросити рапорт за місяць")} ({list.length})
+                      </button>
+                    );
                   })()}
                   {canEdit && g.factoryId != null && !wk && g.rows.some(w => w.factoryHours != null) && (
                     <button onClick={() => setNotifyKey(g.key)}

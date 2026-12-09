@@ -4508,8 +4508,70 @@ router.get("/hours", RW, async (req, res) => {
 // місяці на 2-3 фабриках (переведення/разова підміна), здає окремий рапорт на
 // кожну — один рапорт не означає «здав усе». Хто не має жодної явки місяця —
 // нагадування не отримує.
+//
+// З `factoryId` (09.12.2026) — запит МІСЯЧНОГО рапорту по одній фабриці: місяць зі сторінки (`month`,
+// не старший за 3 місяці — стільки приймає бот), люди — `workerIds` з вкладки (без них — усі з явками
+// місяця на цій фабриці), у повідомленні кнопка `repi:<місяць>:<фабрика>`, що відкриває рапорт саме за
+// цей місяць × фабрику. На тижневій фабриці це окремий запит від тижневого (`/hours/weeks/remind`):
+// текст прямо каже «за весь місяць, окремо від тижневих» (#38 — місячний рапорт самостійний).
 router.post("/hours/report-remind", RW, async (req, res) => {
   const rrScope = scopeOf(req); // скоуп — лише пари (людина, фабрика) своїх фабрик
+  if (req.body?.factoryId != null && req.body.factoryId !== "") {
+    const factoryId = Number(req.body.factoryId);
+    const month = req.body?.month == null ? reportMonthFor() : String(req.body.month);
+    if (!Number.isInteger(factoryId) || factoryId <= 0 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return fail(res, 400, "factoryId та month=YYYY-MM обовʼязкові");
+    if (!factoryInScope(rrScope, factoryId)) return fail(res, 403, "Фабрика поза вашим доступом");
+    const now = nowWarsaw(), ym = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    if (month > ym(now) || month < ym(new Date(now.getFullYear(), now.getMonth() - 3, 1))) return fail(res, 400, "Рапорт можна попросити лише за останні 3 місяці");
+    const [fac] = await db.select({ name: factoriesTable.name, weeklyHours: factoriesTable.weeklyHours }).from(factoriesTable).where(eq(factoriesTable.id, factoryId));
+    if (!fac) return fail(res, 404, "Фабрику не знайдено");
+    let ids: number[];
+    if (Array.isArray(req.body?.workerIds)) {
+      ids = [...new Set<number>(req.body.workerIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))];
+    } else {
+      const [y, m] = month.split("-").map(Number);
+      const monthStart = `${month}-01`;
+      const monthEnd = m! === 12 ? `${y! + 1}-01-01` : `${y}-${String(m! + 1).padStart(2, "0")}-01`;
+      const att = await db.select({ workerId: scheduleEntriesTable.workerId, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
+        .from(scheduleEntriesTable).leftJoin(scheduleWeeksTable, eq(scheduleEntriesTable.weekId, scheduleWeeksTable.id))
+        .where(and(
+          accountingWeekSql, eq(scheduleEntriesTable.status, "present"), eq(scheduleEntriesTable.factoryId, factoryId),
+          gte(scheduleWeeksTable.weekStart, weekFromForMonth(monthStart)), lt(scheduleWeeksTable.weekStart, monthEnd),
+        ));
+      ids = [...new Set(att.filter(r => {
+        if (!r.workerId) return false;
+        const date = entryDateStr(String(r.weekStart), r.day);
+        return date >= monthStart && date < monthEnd;
+      }).map(r => r.workerId!))];
+    }
+    if (!ids.length) return ok(res, { notified: 0, skipped: 0, total: 0, month });
+    const done = new Set((await db.select({ workerId: monthlyReportsTable.workerId }).from(monthlyReportsTable)
+      .where(and(eq(monthlyReportsTable.month, month), eq(monthlyReportsTable.factoryId, factoryId), inArray(monthlyReportsTable.workerId, ids)))).map(r => r.workerId));
+    // звільнений здає рапорт ще LEAVER_GRACE_DAYS після звільнення (bot/roles.ts getLeaver) — пізніше кнопка не відкриється
+    const people = (await db.select({ id: workersTable.id, tid: workersTable.telegramId, lang: workersTable.language, isActive: workersTable.isActive, firedAt: workersTable.firedAt })
+      .from(workersTable).where(inArray(workersTable.id, ids))).filter(w => !done.has(w.id));
+    const { LEAVER_GRACE_DAYS } = await import("../bot/roles");
+    const reachable = (w: typeof people[number]) => !!w.tid && (w.isActive || (!!w.firedAt && Date.now() - new Date(w.firedAt).getTime() <= LEAVER_GRACE_DAYS * 24 * 3600_000));
+    let notified = 0, skipped = 0;
+    try {
+      const { bot } = await import("../bot");
+      const { t, asLang, DATE_LOCALE } = await import("../bot/i18n");
+      const { mdSafe } = await import("../bot/display");
+      for (const w of people) {
+        if (!reachable(w)) { skipped++; continue; }
+        const lang = asLang(w.lang);
+        const label = new Date(`${month}-01`).toLocaleDateString(DATE_LOCALE[lang], { month: "long", year: "numeric" });
+        try {
+          await bot.telegram.sendMessage(w.tid!, t(lang, fac.weeklyHours ? "notif.reportRequestMonthWeekly" : "notif.reportRequestMonth", { month: label, factory: mdSafe(fac.name) }), {
+            parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: t(lang, "notif.reportRequestBtn", { month: label }), callback_data: `repi:${month}:${factoryId}` }]] },
+          });
+          notified++;
+        } catch { skipped++; }
+        await new Promise(r => setTimeout(r, 50));
+      }
+    } catch (e) { logger.error({ err: e }, "factory report request failed"); return fail(res, 500, "Помилка розсилки"); }
+    return ok(res, { notified, skipped, total: people.length, month });
+  }
   // The report month follows the collection window (first 7 days of a month → previous
   // month), not the calendar month or the page selector — otherwise on the 1st we'd nag
   // people for a month that hasn't ended. Server-authoritative so it can't drift.
