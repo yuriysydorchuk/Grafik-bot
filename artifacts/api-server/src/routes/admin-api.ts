@@ -6942,13 +6942,15 @@ router.delete("/roles/:id", requireMainAdmin, async (req, res) => {
 });
 
 // ─── Live shifts (today) ──────────────────────────────────────────────────────
-router.get("/live", async (_req, res) => {
+router.get("/live", async (req, res) => {
   const weekStart = getCurrentMonday();
   const today = warsawDayName();
   const now = nowWarsaw();
   const candidates = await db.select().from(scheduleWeeksTable).where(eq(scheduleWeeksTable.weekStart, weekStart)).orderBy(desc(scheduleWeeksTable.id));
   const week = candidates.find(w => w.status === "approved") ?? candidates[0];
-  const factories = await db.select().from(factoriesTable).orderBy(factoriesTable.name);
+  // скоуп-адмін бачить живі зміни лише своїх фабрик
+  const liveScope = (req as AuthedRequest).admin?.scope ?? null;
+  const factories = (await db.select().from(factoriesTable).orderBy(factoriesTable.name)).filter(f => factoryInScope(liveScope, f.id));
   const drivers = await db.select({ id: driversTable.id, name: driversTable.name }).from(driversTable).where(eq(driversTable.isActive, true)).orderBy(driversTable.name);
   // Name lookup for pickup attribution — include inactive drivers too
   const allDrivers = await db.select({ id: driversTable.id, name: driversTable.name }).from(driversTable);
@@ -7008,7 +7010,8 @@ router.get("/live", async (_req, res) => {
       }
     }
   }
-  ok(res, { weekStart, day: today, nowMin, hasSchedule: !!week, shifts: shiftsOut, drivers });
+  // загальний список водіїв (усіх міст) скоуп-адміну не потрібен — водії його змін уже в shifts[].drivers
+  ok(res, { weekStart, day: today, nowMin, hasSchedule: !!week, shifts: shiftsOut, drivers: liveScope ? [] : drivers });
 });
 
 // Bulk-save driver assignments for a week+factory. `slots`: { "day-shift": number[] }.

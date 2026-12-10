@@ -7,7 +7,9 @@ import { LangProvider } from "./lib/i18n";
 import { useTheme } from "./lib/theme";
 import "./index.css";
 import { installBreadcrumbs } from "./lib/breadcrumbs";
+import { installDomGuard } from "./lib/domGuard";
 
+installDomGuard(); // автопереклад браузера не має валити сторінку — до першого рендеру
 installBreadcrumbs(); // «хлібні крихти» для зголошень — до першого рендеру
 
 // sonner needs the resolved theme explicitly — its "system" mode can't see our toggle.

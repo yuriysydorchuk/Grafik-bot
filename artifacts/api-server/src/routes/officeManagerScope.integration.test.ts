@@ -690,3 +690,21 @@ test("налаштування зі скоупом: посади лише на �
   assert.equal((await g("post", "/positions", { name: "G pos" })).status, 403);
   assert.equal((await g("post", "/email-templates", { name: "g", subject: "s", body: "b" })).status, 403);
 });
+
+test("живі зміни («Огляд») зі скоупом: 200 і лише фабрики свого міста; без скоупу — усі", opts, async () => {
+  const { getCurrentMonday } = await import("../services/scheduleGenerator.ts");
+  const { warsawDayName } = await import("../bot/time.ts");
+  const { main, om, poz, lodz, wPoz, wLodz } = await world();
+  const [wk] = await db.insert(scheduleWeeksTable).values({ weekStart: getCurrentMonday(), status: "draft" }).returning();
+  await db.insert(scheduleEntriesTable).values([
+    { weekId: wk!.id, workerId: wPoz.id, factoryId: poz.id, dayOfWeek: warsawDayName(), shift: "1", status: "scheduled" },
+    { weekId: wk!.id, workerId: wLodz.id, factoryId: lodz.id, dayOfWeek: warsawDayName(), shift: "1", status: "scheduled" },
+  ]);
+  const mine = await request(app).get("/api/live").set("Cookie", om.cookie);
+  assert.equal(mine.status, 200);
+  assert.deepEqual(mine.body.shifts.map((s: { factoryId: number }) => s.factoryId), [poz.id]);
+  assert.deepEqual(mine.body.shifts[0].workers.map((w: { workerId: number }) => w.workerId), [wPoz.id]);
+  assert.deepEqual(mine.body.drivers, [], "загальний список водіїв скоуп-адміну не віддається");
+  const all = await request(app).get("/api/live").set("Cookie", main.cookie);
+  assert.deepEqual(all.body.shifts.map((s: { factoryId: number }) => s.factoryId).sort((a: number, b: number) => a - b), [poz.id, lodz.id].sort((a, b) => a - b));
+});

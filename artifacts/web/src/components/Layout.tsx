@@ -12,6 +12,7 @@ import { useNavTracking } from "../lib/nav";
 import { startActivity, stopActivity } from "../lib/activity";
 import { startReplay, stopReplay } from "../lib/replay";
 import { FeedbackWidget } from "./FeedbackWidget";
+import { NewVersionBanner } from "./NewVersionBanner";
 import { useQuery } from "@tanstack/react-query";
 import { get, post, type Me } from "../lib/api";
 import { canAccessPage, isReadOnly } from "../lib/roles";
@@ -293,6 +294,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
             </button>
             <ThemeToggle /><LangToggle /><NotificationBell /></div>
         </header>
+        <NewVersionBanner serverVersion={me.buildVersion} />
         {isReadOnly(me) && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-800 md:px-8">
             🔒 {t("Режим перегляду: ви бачите дані, але не можете вносити змін")}

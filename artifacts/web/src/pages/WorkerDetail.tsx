@@ -457,7 +457,7 @@ export default function WorkerDetail() {
                 <InlineText value={w.middleName ?? ""} placeholder={t("необов'язково")} width="w-32" onSave={v => wpatch.mutate({ middleName: v.trim() || null })} disabled={!canProfile} />
               </InfoRow>
             )}
-            <LegalStatusRow workerId={w.id} legalStatus={(w.legalStatus as LegalStatus | null) ?? null} onRequest={requestChange} />
+            <LegalStatusRow workerId={w.id} legalStatus={(w.legalStatus as LegalStatus | null) ?? null} onRequest={requestChange} disabled={!canEdit} />
             <InfoRow icon={Users} label={t("Національність")}>
               <InlineSelect value={w.nationality ?? ""} onChange={v => wpatch.mutate({ nationality: v || null })}
                 options={NATIONALITIES.map(n => ({ value: n.value, label: `${n.flag} ${t(n.label)}` }))} disabled={!canEdit} />
@@ -2402,10 +2402,23 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   });
 
   const totalChecked = (!isStandard ? checkedFactory.size : 0) + (showStandardSection ? checkedStandard.size : 0);
+  // Сервер не генерує документи з непідтвердженої анкети. Раніше про це казав лише тост після натискання —
+  // за 4 дні 20 відмов у 7 людей, дехто тиснув «Згенерувати» по 3–4 рази (журнал дій, 12.2026).
+  const { data: anketa, isSuccess: anketaLoaded } = useQuery<Questionnaire | null>({ queryKey: ["worker-questionnaire", workerId], queryFn: () => get(`/workers/${workerId}/questionnaire`) });
+  // блокуємо лише за відомого статусу: збій завантаження анкети кнопку не вимикає — тоді відповість сервер
+  const anketaBlocked = anketaLoaded && anketa?.status !== "verified";
+  const [anketaOpen, setAnketaOpen] = useState(false);
 
   return (
     <Modal open onClose={onClose} title={t("Згенерувати документи")} size="lg">
       <div className="space-y-3">
+        {anketaBlocked && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <span className="min-w-0 flex-1">⚠ {t("Анкета працівника ще не підтверджена — документи не згенеруються. Відкрийте анкету, перевірте дані й натисніть «Підтвердити».")}</span>
+            <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => setAnketaOpen(true)}><IdCard className="h-3.5 w-3.5" /> {t("Відкрити анкету")}</Button>
+          </div>
+        )}
+        {anketaOpen && <QuestionnaireModal workerId={workerId} onClose={() => setAnketaOpen(false)} />}
         <div>
           <Label>{t("Фабрика · фірма в умові")}</Label>
           <Select value={sel} onChange={e => setSel(e.target.value)}>
@@ -2516,7 +2529,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-          <Button disabled={totalChecked === 0 || save.isPending} onClick={() => save.mutate()}>{t("Згенерувати")}</Button>
+          <Button disabled={totalChecked === 0 || save.isPending || anketaBlocked} title={anketaBlocked ? t("Спершу підтвердіть анкету працівника") : undefined} onClick={() => save.mutate()}>{t("Згенерувати")}</Button>
         </div>
       </div>
     </Modal>
@@ -4199,7 +4212,7 @@ function NoteBlock({ workerId, note }: { workerId: number; note: string | null }
 }
 
 // Форма легалізації: select із канонічних статусів (двосторонній синк зі сводними)
-function LegalStatusRow({ workerId, legalStatus, onRequest }: { workerId: number; legalStatus: LegalStatus | null; onRequest?: RequestChange }) {
+function LegalStatusRow({ workerId, legalStatus, onRequest, disabled }: { workerId: number; legalStatus: LegalStatus | null; onRequest?: RequestChange; disabled?: boolean }) {
   const t = useT();
   const qc = useQueryClient();
   const save = useMutation({
@@ -4214,11 +4227,14 @@ function LegalStatusRow({ workerId, legalStatus, onRequest }: { workerId: number
   const byDocs = lg?.effectiveSource === "documents";
   return (
     <InfoRow icon={IdCard} label={t("Форма легалізації")} title={byDocs ? t("Виплати зараз ідуть за документами — це поле на гроші не впливає, поки людина повністю оформлена") : undefined}>
-      <select value={legalStatus ?? ""} onChange={e => submit(e.target.value)}
-        className="max-w-full rounded border border-transparent bg-transparent py-0.5 pr-5 text-sm font-medium text-slate-700 hover:border-slate-300 focus:border-red-400 focus:outline-none">
-        <option value="">—</option>
-        {LEGAL_STATUSES.map(s => <option key={s} value={s}>{t(LEGAL_LABEL[s])}</option>)}
-      </select>
+      {/* без editData сервер відмовляє (403) — показуємо значення текстом, а не списком, що виглядає редагованим */}
+      {disabled ? <span className="text-sm font-medium text-slate-700">{legalStatus ? t(LEGAL_LABEL[legalStatus]) : "—"}</span> : (
+        <select value={legalStatus ?? ""} onChange={e => submit(e.target.value)}
+          className="max-w-full rounded border border-transparent bg-transparent py-0.5 pr-5 text-sm font-medium text-slate-700 hover:border-slate-300 focus:border-red-400 focus:outline-none">
+          <option value="">—</option>
+          {LEGAL_STATUSES.map(s => <option key={s} value={s}>{t(LEGAL_LABEL[s])}</option>)}
+        </select>
+      )}
       {badge && <span className={`rounded px-1 text-[10px] font-medium ${badge.cls}`}>{badge.short}</span>}
       {byDocs && <span className="rounded bg-emerald-50 px-1 text-[10px] font-medium text-emerald-700" title={t("виплати за документами")}>{t("док.")}</span>}
     </InfoRow>

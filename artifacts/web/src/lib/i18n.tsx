@@ -2,7 +2,7 @@
 // lookup KEY — when the language is English we return EN[key], otherwise the key itself.
 // This keeps the JSX readable and the dictionary trivial to proofread (uk → en pairs).
 // Interpolation: t("Тиждень {n}", { n: 5 }).
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 export type Lang = "uk" | "en" | "ru";
 
@@ -737,6 +737,11 @@ const EN: Record<string, string> = {
   "Ставки Eurocash (за діапазонами годин)": "Eurocash rates (by hour ranges)",
   "Підсумок": "Total",
   "Форма легалізації": "Legalization form",
+  "Анкета працівника ще не підтверджена — документи не згенеруються. Відкрийте анкету, перевірте дані й натисніть «Підтвердити».": "The worker's questionnaire is not confirmed yet, so documents cannot be generated. Open the questionnaire, check the data and press “Confirm”.",
+  "Відкрити анкету": "Open questionnaire",
+  "Спершу підтвердіть анкету працівника": "Confirm the worker's questionnaire first",
+  "Вийшла нова версія панелі.": "A new version of the panel is out.",
+  "Оновіть сторінку, щоб отримати виправлення — незбережене у відкритих формах зникне.": "Reload the page to get the fixes — unsaved data in open forms will be lost.",
   "Год. у повідомленні": "Notification hours",
   // години в повідомленні по фабриці (15.10.2026)
   "з повідомлення": "from notification",
@@ -5197,12 +5202,17 @@ const LangCtx = createContext<{ lang: Lang; setLang: (l: Lang) => void; applyLan
 export function LangProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(() => {
     const v = (typeof localStorage !== "undefined" && localStorage.getItem("lang")) as Lang | null;
-    return v === "en" || v === "uk" || v === "ru" ? v : "uk";
+    const l: Lang = v === "en" || v === "uk" || v === "ru" ? v : "uk";
+    try { document.documentElement.lang = l; } catch { /* ignore */ } // ще до першого рендеру — див. useEffect нижче
+    return l;
   });
   // applyLang: local apply only (server → client sync). setLang: explicit user choice —
   // also persisted server-side, because the TG Mini App webview loses localStorage between
   // openings and the panel language kept resetting to uk.
   const applyLang = (l: Lang) => { try { localStorage.setItem("lang", l); } catch { /* ignore */ } setLangState(l); };
+  // <html lang> іде за мовою інтерфейсу: зі сталим lang="uk" браузер пропонував англомовному інтерфейсу
+  // «перекласти з української», а перекладені вузли валили сторінку (lib/domGuard.ts)
+  useEffect(() => { document.documentElement.lang = lang; }, [lang]);
   const setLang = (l: Lang) => {
     applyLang(l);
     import("./api").then(({ post }) => post("/auth/web-lang", { lang: l })).catch(() => { /* not logged in — local only */ });

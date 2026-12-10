@@ -27,7 +27,9 @@ async function actorOf(tid: string): Promise<Actor> {
     : d ? { actor: "driver", actorId: d.id, exp: 0 }
     : w ? { actor: "worker", actorId: w.id, exp: 0 }
     : { actor: "unknown", actorId: null, exp: 0 };
-  res.exp = Date.now() + ACTOR_TTL;
+  // «невідомого» тримаємо лише 15 с: людина посеред реєстрації за хвилину стає працівником, а з 10-хвилинним
+  // кешем її перші натискання меню лягали в журнал як «unknown» і виглядали застряглими (розбір 10.12.2026)
+  res.exp = Date.now() + (res.actor === "unknown" ? 15_000 : ACTOR_TTL);
   if (actors.size > 5_000) actors.clear();
   actors.set(tid, res);
   return res;

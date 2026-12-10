@@ -203,6 +203,8 @@ const SCOPE_RULES: Rule[] = [
   R("GET", /^\/(companies|positions|document-types|document-templates|clothing\/stock|clothing\/types)$/, { kind: "free" }),
   // дзвіночок: хендлер віддає скоуп-адміну порожній список
   R("GET", /^\/notifications$/, { kind: "free" }),
+  // живі зміни на «Огляді»: хендлер віддає лише фабрики скоупу (до 12.2026 віджет мовчки отримував 403 кожні 30 с)
+  R("GET", /^\/live$/, { kind: "free" }),
   // Зголошення проблем/побажань (routes/feedback.ts) — не дані працівників; адмінські шляхи за requireMainAdmin
   R(ANY, /^\/feedback(?:\/.*)?$/, { kind: "free" }),
   // Запис власних дій в інтерфейсі (routes/activity.ts)
