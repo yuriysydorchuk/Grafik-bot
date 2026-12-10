@@ -180,12 +180,32 @@ export async function syncUaNotificationTasks(today = warsawToday()): Promise<{ 
     if (w.companyId != null) return pending.get(uaKey(w));
     return pending.get(uaKey(w)) ?? [...pending.values()].find(p => p.workerId === w.id && !listed.has(uaKey({ id: p.workerId, companyId: p.companyId })));
   };
+  // Людина, яка потрапила до фолбеку правила (у фабрики ще не було графікової/відповідальної), переїжджає до
+  // виконавця фабрики, щойно його вказали (зголошення #75, 10.12.2026: люди Суші висіли в графікового Lublin).
+  // Лише зі ступеня 1, лише ще не висланих і не відмічених «подано», і лише зі списку фолбеку — список,
+  // який керівник свідомо передав людині, нічний синк не розбирає.
+  const fallbackIds = new Set<number>([rule.fallbackAdminId, await mainAdminId()].filter((x): x is number => x != null));
+  const factoryAssignee = new Map<number, number | null>();
+  const moved = new Set<string>();
+  const currentAssignee = async (factoryId: number | null): Promise<number | null> => {
+    if (factoryId == null) return null;
+    if (!factoryAssignee.has(factoryId)) factoryAssignee.set(factoryId, await resolveAssignee({ factoryId, ruleCode: UA_RULE, useScheduler: true }));
+    return factoryAssignee.get(factoryId)!;
+  };
   for (const t of open) {
     const cur = paramsOf(t).workers;
     const keep: UaWorker[] = [];
+    // задача фолбеку = створена для фолбеку (ключ ua1:<id>) і досі в нього; передану людиною
+    // (#72, виконавець ≠ адмін ключа) синк не розбирає — її свідомо віддали
+    const keyAdmin = Number(/^ua1:(\d+)/.exec(t.sourceKey ?? "")?.[1] ?? NaN);
+    const fromFallback = paramsOf(t).stage === 1 && t.assigneeAdminId != null && t.assigneeAdminId === keyAdmin && fallbackIds.has(t.assigneeAdminId);
     for (const w of cur) {
       const p = findPending(w);
       if (!p) continue;
+      if (fromFallback && !w.sentAt && !w.submittedAt) {
+        const now = await currentAssignee(p.factoryId ?? w.factoryId);
+        if (now != null && now !== t.assigneeAdminId && !fallbackIds.has(now)) { moved.add(uaKey({ id: w.id, companyId: p.companyId })); continue; } // не в listed → крок 2 додасть до нового виконавця
+      }
       const row: UaWorker = { ...w, companyId: p.companyId, companyName: p.companyName ?? w.companyName ?? null, dueAt: p.dueAt, start: p.start ?? w.start, fired: p.fired };
       keep.push(row); listed.add(uaKey(row));
     }
@@ -198,7 +218,8 @@ export async function syncUaNotificationTasks(today = warsawToday()): Promise<{ 
   //    у профілі (notification_overdue). Гейт лише на НОВИХ кандидатів — чистку відкритих списків (ступінь 2)
   //    він не чіпає (ревʼю codex 08.10.2026). Повернений після звільнення має новий строк.
   const { legacyBefore } = await loadTaskSettings();
-  const fresh = [...pending.values()].filter(p => !listed.has(uaKey({ id: p.workerId, companyId: p.companyId })) && !(legacyBefore && p.dueAt < legacyBefore));
+  const fresh = [...pending.values()].filter(p => !listed.has(uaKey({ id: p.workerId, companyId: p.companyId }))
+    && (moved.has(uaKey({ id: p.workerId, companyId: p.companyId })) || !(legacyBefore && p.dueAt < legacyBefore))); // переїзд — не новий кандидат, гейт не застосовується
   if (!fresh.length) return stats;
   const ids = [...new Set(fresh.map(p => p.workerId))];
   const ws = await db.select({ id: workersTable.id, fullName: workersTable.fullName, factoryId: workersTable.factoryId, facName: factoriesTable.name })

@@ -63,7 +63,7 @@ const canSensitive = (req: AuthedRequest) => hasCap(req.admin!.role, req.admin!.
 
 // Відповідь API: закритий шар (księgowość/готівка/конто + чутливі extras)
 // віддається лише з capability svodniSensitive — фільтрація тут, не в UI.
-const SENSITIVE_EXTRAS = new Set(["kontoH", "gotowkaH", "doplataEs", "godzFaktBlock", "zaliczkaBlock", "kontoAll"]);
+const SENSITIVE_EXTRAS = new Set(["kontoH", "gotowkaH", "doplataEs", "godzFaktBlock", "zaliczkaBlock", "kontoAll", "legalAll"]);
 const SENSITIVE_HR = new Set(["kontoNr"]); // номер банківського рахунку
 function serializeRow(r: typeof svodniRowsTable.$inferSelect, workerName: string | null, sensitive: boolean, workerLegal?: string | null, workerPref?: { kind: string; value: number | null } | null) {
   const base: Record<string, unknown> = {
@@ -1252,6 +1252,14 @@ router.post("/svodni/rows/:id/unsplit", requireCap("svodni"), async (req: Authed
   if (isLocked(await monthLocks(row.periodMonth), row.city, row.factoryLabel))
     return fail(res, 409, "Фабрику затверджено — спершу розблокуй");
   await db.delete(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, id));
+  await recomputeUnsplitRow(row);
+  ok(res, { ok: true });
+});
+
+// перерахунок зшитого (уже без сегментів) рядка по власних ставках батька — спільне для «обʼєднати»
+// і «усі години — оформлені» (#82)
+async function recomputeUnsplitRow(row: SegRow): Promise<void> {
+  const id = row.id;
   const rnd2 = (n: number) => Math.round(n * 100) / 100;
   const merged: any = { ...row, extras: { ...(row.extras as Record<string, unknown>) } };
   let w: typeof workersTable.$inferSelect | undefined;
@@ -1280,7 +1288,129 @@ router.post("/svodni/rows/:id/unsplit", requireCap("svodni"), async (req: Authed
     ksiegNetto: merged.ksiegNetto, konto: merged.konto, gotowka: merged.gotowka,
     manual: true, mismatch: null,
   }).where(eq(svodniRowsTable.id, id));
-  ok(res, { ok: true });
+}
+
+// «Усі години — оформлені» (#82, рішення власника 10.12.2026): рядок, порізаний за статусом
+// (частина «без статусу» / інший статус + частина з оформленням), однією кнопкою переносить усі
+// години місяця на статус оформленої частини. Частини, що різнились лише статусом, зшиваються в
+// звичайний рядок; інакше лишаються сегменти, але всі з цим статусом. Знімок порізки — в
+// extras.legalAll.prev: «Скасувати» (on=false) повертає її, поки години рядка не змінились.
+const segLegalOf = (s: SegRow): string | null => {
+  const raw = (s.extras as Record<string, unknown>)?.segLegal;
+  return typeof raw === "string" ? (raw || null) : null;
+};
+router.post("/svodni/rows/:id/legal-all", requireCap("svodni"), async (req: AuthedRequest, res) => {
+  if (!canSensitive(req)) return fail(res, 403, "forbidden");
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return fail(res, 400, "bad id");
+  const on = req.body?.on !== false;
+  const [row] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, id));
+  if (!row) return fail(res, 404, "not found");
+  if (row.segmentOf != null) return fail(res, 400, "у сегменті недоступно — дія на рядку людини");
+  if (OFFICE_TAB_RE.test(row.factoryLabel) || row.factoryLabel === EXTRA_STUDENTS_LABEL)
+    return fail(res, 400, "на цій вкладці статус не рахується");
+  if (isLocked(await monthLocks(row.periodMonth), row.city, row.factoryLabel))
+    return fail(res, 409, "Фабрику затверджено — спершу розблокуй");
+  const segs = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, id)).orderBy(asc(svodniRowsTable.segmentFrom));
+  const extras = { ...(row.extras as Record<string, unknown>) };
+  const r2h = (n: number | null | undefined) => n == null ? null : Math.round(n * 100) / 100;
+  type Prev = { segs: Record<string, unknown>[]; legalStatus: string | null; legalSource: string | null; isStudent: boolean | null; hours: number | null; left: number; after?: string;
+    parent?: { rateNetto: number | null; rateBrutto: number | null; section: string | null; under26: boolean | null; facBonus: number | null } };
+  // відбиток стану ПІСЛЯ дії: скасування дозволене, лише поки рядок і частини не правили (години, ставки, статус)
+  const stateFp = async (): Promise<string> => {
+    const [pr] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, id));
+    const ss = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, id)).orderBy(asc(svodniRowsTable.segmentFrom));
+    const one = (r: SegRow) => [r.segmentFrom ?? null, r2h(r.hours), r2h(r.rateNetto), r2h(r.rateBrutto), r.isStudent ?? null, r.under26 ?? null, r.section ?? null, (r.extras as Record<string, unknown>)?.segLegal ?? null];
+    return JSON.stringify([one(pr!), pr!.legalStatus ?? null, ...ss.map(one)]);
+  };
+  const mark = extras.legalAll as { legal: string; prev: Prev } | undefined;
+
+  if (!on) {
+    if (!mark?.prev) return fail(res, 409, "немає що скасовувати");
+    if (r2h(row.hours) !== r2h(mark.prev.hours)) return fail(res, 409, "відтоді змінились години рядка — повернути порізку не можна, поправте сегменти вручну");
+    if (segs.length !== mark.prev.left) return fail(res, 409, "рядок відтоді порізано інакше — повернути порізку не можна");
+    if (mark.prev.after && mark.prev.after !== await stateFp()) return fail(res, 409, "рядок відтоді правили (години, ставки або статус) — повернути порізку не можна, поправте вручну");
+    delete extras.legalAll;
+    const pp = mark.prev.parent;
+    if (pp) { if (pp.facBonus != null) extras.facBonus = pp.facBonus; else delete extras.facBonus; }
+    await db.transaction(async tx => {
+      await tx.delete(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, id));
+      for (const sg of mark.prev.segs) await tx.insert(svodniRowsTable).values({ ...(sg as any), segmentOf: id });
+      await tx.update(svodniRowsTable).set({
+        legalStatus: mark.prev.legalStatus, legalSource: mark.prev.legalSource, isStudent: mark.prev.isStudent, extras,
+        ...(pp ? { rateNetto: pp.rateNetto, rateBrutto: pp.rateBrutto, section: pp.section, under26: pp.under26 } : {}),
+      }).where(eq(svodniRowsTable.id, id));
+    });
+    await recomputeSegmentedParent(id);
+    return ok(res, { ok: true });
+  }
+
+  if (!segs.length) return fail(res, 409, "рядок не порізаний на частини");
+  const norm = (l: string | null) => normalizeProfileLegal(l) ?? l ?? null;
+  if (new Set(segs.map(sg => norm(segLegalOf(sg)))).size < 2) return fail(res, 409, "усі частини рядка вже з одним статусом");
+  const wanted = typeof req.body?.legal === "string" ? req.body.legal : null;
+  if (wanted != null && !LEGAL_SET.has(wanted)) return fail(res, 400, "Невідома форма легалізації");
+  // шаблон — найпізніша частина з оформленням (або з вибраним статусом)
+  if (wanted === "oczekuje") return fail(res, 400, "«не оформлений» — не оформлений статус");
+  // шаблоном не може бути «не оформлений» (oczekuje) — він теж «без оформлення»
+  const template = [...segs].reverse().find(sg => { const l = norm(segLegalOf(sg)); return l != null && l !== "oczekuje" && (wanted == null || l === norm(wanted)); });
+  if (!template) return fail(res, 409, "у рядку немає оформленої частини");
+  const target = segLegalOf(template)!;
+  const prev: Prev = {
+    segs: segs.map(({ id: _id, createdAt: _c, segmentOf: _p, ...rest }) => rest),
+    legalStatus: row.legalStatus ?? null, legalSource: row.legalSource ?? null, isStudent: row.isStudent ?? null,
+    hours: row.hours ?? null, left: 0,
+    parent: { rateNetto: row.rateNetto ?? null, rateBrutto: row.rateBrutto ?? null, section: row.section ?? null, under26: row.under26 ?? null,
+      facBonus: typeof extras.facBonus === "number" ? extras.facBonus : null },
+  };
+  // кожна частина отримує статус і студентство шаблону; частина без ставок (не оформлена) — його ставки
+  // ставки — парою: бракує хоч однієї — обидві з шаблону (не змішуємо готівкове нетто з брутто оформленої частини)
+  const next = segs.map(sg => {
+    const own = sg.rateNetto != null && sg.rateBrutto != null;
+    return { sg, rateNetto: own ? sg.rateNetto : template.rateNetto, rateBrutto: own ? sg.rateBrutto : template.rateBrutto, isStudent: template.isStudent, under26: sg.under26 ?? template.under26 };
+  });
+  const fb = (sg: SegRow) => { const v = (sg.extras as Record<string, unknown>)?.facBonus; return typeof v === "number" ? v : null; };
+  const uniform = next.every(n => n.rateNetto === template.rateNetto && n.rateBrutto === template.rateBrutto
+    && (n.sg.section ?? null) === (template.section ?? null) && n.isStudent === template.isStudent
+    && (n.under26 ?? null) === (template.under26 ?? null) && (n.sg.segmentLabel ?? null) === (template.segmentLabel ?? null)
+    && fb(n.sg) === fb(template));
+  const by = req.admin?.adminId ?? null;
+  const saveAfterFp = async () => {
+    const [cur] = await db.select({ extras: svodniRowsTable.extras }).from(svodniRowsTable).where(eq(svodniRowsTable.id, id));
+    const ex2 = { ...(cur!.extras as Record<string, unknown>) };
+    const la = ex2.legalAll as { prev: Prev } | undefined;
+    if (!la) return;
+    ex2.legalAll = { ...la, prev: { ...la.prev, after: await stateFp() } };
+    await db.update(svodniRowsTable).set({ extras: ex2 }).where(eq(svodniRowsTable.id, id));
+  };
+  if (uniform) {
+    const ex: Record<string, unknown> = { ...extras, legalAll: { legal: target, at: new Date().toISOString(), by, prev } };
+    if (fb(template) != null) ex.facBonus = fb(template); else delete ex.facBonus;
+    await db.transaction(async tx => {
+      await tx.delete(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, id));
+      await tx.update(svodniRowsTable).set({
+        legalStatus: target, isStudent: template.isStudent, rateNetto: template.rateNetto, rateBrutto: template.rateBrutto,
+        section: template.section ?? row.section, under26: template.under26, extras: ex,
+      }).where(eq(svodniRowsTable.id, id));
+    });
+    const [fresh] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, id));
+    await recomputeUnsplitRow(fresh!);
+    await saveAfterFp();
+    return ok(res, { ok: true, merged: true, legal: target });
+  }
+  prev.left = segs.length;
+  await db.transaction(async tx => {
+    for (const n of next) {
+      await tx.update(svodniRowsTable).set({
+        rateNetto: n.rateNetto, rateBrutto: n.rateBrutto, isStudent: n.isStudent, under26: n.under26,
+        extras: { ...(n.sg.extras as Record<string, unknown>), segLegal: target },
+      }).where(eq(svodniRowsTable.id, n.sg.id));
+    }
+    await tx.update(svodniRowsTable).set({ legalStatus: target, isStudent: template.isStudent, extras: { ...extras, legalAll: { legal: target, at: new Date().toISOString(), by, prev } } }).where(eq(svodniRowsTable.id, id));
+  });
+  await recomputeSegmentedParent(id);
+  await saveAfterFp();
+  ok(res, { ok: true, merged: false, legal: target });
 });
 
 router.delete("/svodni/rows/:id", requireCap("svodni"), async (req, res) => {
@@ -1517,7 +1647,59 @@ async function attendanceByWindows(
     if (idx < 0) continue;
     out[idx] = out[idx]! + (r.hoursOverride ?? factoryShiftHours(fac, r.shift as any));
   }
-  return out.map(h => Math.round(h * 100) / 100);
+  if (out.some(h => h > 0) || factoryId == null) return out.map(h => Math.round(h * 100) / 100);
+  // #82 (10.12.2026): явок нема — дні з файла годин фабрики (місячний, далі тижневий облік),
+  // а не календар: інакше рапортні години «розмазувались» на дні, коли людина ще не працювала
+  return factoryFileHoursByWindows(workerId, factoryId, month, windows);
+}
+
+// години по вікнах з файла фабрики: factory_hours.days місяця, без них — factory_week_hours тижнів місяця.
+// День = число або { "№зміни": год } (позмінна розбивка).
+async function factoryFileHoursByWindows(
+  workerId: number, factoryId: number, month: string, windows: { from: string; to: string }[],
+): Promise<number[]> {
+  const { factoryHoursTable, factoryWeekHoursTable } = await import("@workspace/db");
+  const monthStart = `${month}-01`, monthEnd = monthEndStr(month);
+  const dayVal = (v: unknown): number => typeof v === "number" ? v
+    : v && typeof v === "object" ? Object.values(v as Record<string, unknown>).reduce<number>((a, x) => a + (typeof x === "number" ? x : 0), 0) : 0;
+  const fill = (days: Record<string, unknown>[]): number[] => {
+    const out = windows.map(() => 0);
+    for (const d of days) for (const [date, v] of Object.entries(d)) {
+      if (date < monthStart || date > monthEnd) continue;
+      const idx = windows.findIndex(w => date >= w.from && date <= w.to);
+      if (idx >= 0) out[idx] = out[idx]! + Math.max(dayVal(v), 0);
+    }
+    return out.map(h => Math.round(h * 100) / 100);
+  };
+  const fh = await db.select({ days: factoryHoursTable.days }).from(factoryHoursTable)
+    .where(and(eq(factoryHoursTable.workerId, workerId), eq(factoryHoursTable.factoryId, factoryId), eq(factoryHoursTable.month, month)));
+  const monthly = fill(fh.map(r => (r.days ?? {}) as Record<string, unknown>));
+  if (monthly.some(h => h > 0)) return monthly;
+  const wk = await db.select({ days: factoryWeekHoursTable.days }).from(factoryWeekHoursTable)
+    .where(and(eq(factoryWeekHoursTable.workerId, workerId), eq(factoryWeekHoursTable.factoryId, factoryId),
+      sql`${factoryWeekHoursTable.weekStart} >= ${weekFromForMonth(monthStart)}`, sql`${factoryWeekHoursTable.weekStart} <= ${monthEnd}`));
+  return fill(wk.map(r => (r.days ?? {}) as Record<string, unknown>));
+}
+
+// початок роботи людини для календарного поділу без жодних даних по днях (#82): пізніша з двох
+// дат — перший робочий день поточного найму (workers.first_work_date, по будь-якій фабриці) і
+// найраніший початок живої умови на фабриці рядка, що діє в місяці (людина могла працювати
+// деінде раніше, а сюди прийти з 24-го). null = невідомо (ділимо по всьому місяцю, як раніше).
+async function workStartFor(workerId: number | null, factoryId: number | null, month: string): Promise<string | null> {
+  if (workerId == null) return null;
+  const [w] = await db.select({ fwd: workersTable.firstWorkDate }).from(workersTable).where(eq(workersTable.id, workerId));
+  const fwd = w?.fwd ? String(w.fwd).slice(0, 10) : null;
+  let contractFrom: string | null = null;
+  if (factoryId != null) {
+    const { contractsTable } = await import("@workspace/db");
+    const monthStart = `${month}-01`, monthEnd = monthEndStr(month);
+    const [c] = await db.select({ from: sql<string | null>`min(${contractsTable.dateFrom})::text` }).from(contractsTable)
+      .where(and(eq(contractsTable.workerId, workerId), eq(contractsTable.factoryId, factoryId),
+        inArray(contractsTable.status, ["signed", "worker_signed"]),
+        sql`${contractsTable.dateFrom} <= ${monthEnd}`, sql`(${contractsTable.dateTo} is null or ${contractsTable.dateTo} >= ${monthStart})`));
+    contractFrom = c?.from ?? null;
+  }
+  return fwd && contractFrom ? (fwd > contractFrom ? fwd : contractFrom) : fwd ?? contractFrom;
 }
 
 // План порізки рядка: вікна + години кожного + значення (стан до/після зміни)
@@ -1543,10 +1725,27 @@ async function planSegments(
   const manualSum = manuals.reduce<number>((a, b) => a + (b ?? 0), 0);
   const autoIdx = windows.map((_, i) => i).filter(i => manuals[i] == null);
   const autoTotal = Math.max(r2(total - manualSum), 0);
+  const workFrom = autoIdx.some(i => att[i]! > 0) ? null : await workStartFor(parent.workerId, parent.factoryId, parent.periodMonth);
   const autoSplit = autoIdx.length
-    ? splitTotalByWindows(autoTotal, autoIdx.map(i => ({ ...windows[i]!, attHours: att[i]! })))
+    ? splitTotalByWindows(autoTotal, autoIdx.map(i => ({ ...windows[i]!, attHours: att[i]! })), workFrom)
     : [];
   const hoursPerWin = windows.map((_, i) => manuals[i] ?? autoSplit[autoIdx.indexOf(i)] ?? 0);
+  // #82 (10.12.2026): вікно без годин (людина ще не працювала / вже не працювала) — не окремий
+  // сегмент: його дні віддаються сусідньому вікну з годинами й беруть ЙОГО умови. Статус, що діє з
+  // першого робочого дня, тоді не ріже рядок: залишається одне вікно = звичайний рядок з новим статусом.
+  const stateFroms = windows.map(w => w.from); // умови вікна — з його власної дати, навіть коли воно поглинуло порожні дні
+  const empty = windows.map((_, i) => manuals[i] == null && !(hoursPerWin[i]! > 0));
+  if (empty.some(Boolean) && empty.some(e => !e)) {
+    const keepW: { from: string; to: string }[] = [], keepH: number[] = [], keepM: (number | null)[] = [], keepS: string[] = [];
+    let pendingFrom: string | null = null;
+    windows.forEach((wn, i) => {
+      if (empty[i]) { if (keepW.length) keepW[keepW.length - 1]!.to = wn.to; else pendingFrom ??= wn.from; return; }
+      keepW.push({ from: pendingFrom ?? wn.from, to: wn.to }); keepH.push(hoursPerWin[i]!); keepM.push(manuals[i]!); keepS.push(wn.from);
+      pendingFrom = null;
+    });
+    windows.splice(0, windows.length, ...keepW); hoursPerWin.splice(0, hoursPerWin.length, ...keepH);
+    manuals.splice(0, manuals.length, ...keepM); stateFroms.splice(0, stateFroms.length, ...keepS);
+  }
   // сусідні вікна з ІДЕНТИЧНИМИ умовами зшиваються (відкат зміни зливає
   // розбивку; вирівнявся весь місяць → лишиться одне вікно = unsplit)
   // статуси порівнюємо НОРМАЛІЗОВАНО: у профілях живуть легасі-ключі
@@ -1564,7 +1763,7 @@ async function planSegments(
   const mWindows: { from: string; to: string }[] = [];
   const mParts: (SegState & { hours: number; manualHours?: boolean })[] = [];
   windows.forEach((wn, i) => {
-    const part = { ...stateAt(wn.from), hours: hoursPerWin[i]!, manualHours: manuals[i] != null };
+    const part = { ...stateAt(stateFroms[i]!), hours: hoursPerWin[i]!, manualHours: manuals[i] != null };
     const prev = mParts[mParts.length - 1];
     if (prev && same(prev, part)) {
       prev.hours = r2(prev.hours + part.hours);
@@ -3133,8 +3332,9 @@ router.post("/svodni/from-hours", requireCap("svodni"), async (req: AuthedReques
         const manualSum = manuals.reduce<number>((a, b) => a + (b ?? 0), 0);
         const autoIdx = windows.map((_, i) => i).filter(i => manuals[i] == null);
         const autoTotal = Math.max(r2(r2(pair.hours) - manualSum), 0);
+        const workFrom = autoIdx.some(i => att[i]! > 0) ? null : await workStartFor(pair.workerId, pair.factoryId, month);
         const autoSplit = autoIdx.length
-          ? splitTotalByWindows(autoTotal, autoIdx.map(i => ({ ...windows[i]!, attHours: att[i]! })))
+          ? splitTotalByWindows(autoTotal, autoIdx.map(i => ({ ...windows[i]!, attHours: att[i]! })), workFrom)
           : [];
         const hoursPerWin = windows.map((_, i) => manuals[i] ?? autoSplit[autoIdx.indexOf(i)] ?? 0);
         for (let i = 0; i < prevSegs.length; i++) {

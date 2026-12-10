@@ -187,9 +187,10 @@ function whenLine(t: Task): string {
 }
 
 // Сповіщення виконавцям/учасникам про призначення (автор сам собі — не шлемо).
-export async function notifyTaskAssigned(task: Task, actorAdminId: number | null, assigneeIds: number[]): Promise<void> {
+export async function notifyTaskAssigned(task: Task, actorAdminId: number | null, assigneeIds: number[], opts: { force?: boolean; header?: string } = {}): Promise<number> {
   const targets = task.kind === "task" ? (task.assigneeAdminId ? [task.assigneeAdminId] : []) : assigneeIds;
   const who = await adminName(actorAdminId);
+  let delivered = 0;
   for (const id of targets) {
     if (id === actorAdminId) continue;
     try {
@@ -202,15 +203,37 @@ export async function notifyTaskAssigned(task: Task, actorAdminId: number | null
         await notifyAdminById(id, "tasks", text, { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "✅ Моя частина готова", callback_data: `tsk:part:${task.id}` }]] } });
       } else {
         const auto = task.source.startsWith("auto:");
-        const text = `${auto ? "🤖 *Автозадача*" : `📌 *Нова задача від ${mdEsc(who)}*`}\n${mdEsc(task.title)}${task.dueAt ? `\nдо ${fmtDate(dateStr(task.dueAt)!)}` : ""} · ${PRIORITY_LABEL[task.priority as TaskPriority] ?? task.priority}`;
+        const text = `${opts.header ?? (auto ? "🤖 *Автозадача*" : `📌 *Нова задача від ${mdEsc(who)}*`)}\n${mdEsc(task.title)}${task.dueAt ? `\nдо ${fmtDate(dateStr(task.dueAt)!)}` : ""} · ${PRIORITY_LABEL[task.priority as TaskPriority] ?? task.priority}`;
         const rows: { text: string; callback_data?: string; url?: string }[][] = [[{ text: "▶ Беру в роботу", callback_data: `tsk:start:${task.id}` }, { text: "✅ Готово", callback_data: `tsk:done:${task.id}` }, { text: "⏰ Завтра", callback_data: `tsk:snooze:${task.id}` }]];
         const ctxButtons = await taskContextButtons(task);
         if (ctxButtons.length) rows.push(ctxButtons);
         rows.push([{ text: "💬 Відповісти", callback_data: `tsk:reply:${task.id}` }, ...(taskPanelUrl() ? [{ text: "🔗 Відкрити", url: `${taskPanelUrl()}/tasks?task=${task.id}` }] : [])]);
-        await notifyAdminById(id, "tasks", text, { parse_mode: "Markdown", reply_markup: { inline_keyboard: rows } });
+        if (await notifyAdminById(id, "tasks", text, { parse_mode: "Markdown", reply_markup: { inline_keyboard: rows } }, opts.force)) delivered++;
       }
     } catch (e: any) { logger.warn({ err: e?.message, taskId: task.id, adminId: id }, "task assign notify failed"); }
   }
+  return delivered;
+}
+
+// #72 (рішення власника 10.12.2026): виконавець може передати свою задачу іншому, але
+// (1) сам лишається спостерігачем — бачить, чи її виконано; (2) новий виконавець отримує
+// повідомлення в бот незалежно від налаштувань сповіщень ролі; (3) у журналі задачі —
+// подія «передано» з приміткою. Без Telegram у отримувача — delivered=false, панель це показує.
+// null = передати не можна (задача не звичайна, не відкрита або вже не цього виконавця — звіряється атомарно в UPDATE)
+export async function handOverTask(task: Task, toAdminId: number, actorAdminId: number, note: string | null): Promise<{ task: Task; delivered: boolean } | null> {
+  const [updated] = await db.update(tasksTable).set({ assigneeAdminId: toAdminId, updatedAt: new Date() })
+    .where(and(eq(tasksTable.id, task.id), eq(tasksTable.kind, "task"), eq(tasksTable.assigneeAdminId, actorAdminId), inArray(tasksTable.status, ["open", "in_progress"]))).returning();
+  if (!updated) return null;
+  // отримувач більше не спостерігач (якщо був), передавач — спостерігач
+  await db.delete(taskAssigneesTable).where(and(eq(taskAssigneesTable.taskId, task.id), eq(taskAssigneesTable.status, "watcher"), eq(taskAssigneesTable.adminId, toAdminId)));
+  if (actorAdminId !== toAdminId && actorAdminId !== updated!.creatorAdminId) {
+    await db.insert(taskAssigneesTable).values({ taskId: task.id, adminId: actorAdminId, status: "watcher" }).onConflictDoNothing();
+  }
+  const who = await adminName(actorAdminId);
+  const header = `🔁 *${mdEsc(who)} передав(ла) вам задачу*${note ? `\n_${mdEsc(note.slice(0, 300))}_` : ""}`;
+  const delivered = (await notifyTaskAssigned(updated!, actorAdminId, [], { force: true, header })) > 0;
+  await logTaskEvent(task.id, "handover", actorAdminId, { from: task.assigneeAdminId, to: toAdminId, toName: await adminName(toAdminId), note, delivered });
+  return { task: updated!, delivered };
 }
 
 // Спостерігачі задачі (task_assignees.status='watcher')
@@ -409,19 +432,22 @@ export async function myCounters(adminId: number, today = warsawToday(), opts: {
   const weekEnd = addDaysStr(today, 6);
   const seenMs = opts.seenAt === undefined ? undefined : (opts.seenAt ? new Date(opts.seenAt).getTime() : Date.now() - 86_400_000);
   const rows = await db.execute(sql`
-    select t.due_at, t.planned_for, t.kind, t.created_at from tasks t
-    left join task_assignees a on a.task_id = t.id and a.admin_id = ${adminId}
+    select t.due_at, t.planned_for, t.kind, t.created_at, t.status from tasks t
+    left join task_assignees a on a.task_id = t.id and a.admin_id = ${adminId} and a.status <> 'watcher'
     where t.status in ('open','in_progress','review')
       and (t.assignee_admin_id = ${adminId} or a.id is not null)
       and (t.snoozed_until is null or t.snoozed_until <= ${today})`);
   let overdue = 0, todayN = 0, week = 0, meetingsToday = 0, total = 0, fresh = 0;
-  for (const r of rows.rows as { due_at: string | null; planned_for: string | null; kind: string; created_at: string | Date }[]) {
+  // розклад для підказки на бейджі (#77): бейдж = нові + в роботі + на перевірці (+ групові/зустрічі)
+  const byStatus = { open: 0, in_progress: 0, review: 0, group: 0 };
+  for (const r of rows.rows as { due_at: string | null; planned_for: string | null; kind: string; created_at: string | Date; status: string }[]) {
     total++;
+    if (r.kind !== "task") byStatus.group++; else if (r.status in byStatus) byStatus[r.status as "open" | "in_progress" | "review"]++;
     // created_at — настінний Warsaw, процес теж у Warsaw → new Date(рядок) дає правильний момент
     if (seenMs !== undefined && new Date(r.created_at).getTime() > seenMs) fresh++;
     const d = r.kind === "meeting" ? dateStr(r.due_at) : effectiveDay(dateStr(r.due_at), dateStr(r.planned_for), today);
     if (!d) continue;
     if (d < today) overdue++; else if (d === today) { todayN++; if (r.kind === "meeting") meetingsToday++; } else if (d <= weekEnd) week++;
   }
-  return { overdue, today: todayN, week, meetingsToday, total, fresh };
+  return { overdue, today: todayN, week, meetingsToday, total, fresh, byStatus };
 }

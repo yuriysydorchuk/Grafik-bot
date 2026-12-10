@@ -182,7 +182,7 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
     .filter(g => g.items.length > 0);
   // Бейдж біля «Задачі» (23.10.2026): усього моїх відкритих + червоним нові з останнього відкриття
   // сторінки (той самий ключ кешу, що й на /tasks — відкриття сторінки обнуляє «нові»)
-  const { data: taskCounters } = useQuery<{ total: number; fresh: number }>({
+  const { data: taskCounters } = useQuery<{ total: number; fresh: number; byStatus?: { open: number; in_progress: number; review: number; group: number } }>({
     queryKey: ["task-counters"], queryFn: () => get("/tasks/counters"), enabled: canAccessPage(me, "/tasks"), refetchInterval: 60000,
   });
   // бейдж «Зголошення» головному: нові (не переглянуті) зголошення з панелі
@@ -221,7 +221,9 @@ export function Layout({ me, children }: { me: Me; children: ReactNode }) {
                       <>
                         <span className={cn("ml-auto flex shrink-0 items-center gap-1", rail && "hidden group-hover/nav:flex")}>
                           {taskCounters.fresh > 0 && <span className="rounded-full bg-red-600 px-1.5 text-[10px] font-semibold leading-4 text-white" title={t("нових")}>{taskCounters.fresh}</span>}
-                          <span className="rounded-full bg-slate-200 px-1.5 text-[10px] font-semibold leading-4 text-slate-600" title={t("усього відкритих")}>{taskCounters.total}</span>
+                          <span className="rounded-full bg-slate-200 px-1.5 text-[10px] font-semibold leading-4 text-slate-600" title={taskCounters.byStatus
+                            ? t("Усього відкритих моїх: {total}\nнові — {open}, в роботі — {work}, на перевірці — {review}, групові й зустрічі — {group}", { total: taskCounters.total, open: taskCounters.byStatus.open, work: taskCounters.byStatus.in_progress, review: taskCounters.byStatus.review, group: taskCounters.byStatus.group })
+                            : t("усього відкритих")}>{taskCounters.total}</span>
                         </span>
                         {/* згорнуте меню — лише червона крапка на іконці, коли є нові */}
                         {rail && taskCounters.fresh > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-600 group-hover/nav:hidden" />}

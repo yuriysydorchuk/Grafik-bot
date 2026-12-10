@@ -162,10 +162,12 @@ export async function notifyByType(type: NotifyType, text: string, options: Reco
 // Персональне сповіщення ОДНОМУ адміну (модуль «Задачі»: призначено мені, нагадування,
 // запрошення на зустріч) — з повагою до notify-префів його ролі (тип `tasks`).
 // Повертає true, якщо реально надіслано (нема Telegram / тип вимкнено → false).
-export async function notifyAdminById(adminId: number, type: NotifyType, text: string, options: Record<string, unknown> = {}): Promise<boolean> {
+// force: доставити попри вимкнений у ролі тип (адресне повідомлення, яке людина мусить отримати —
+// напр. їй передали задачу, #72). Telegram усе одно потрібен.
+export async function notifyAdminById(adminId: number, type: NotifyType, text: string, options: Record<string, unknown> = {}, force = false): Promise<boolean> {
   const [a] = await db.select().from(adminsTable).where(eq(adminsTable.id, adminId));
   if (!a?.telegramId) return false;
-  if (!(await adminWantsNotify(a, type))) return false;
+  if (!force && !(await adminWantsNotify(a, type))) return false;
   try { await bot.telegram.sendMessage(a.telegramId, text, options as any); return true; }
   catch { return false; }
 }

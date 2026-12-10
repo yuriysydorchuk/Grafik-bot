@@ -1376,3 +1376,56 @@ test("konto-all: побажання в профілі змінили, поки �
   assert.equal(off.body.konto, 1000, "за новим побажанням профілю");
   assert.equal(off.body.gotowka, 3056);
 });
+
+test("#82: статус з дати початку роботи не ріже рядок; кнопка «усі оформлені» зшиває частини й скасовується", opts, async () => {
+  const owner = (await seedAdmin({ role: "owner" })).cookie;
+  const [fac] = await db.insert(factoriesTable).values({ name: "TESTOWA", rateBrutto: 31.4, rateNetto: 25.35 } as any).returning();
+  // (1) почав 24.11, явок нема, рапорт 8 год: зміна статусу з 24.11 → увесь місяць з новим статусом
+  const [w] = await db.insert(workersTable).values({ fullName: "Start Late", isStudent: false, under26: false, firstWorkDate: "2026-11-24" } as any).returning();
+  await seedRow({ periodMonth: "2026-11", workerId: w!.id, linkStatus: "confirmed", factoryId: fac!.id, rawName: "START LATE",
+    hours: 8, doWyplaty: 202.8, hoursDeclared: null, ksiegBrutto: null, ksiegNetto: null, gotowka: 202.8, konto: 0 });
+  const [row] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.workerId, w!.id));
+  const ap = await request(app).post("/api/svodni/profile-apply").set("Cookie", owner).set(H)
+    .send({ workerId: w!.id, from: "2026-11-24", rowIds: [row!.id], changes: { legalStatus: "karta_pobytu" } });
+  assert.equal(ap.status, 200, JSON.stringify(ap.body));
+  const segs1 = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, row!.id));
+  assert.equal(segs1.length, 0, "до першого робочого дня годин нема — рядок не ріжеться");
+  const [r1] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, row!.id));
+  assert.equal(r1!.legalStatus, "karta_pobytu");
+  assert.equal(r1!.konto, 202.8, "усі 8 год оформлені — на конто");
+
+  // (2) уже порізаний рядок (частина без статусу + karta_pobytu) → «усі оформлені»
+  const [w2] = await db.insert(workersTable).values({ fullName: "Cut Row", isStudent: false, under26: false } as any).returning();
+  await seedRow({ periodMonth: "2026-11", workerId: w2!.id, linkStatus: "confirmed", factoryId: fac!.id, rawName: "CUT ROW",
+    hours: 8, doWyplaty: 202.8, legalStatus: "karta_pobytu", legalSource: "documents" });
+  const [p] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.workerId, w2!.id));
+  const base = { periodMonth: "2026-11", city: "Люблін", firm: "ES", factoryLabel: "TESTOWA", rawName: "CUT ROW", workerId: w2!.id, linkStatus: "confirmed",
+    factoryId: fac!.id, rateBrutto: 31.4, rateNetto: 25.35, isStudent: false, under26: false, hr: {}, sheetValues: {}, segmentOf: p!.id, manual: true };
+  await db.insert(svodniRowsTable).values([
+    { ...base, hours: 6.13, segmentFrom: "2026-11-01", segmentTo: "2026-11-23", extras: { segLegal: "" } },
+    { ...base, hours: 1.87, segmentFrom: "2026-11-24", segmentTo: "2026-11-30", extras: { segLegal: "karta_pobytu" } },
+  ] as any);
+  const on = await request(app).post(`/api/svodni/rows/${p!.id}/legal-all`).set("Cookie", owner).set(H).send({});
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(on.body.merged, true); assert.equal(on.body.legal, "karta_pobytu");
+  assert.equal((await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, p!.id))).length, 0, "частини зшито");
+  const [p2] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, p!.id));
+  assert.equal(p2!.legalStatus, "karta_pobytu"); assert.equal(p2!.konto, 202.8); assert.equal(p2!.gotowka, 0);
+  assert.ok((p2!.extras as any).legalAll, "позначка для скасування");
+  // повторно — 409 (нема частин)
+  assert.equal((await request(app).post(`/api/svodni/rows/${p!.id}/legal-all`).set("Cookie", owner).set(H).send({})).status, 409);
+  // скасувати → порізку повернуто
+  const off = await request(app).post(`/api/svodni/rows/${p!.id}/legal-all`).set("Cookie", owner).set(H).send({ on: false });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  const back = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.segmentOf, p!.id));
+  assert.deepEqual(back.map(s => [s.segmentFrom, s.hours, (s.extras as any).segLegal]).sort(), [["2026-11-01", 6.13, ""], ["2026-11-24", 1.87, "karta_pobytu"]]);
+  const [p3] = await db.select().from(svodniRowsTable).where(eq(svodniRowsTable.id, p!.id));
+  assert.equal((p3!.extras as any).legalAll, undefined);
+  // ще раз «усі оформлені», потім правка ставки → скасування відмовляє (не затирає нову правку)
+  assert.equal((await request(app).post(`/api/svodni/rows/${p!.id}/legal-all`).set("Cookie", owner).set(H).send({})).status, 200);
+  assert.equal((await request(app).patch(`/api/svodni/rows/${p!.id}`).set("Cookie", owner).set(H).send({ field: "rateNetto", value: 26 })).status, 200);
+  assert.equal((await request(app).post(`/api/svodni/rows/${p!.id}/legal-all`).set("Cookie", owner).set(H).send({ on: false })).status, 409);
+  // лок → 409
+  await request(app).post("/api/svodni/lock").set("Cookie", owner).set(H).send({ month: "2026-11", city: "Люблін", factoryLabel: "TESTOWA" });
+  assert.equal((await request(app).post(`/api/svodni/rows/${p!.id}/legal-all`).set("Cookie", owner).set(H).send({})).status, 409);
+});

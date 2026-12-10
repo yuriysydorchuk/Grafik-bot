@@ -33,9 +33,9 @@ test("звичайна задача: створити колезі → в роб
   const id = c.body.id;
   assert.equal(c.body.assigneeName, "Doer"); assert.equal(c.body.checklistTotal, 2);
 
-  // чужий не може перепризначити, виконавець — так само ні; автор може
+  // чужий не може перепризначити; виконавець може лише ПЕРЕДАТИ комусь (#72, тест у taskWatchers) — не «зняти» виконавця
   assert.equal((await request(app).patch(`/api/tasks/${id}`).set("Cookie", other.cookie).set(H).send({ assigneeAdminId: other.adminId })).status, 403);
-  assert.equal((await request(app).patch(`/api/tasks/${id}`).set("Cookie", doer.cookie).set(H).send({ assigneeAdminId: other.adminId })).status, 403);
+  assert.equal((await request(app).patch(`/api/tasks/${id}`).set("Cookie", doer.cookie).set(H).send({ assigneeAdminId: null })).status, 400);
 
   // «Мої» у виконавця містить задачу, у чужого — ні
   const mine = await request(app).get("/api/tasks?scope=mine").set("Cookie", doer.cookie);

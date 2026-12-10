@@ -13,7 +13,7 @@ import { scopeTaskSql } from "../lib/scope";
 import {
   createTask, loadTask, loadAssignees, isParticipant, setTaskStatus, respondAssignee, snoozeTask, planTask, addComment, myCounters, controlStats,
   normalizeChecklist, warsawToday, dateStr, OPEN_STATUSES, TASK_KINDS, TASK_PRIORITIES, TASK_STATUSES, loadTaskSettings, DEFAULT_TASK_SETTINGS,
-  type TaskKind, type TaskPriority, type TaskStatus, type Recurrence, setWatchers, remindGroup } from "../services/tasks";
+  type TaskKind, type TaskPriority, type TaskStatus, type Recurrence, setWatchers, remindGroup, handOverTask } from "../services/tasks";
 import { runAutoTasks, ensureAutoRules, AUTO_RULE_DEFS, officeAdmins } from "../services/taskAutoRules";
 import { recomputeAllActiveLegality } from "../services/legalityRecompute";
 import { buildTaskResolution, runTaskAction, parseActionCode } from "../services/taskResolve";
@@ -218,6 +218,7 @@ router.get("/tasks/control", TP, async (req: AuthedRequest, res) => {
   ok(res, await controlStats(weeks));
 });
 
+const OPEN_FOR_HANDOVER = ["open", "in_progress"];
 router.get("/tasks/admins", TP, async (_req, res) => ok(res, await officeAdmins()));
 
 router.get("/tasks/:id", TP, async (req: AuthedRequest, res) => {
@@ -230,7 +231,7 @@ router.get("/tasks/:id", TP, async (req: AuthedRequest, res) => {
     .from(taskEventsTable).leftJoin(adminsTable, eq(taskEventsTable.adminId, adminsTable.id)).where(eq(taskEventsTable.taskId, t.id)).orderBy(desc(taskEventsTable.id)).limit(100);
   const meId = me(req);
   const resolution = await buildTaskResolution(t);
-  ok(res, { ...row, comments, events, resolution, can: { edit: canManage(req) || t.creatorAdminId === meId || t.assigneeAdminId === meId, reassign: canManage(req) || t.creatorAdminId === meId, review: canManage(req) || t.creatorAdminId === meId, participant: await isParticipant(t, meId) } });
+  ok(res, { ...row, comments, events, resolution, can: { edit: canManage(req) || t.creatorAdminId === meId || t.assigneeAdminId === meId, reassign: canManage(req) || t.creatorAdminId === meId || (t.kind === "task" && t.assigneeAdminId === meId && OPEN_FOR_HANDOVER.includes(t.status)), handoverOnly: !(canManage(req) || t.creatorAdminId === meId), review: canManage(req) || t.creatorAdminId === meId, participant: await isParticipant(t, meId) } });
 });
 
 // Контекстна дія «Як вирішити» (запит скану, підтвердити/відхилити файл, відхилити зміну,
@@ -359,6 +360,18 @@ router.patch("/tasks/:id", TP, async (req: AuthedRequest, res) => {
   const b = req.body ?? {};
   const patch: Partial<typeof tasksTable.$inferInsert> = { updatedAt: new Date() };
   const ev: Record<string, unknown> = {};
+  // #72: виконавець передає свою відкриту задачу — окремий шлях (спостерігач + гарантоване повідомлення)
+  let handover: { delivered: boolean; to: number } | null = null;
+  if (b.assigneeAdminId !== undefined && !(isCreator || canManage(req))) {
+    const to = n(b.assigneeAdminId);
+    if (!to || to === meId) return fail(res, 400, "Оберіть, кому передати");
+    if (!(await officeAdmins()).some(a => a.id === to)) return fail(res, 400, "Цій людині не можна передати задачу");
+    const r = await handOverTask(t, to, meId, s(b.handoverNote));
+    if (!r) return fail(res, 403, "Перепризначати може автор або роль з правом «керувати задачами»; виконавець — лише передати свою відкриту задачу");
+    handover = { delivered: r.delivered, to };
+    delete b.assigneeAdminId;
+    t.assigneeAdminId = to;
+  }
   if (b.title !== undefined) { const v = String(b.title).trim(); if (!v) return fail(res, 400, "Порожня назва"); patch.title = v; }
   if (b.description !== undefined) patch.description = s(b.description);
   if (b.priority !== undefined && TASK_PRIORITIES.includes(b.priority)) patch.priority = b.priority;
@@ -372,6 +385,7 @@ router.patch("/tasks/:id", TP, async (req: AuthedRequest, res) => {
   if (Array.isArray(b.agenda)) patch.agenda = (b.agenda as unknown[]).map(x => String(x).trim()).filter(Boolean);
   if (b.summary !== undefined) patch.summary = s(b.summary);
   if (Array.isArray(b.watcherIds) && (isCreator || isAssignee || canManage(req))) await setWatchers(t, (b.watcherIds as unknown[]).map(Number), meId);
+
   if (b.assigneeAdminId !== undefined) {
     if (!(isCreator || canManage(req))) return fail(res, 403, "Перепризначати може автор або роль з правом «керувати задачами»");
     patch.assigneeAdminId = n(b.assigneeAdminId); ev.assignee = { from: t.assigneeAdminId, to: patch.assigneeAdminId };
@@ -386,11 +400,11 @@ router.patch("/tasks/:id", TP, async (req: AuthedRequest, res) => {
     ev.assignees = { add, del };
   }
   const [updated] = await db.update(tasksTable).set(patch).where(eq(tasksTable.id, t.id)).returning();
-  await db.insert(taskEventsTable).values({ taskId: t.id, adminId: meId, kind: "edited", payload: ev });
+  if (Object.keys(ev).length || !handover) await db.insert(taskEventsTable).values({ taskId: t.id, adminId: meId, kind: "edited", payload: ev });
   if (ev.assignee && (ev.assignee as any).to) { const { notifyTaskAssigned } = await import("../services/tasks"); await notifyTaskAssigned(updated!, meId, []); }
   if (ev.assignees && (ev.assignees as any).add?.length) { const { notifyTaskAssigned } = await import("../services/tasks"); await notifyTaskAssigned(updated!, meId, (ev.assignees as any).add); }
   const [row] = await decorate([updated!]);
-  ok(res, row);
+  ok(res, handover ? { ...row, handover } : row);
 });
 
 router.post("/tasks/:id/status", TP, async (req: AuthedRequest, res) => {

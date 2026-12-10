@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import {
-  db, workersTable, workerDocumentsTable, documentTypesTable, legalRulesTable, workerLegalityTable, workerChangesTable, workerQuestionnairesTable,
+  db, workersTable, workerDocumentsTable, documentTypesTable, legalRulesTable, workerLegalityTable, workerChangesTable, workerQuestionnairesTable, uaNotificationSkipsTable,
   contractsTable, contractFilesTable, documentTemplatesTable, workerFactoriesTable, factoriesTable, companiesTable, scheduleEntriesTable, scheduleWeeksTable,
 } from "@workspace/db";
 import {
@@ -251,10 +251,12 @@ export async function loadLegalityInput(workerId: number, today = warsawToday(),
     rehiredAt: await rehiredAtOf(w.id),
   };
   const [contracts, employers, scheduleFactories] = await Promise.all([loadWorkerContracts(workerId), loadWorkerEmployers({ id: w.id, factoryId: w.factoryId, companyId: w.companyId }, today), scheduleFactoriesOf(workerId, today)]);
+  const skips = await db.select().from(uaNotificationSkipsTable).where(eq(uaNotificationSkipsTable.workerId, workerId));
   return {
     today, worker, documents: await loadWorkerDocuments(workerId), rules: rules ?? await loadLegalRules(),
     contracts, employers,
     facts: { passportNationality, nationalityFromPassport: !w.nationality && !!passportNationality, scheduleFactories },
+    ...(skips.length ? { uaSkips: skips.map(x => ({ companyId: x.companyId, reason: x.reason, at: x.createdAt ? x.createdAt.toISOString().slice(0, 10) : null, adminId: x.adminId })) } : {}),
   };
 }
 
@@ -326,7 +328,7 @@ export async function saveLegality(workerId: number, input: LegalityInput, r: Le
     derivedLegalStatus: r.legacy.derivedLegalStatus, derivedPayrollClass: r.legacy.derivedPayrollClass,
     legacyMappingRequiresReview: r.legacy.legacyMappingRequiresReview, legacyMismatchKind: r.legacy.legacyMismatchKind,
     payrollHints: r.payrollHints as unknown as Record<string, unknown>,
-    inputHash: sha1({ w: input.worker, d: input.documents, c: input.contracts ?? null, e: input.employers ?? null }), rulesHash: sha1(input.rules), computedAt: new Date(),
+    inputHash: sha1({ w: input.worker, d: input.documents, c: input.contracts ?? null, e: input.employers ?? null, s: input.uaSkips ?? null }), rulesHash: sha1(input.rules), computedAt: new Date(),
   };
   await db.insert(workerLegalityTable).values(values).onConflictDoUpdate({ target: workerLegalityTable.workerId, set: values });
   // Журнал — лише для змін, спричинених ДОКУМЕНТАМИ (нове або втрачене джерело

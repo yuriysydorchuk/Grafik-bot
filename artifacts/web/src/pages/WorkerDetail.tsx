@@ -1491,6 +1491,7 @@ function ImportSignedContractModal({ workerId, factories, companies, employers, 
   workerId: number; factories: Factory[]; companies: Company[]; employers: EmployerRef[]; defaultFactoryId: number | null; onClose: () => void; onSaved: () => void;
 }) {
   const t = useT();
+  const workerFired = useQueryClient().getQueryData<{ isActive?: boolean }>(["worker", String(workerId)])?.isActive === false; // #83
   const [factoryId, setFactoryId] = useState<string>(defaultFactoryId != null ? String(defaultFactoryId) : "");
   const defaultCompany = employers.find(e => String(e.factoryId) === (defaultFactoryId != null ? String(defaultFactoryId) : ""))?.companyId ?? null;
   const [companyId, setCompanyId] = useState<string>(defaultCompany != null ? String(defaultCompany) : "");
@@ -1534,6 +1535,11 @@ function ImportSignedContractModal({ workerId, factories, companies, employers, 
     <Modal open onClose={onClose} title={t("Підписана умова (скан)")}>
       <div className="space-y-3">
         <p className="text-xs text-slate-500">{t("Для умов, підписаних поза системою. Файл стає чинною умовою одразу, без ланцюжка підпису.")}</p>
+        {workerFired && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            ⚠ {t("Працівник звільнений. Умова збережеться в історії, але людина не стане працюючою, а виповідзення на такій умові не ставиться. Якщо людина працює — спершу «Відновити» в шапці профілю.")}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-3">
           <div><Label>{t("Фабрика")}</Label>
             <Select value={factoryId} onChange={e => pickFactory(e.target.value)}>
@@ -1855,6 +1861,10 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
           )}
           {!archived && !workerFired && c.status === "signed" && c.factoryId != null && !isEventDoc && !c.terminationDate && (
             <button type="button" onClick={() => setTermOpen(true)} className="rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100" title={t("Виповідзення цієї умови: дата останнього дня + ініціатор → wypowiedzenie одразу на підпис; у дату умова закриється")}>{t("Виповідзення")}</button>
+          )}
+          {/* звільненому виповідзення не ставиться — кажемо чому, а не ховаємо кнопку мовчки (зголошення #83) */}
+          {!archived && workerFired && c.status === "signed" && c.factoryId != null && !isEventDoc && !c.terminationDate && (
+            <span className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-500" title={t("Виповідзення ставиться лише працюючій людині. Якщо людина працює на цій фабриці — спершу «Відновити» в шапці профілю.")}>{t("працівник звільнений")}</span>
           )}
           {!archived && ["draft", "pending_approval", "approved"].includes(c.status) && (
             <button onClick={() => { if (!c.dateFrom && !window.confirm(t("Дата початку умови не вказана — надіслати на підпис без дати? Дописати її можна буде пізніше."))) return; send.mutate(c.id); }} disabled={send.isPending} className="rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">{t("Надіслати на підпис")}</button>
@@ -2227,6 +2237,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   // «Фабрика · фірма фабрики», мультифірмова (Sushi) — по рядку на кожну нашу
   // фірму. Фабрики працівника — зверху окремою групою.
   const { data: companies = [] } = useQuery<Company[]>({ queryKey: ["companies"], queryFn: () => get("/companies") });
+  const { data: allPositions = [] } = useQuery<{ id: number; name: string }[]>({ queryKey: ["positions"], queryFn: () => get("/positions") });
   const { data: profile } = useQuery<{ companyId: number | null; firstWorkDate?: string | null; employmentStartDate?: string | null; language?: string | null; nationality?: string | null }>({ queryKey: ["worker", String(workerId)], queryFn: () => get(`/workers/${workerId}`) });
   // Мова документів (08.12.2026): типово мова бота працівника; бота ще не відкривав — українцю українська,
   // решті польська. Офіс може обрати іншу — вона фіксується в пакеті й не міняється при підписі
@@ -2266,6 +2277,10 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
     if (d && !dateFrom) setDateFrom(d);
   }, [profile?.firstWorkDate, profile?.employmentStartDate]); // eslint-disable-line react-hooks/exhaustive-deps
   const [rateOverride, setRateOverride] = useState("");
+  // Дата укладення (#80, 10.12.2026): порожньо — сервер ставить сьогодні, а якщо праця вже почалась — дату початку
+  const [concludedAt, setConcludedAt] = useState("");
+  // Посада на фабриці умови (#80): "" — не обрано, "keep" — лишити профільну, інакше id посади (зберігається людині на фабриці)
+  const [posChoice, setPosChoice] = useState<{ factoryId: string; value: string }>({ factoryId: "", value: "" });
   // фабрика, для якої ставку правили руками: зміна фабрики знову бере ставку з її превʼю (ревʼю codex 15.10.2026 —
   // інакше до завантаження превʼю нової фабрики пішла б ставка попередньої)
   const [rateTouchedFor, setRateTouchedFor] = useState<string | null>(null);
@@ -2314,7 +2329,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
     if (!rateTouched) setRateOverride(rateInfo ? fmtRate(rateInfo.defaultRate) : "");
   }, [rateInfo?.defaultRate, factoryId]); // eslint-disable-line react-hooks/exhaustive-deps
   // Превʼю {%Czynności%}: звідки візьметься текст обов'язків (посада на фабриці / фабрика / назва посади)
-  const { data: duties } = useQuery<{ text: string; source: "position" | "factory" | "position_name" | "none" }>({
+  const { data: duties } = useQuery<{ text: string; source: "position" | "factory" | "position_name" | "none"; position: { positionId: number | null; source: "factory" | "profile" | "none"; needsChoice: boolean } | null }>({
     queryKey: ["contract-duties", workerId, factoryId],
     queryFn: () => get(`/workers/${workerId}/contract-duties?factoryId=${factoryId}`),
     enabled: !isStandard,
@@ -2379,11 +2394,14 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
         // перекриття — лише ставка, яку змінили руками для ЦІЄЇ фабрики; інакше сервер бере ставку фабрики сам
         const rate = !rateTouched || rateOverride.trim() === "" ? null : Number(rateOverride.replace(",", "."));
         if (rate != null && !(Number.isFinite(rate) && rate > 0)) throw new Error(t("Ставка має бути додатним числом"));
+        if (needsPosition && !posValue) throw new Error(t("Оберіть посаду людини на цій фабриці"));
         await post(`/workers/${workerId}/contracts`, {
           factoryId: Number(factoryId), templateIds: [...checkedFactory],
           dateFrom: dateFrom || null, dateTo: dateTo || null,
           contractRateBrutto: rate == null || rate === rateInfo?.defaultRate ? null : rate,
-          companyId: companyId ? Number(companyId) : null, lang,
+          companyId: companyId ? Number(companyId) : null, lang, concludedAt: concludedAt || null,
+          ...(needsPosition && posValue === "keep" ? { keepProfilePosition: true } : {}),
+          ...(needsPosition && posValue && posValue !== "keep" ? { positionId: Number(posValue) } : {}),
         });
       }
       if (showStandardSection && checkedStandard.size > 0) {
@@ -2393,7 +2411,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
         await post(`/workers/${workerId}/contracts`, {
           factoryId: null, templateIds: [...checkedStandard],
           dateFrom: dateFrom || null, dateTo: dateTo || null,
-          companyId: companyId ? Number(companyId) : null, lang,
+          companyId: companyId ? Number(companyId) : null, lang, concludedAt: concludedAt || null,
         });
       }
     },
@@ -2402,6 +2420,16 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   });
 
   const totalChecked = (!isStandard ? checkedFactory.size : 0) + (showStandardSection ? checkedStandard.size : 0);
+  // посада з іншої фабрики (#80): питаємо лише коли йде умова фабрики
+  const needsPosition = !isStandard && checkedFactory.size > 0 && !!duties?.position?.needsChoice;
+  const meGen = useMe();
+  const canSetPosition = can(meGen, "editData") || can(meGen, "workerProfile"); // зберегти посаду фабрики — як у PUT factory-position
+  const posValue = posChoice.factoryId === factoryId ? posChoice.value : "";
+  const targetFactory = factories.find(f => String(f.id) === factoryId);
+  const profilePosName = duties?.position?.positionId != null ? (allPositions.find(p => p.id === duties.position!.positionId)?.name ?? `#${duties.position.positionId}`) : null;
+  const today = todayIso();
+  const concludedHint = dateFrom && dateFrom < today ? dateFrom : today;
+  const concludedBad = !!concludedAt && ((!!dateFrom && concludedAt > dateFrom) || concludedAt > today);
   // Сервер не генерує документи з непідтвердженої анкети. Раніше про це казав лише тост після натискання —
   // за 4 дні 20 відмов у 7 людей, дехто тиснув «Згенерувати» по 3–4 рази (журнал дій, 12.2026).
   const { data: anketa, isSuccess: anketaLoaded } = useQuery<Questionnaire | null>({ queryKey: ["worker-questionnaire", workerId], queryFn: () => get(`/workers/${workerId}/questionnaire`) });
@@ -2469,6 +2497,27 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
             ? t("За замовчуванням — кінець поточного року (31.12), іншу дату правте вручну.")
             : t("Для умови дати можна лишити порожніми й дописати пізніше, коли вони стануть відомі.")}
         </div>
+        <div>
+          <Label>{t("Дата укладення (Data zawarcia)")}</Label>
+          <Input type="date" value={concludedAt} max={dateFrom && dateFrom < today ? dateFrom : today} onChange={e => setConcludedAt(e.target.value)} className="w-48" />
+          <div className={`pt-0.5 text-xs ${concludedBad ? "text-rose-600" : "text-slate-400"}`}>
+            {concludedBad
+              ? t("Дата укладення не може бути пізнішою за початок праці чи сьогоднішній день.")
+              : t("Порожньо — {d}: сьогодні, а якщо праця вже почалась — дата початку.", { d: concludedHint })}
+          </div>
+        </div>
+
+        {needsPosition && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            <div className="mb-1">⚠ {t("На фабриці «{f}» у людини немає своєї посади — в умову пішла б посада з іншої фабрики ({p}). Оберіть посаду на цій фабриці:", { f: targetFactory?.name ?? "", p: profilePosName ?? t("без посади") })}</div>
+            <Select value={posValue} onChange={e => setPosChoice({ factoryId, value: e.target.value })} className="w-72">
+              <option value="">{t("— оберіть посаду —")}</option>
+              {canSetPosition && (targetFactory?.positions ?? []).map(p => <option key={p.positionId} value={String(p.positionId)}>{allPositions.find(x => x.id === p.positionId)?.name ?? `#${p.positionId}`}</option>)}
+              <option value="keep">{t("лишити {p}", { p: profilePosName ?? t("без посади") })}</option>
+            </Select>
+            <div className="pt-0.5 text-xs text-amber-700">{t("Обрана посада збережеться людині на цій фабриці (профіль → «Посада · фабрика»).")}</div>
+          </div>
+        )}
 
         {!isStandard && (
           <div>
@@ -2529,7 +2578,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-          <Button disabled={totalChecked === 0 || save.isPending || anketaBlocked} title={anketaBlocked ? t("Спершу підтвердіть анкету працівника") : undefined} onClick={() => save.mutate()}>{t("Згенерувати")}</Button>
+          <Button disabled={totalChecked === 0 || save.isPending || anketaBlocked || concludedBad || (needsPosition && !posValue)} title={anketaBlocked ? t("Спершу підтвердіть анкету працівника") : needsPosition && !posValue ? t("Оберіть посаду людини на цій фабриці") : undefined} onClick={() => save.mutate()}>{t("Згенерувати")}</Button>
         </div>
       </div>
     </Modal>
@@ -2728,6 +2777,15 @@ function LegalitySummary({ workerId }: { workerId: number }) {
   const me = useMe();
   const canLegalization = can(me, "legalization");
   const qc = useQueryClient();
+  // #74: «powiadomienie не потрібне» по фірмі — знімає обовʼязок движка; reason null = повернути.
+  const canUaSkip = can(me, "legalization") || can(me, "editData");
+  const uaSkip = useMutation({
+    mutationFn: (v: { companyId: number | null; reason: string | null }) => v.reason
+      ? post(`/workers/${workerId}/ua-skip`, { companyId: v.companyId, reason: v.reason })
+      : del(`/workers/${workerId}/ua-skip${v.companyId != null ? `?companyId=${v.companyId}` : ""}`),
+    onSuccess: (_r, v) => { qc.invalidateQueries({ queryKey: ["worker-legality", workerId] }); toast.success(v.reason ? t("Позначено: не потрібно") : t("Обовʼязок повернуто")); },
+    onError: (e: Error) => toast.error(e.message),
+  });
   const natVerify = useMutation({
     mutationFn: (v: boolean) => v ? post(`/workers/${workerId}/nationality/verify`) : del(`/workers/${workerId}/nationality/verify`),
     onSuccess: (_r, v) => { qc.invalidateQueries({ queryKey: ["worker-legality", workerId] }); qc.invalidateQueries({ queryKey: ["worker", String(workerId)] }); toast.success(v ? t("Громадянство підтверджено — правило PL/ЄС знову діє") : t("Підтвердження знято")); },
@@ -2816,9 +2874,19 @@ function LegalitySummary({ workerId }: { workerId: number }) {
             {legality.obligations.map((o, i) => {
               const company = typeof o.params?.company === "string" ? ` · ${o.params.company}` : "";
               const label = (o.params?.docCode === "powiadomienie_ua" ? t("Powiadomienie о працю UA: термін {dueAt}", { dueAt: o.dueAt }) : o.code) + company;
-              const stTxt = o.satisfied ? t("подано") : o.overdue ? t("прострочено") : t("очікує");
-              const cls = o.satisfied ? "text-emerald-600" : o.overdue ? "text-rose-600" : "text-amber-600";
-              return <div key={i} className="text-xs text-slate-600">{label} — <span className={`font-medium ${cls}`}>{stTxt}</span></div>;
+              const skipped = o.params?.skipped as { reason?: string; at?: string; companyId?: number | null } | undefined;
+              const exempt = o.params?.exempt === "student_stationary";
+              const isUa = o.params?.docCode === "powiadomienie_ua";
+              const companyId = typeof o.params?.companyId === "number" ? o.params.companyId : null;
+              const stTxt = skipped ? t("не потрібно") : exempt ? t("не потрібно — студент денних студій") : o.satisfied ? t("подано") : o.overdue ? t("прострочено") : t("очікує");
+              const cls = skipped || exempt ? "text-slate-500" : o.satisfied ? "text-emerald-600" : o.overdue ? "text-rose-600" : "text-amber-600";
+              return (
+                <div key={i} className="flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
+                  <span>{label} — <span className={`font-medium ${cls}`}>{stTxt}</span>{skipped?.reason && <span className="text-slate-500">: {skipped.reason}</span>}</span>
+                  {isUa && canUaSkip && skipped && <button disabled={uaSkip.isPending} onClick={() => uaSkip.mutate({ companyId: skipped.companyId !== undefined ? skipped.companyId : companyId, reason: null })} className="text-[11px] text-blue-600 hover:underline">{t("Повернути")}</button>}
+                  {isUa && canUaSkip && !o.satisfied && <button disabled={uaSkip.isPending} onClick={() => { const r = window.prompt(t("Чому powiadomienie не потрібне? (причину видно в профілі)"))?.trim(); if (r) uaSkip.mutate({ companyId, reason: r }); }} className="text-[11px] text-slate-500 hover:underline">{t("Не потрібно")}</button>}
+                </div>
+              );
             })}
           </div>
         )}
@@ -4398,7 +4466,7 @@ function BadaniaRow({ workerId, entries }: { workerId: number; entries: BadaniaE
     <InfoRow icon={IdCard} label={t("Залічки за бадання")}>
       {entries.map(b => (
         <span key={b.id} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-1.5 py-0.5">
-          <span className="font-medium text-slate-700">{b.amount} зл</span>
+          <span className="font-medium text-slate-700">{b.amount} zł</span>
           {b.partNo != null && b.partsTotal != null && (
             <span className="text-xs text-slate-500" title={b.dueMonth ? `${t("частина")} ${b.partNo}/${b.partsTotal} · ${t("з")} ${b.dueMonth}` : undefined}>
               {b.partNo}/{b.partsTotal}{b.dueMonth && !b.deducted ? ` · ${t("з")} ${fmtMonthShort(b.dueMonth)}` : ""}
@@ -4411,7 +4479,7 @@ function BadaniaRow({ workerId, entries }: { workerId: number; entries: BadaniaE
               : <Badge color="rose">{t("ще ні")}</Badge>}
           </button>
           <button title={t("Видалити")} className="text-slate-300 hover:text-rose-500"
-            onClick={async () => { if (await confirm({ title: t("Видалити залічку за бадання?"), message: `${b.amount} зл · ${b.enteredAt}`, danger: true, confirmText: t("Видалити") })) remove.mutate(b.id); }}>✕</button>
+            onClick={async () => { if (await confirm({ title: t("Видалити залічку за бадання?"), message: `${b.amount} zł · ${b.enteredAt}`, danger: true, confirmText: t("Видалити") })) remove.mutate(b.id); }}>✕</button>
         </span>
       ))}
       {adding ? (
@@ -4951,10 +5019,10 @@ function WorkerClothing({ workerId }: { workerId: number }) {
                   </td>
                   <td className="px-3 py-2 text-slate-500">{i.issuedAt ? fmtD(i.issuedAt) : i.periodMonth ?? "—"}</td>
                   <td className="px-3 py-2 text-slate-500">{i.returnedAt ? fmtD(i.returnedAt) : "—"}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-slate-600">{i.price != null ? `${i.price.toFixed(2)} зл` : "—"}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-slate-600">{i.price != null ? `${i.price.toFixed(2)} zł` : "—"}</td>
                   <td className="px-3 py-2">
                     {i.deducted
-                      ? <Badge color="green">{(i.deductedAmount ?? i.price)?.toFixed(2)} зл{i.deductedMonth ? ` · ${i.deductedMonth}` : ""}</Badge>
+                      ? <Badge color="green">{(i.deductedAmount ?? i.price)?.toFixed(2)} zł{i.deductedMonth ? ` · ${i.deductedMonth}` : ""}</Badge>
                       : i.returnedAt ? <span className="text-xs text-slate-400">{t("повернуто без зняття")}</span>
                       : i.price != null ? <Badge color="rose">{t("ще ні")}{i.dueMonth ? ` · ${t("з")} ${fmtMonthShort(i.dueMonth)}` : ""}</Badge> : "—"}
                   </td>
@@ -5036,7 +5104,7 @@ export function IssueClothingModal({ workerId, onClose, onSaved }: { workerId?: 
   const { labelOf } = useClothingTypes();
   const sel = available.find(s => String(s.id) === stockId);
   const stockLabel = (s: ClothingStockRow) =>
-    `${t(labelOf(s.itemType))}${s.name ? ` ${s.name}` : ""}${s.size ? ` · ${s.size}` : ""} · ${s.condition === "new" ? t("новий") : t("БУ")}${s.price != null ? ` · ${s.price.toFixed(2)} зл` : ""} · ${s.qty} ${t("шт")}`;
+    `${t(labelOf(s.itemType))}${s.name ? ` ${s.name}` : ""}${s.size ? ` · ${s.size}` : ""} · ${s.condition === "new" ? t("новий") : t("БУ")}${s.price != null ? ` · ${s.price.toFixed(2)} zł` : ""} · ${s.qty} ${t("шт")}`;
   const save = useMutation({
     mutationFn: () => post("/clothing/issue", {
       stockId: Number(stockId), workerId: targetWorkerId,

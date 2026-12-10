@@ -52,7 +52,7 @@ export interface UaRow { attended?: boolean; id: number; name: string; factoryId
 export interface UaCardField { key: string; label: string; value: string; required?: boolean; source?: string }
 export interface UaCard { workerId: number; name: string; groups: { title: string; fields: UaCardField[] }[]; missing: string[] }
 export interface TaskResolution { context: TaskContext; actions: TaskAction[] }
-export interface TaskDetail extends TaskRow { comments: TaskComment[]; events: TaskEvent[]; resolution?: TaskResolution; can: { edit: boolean; reassign: boolean; review: boolean; participant: boolean } }
+export interface TaskDetail extends TaskRow { comments: TaskComment[]; events: TaskEvent[]; resolution?: TaskResolution; can: { edit: boolean; reassign: boolean; handoverOnly?: boolean; review: boolean; participant: boolean } }
 export interface MyDay {
   date: string; overdue: TaskRow[]; today: TaskRow[]; meetings: TaskRow[]; planned: TaskRow[]; newOvernight: TaskRow[]; doneToday: TaskRow[];
   stats: { done: number; total: number; plannedMin: number }; counters: TaskCounters;

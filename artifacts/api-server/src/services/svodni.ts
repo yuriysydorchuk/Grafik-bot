@@ -1493,17 +1493,23 @@ export function computeSegmented(
 }
 
 // Розбивка місячної суми годин по вікнах між датами змін: пропорційно
-// фактичним годинам явок у вікнах; якщо явок нема — порівну по календарних
-// днях. Використовується для рапортних місяців (одне число без дат);
-// вікна з явками масштабуються так, щоб Σ = total.
+// фактичним годинам у вікнах (явки, а без них — дні з файла годин фабрики);
+// якщо даних по днях нема — по календарних днях, але лише від початку роботи
+// (workFrom: перший робочий день / початок умови на фабриці — #82, 10.12.2026:
+// людина, що почала 24.11, не має годин «1–23.11»). Використовується для
+// рапортних місяців (одне число без дат); вікна масштабуються так, щоб Σ = total.
 export function splitTotalByWindows(
   total: number,
   windows: { from: string; to: string; attHours: number }[],
+  workFrom?: string | null,
 ): number[] {
   const attSum = windows.reduce((a, w) => a + w.attHours, 0);
-  const daysOf = (w: { from: string; to: string }) =>
-    Math.round((new Date(w.to + "T12:00:00").getTime() - new Date(w.from + "T12:00:00").getTime()) / 86400000) + 1;
-  const weights = attSum > 0 ? windows.map(w => w.attHours) : windows.map(daysOf);
+  const daysBetween = (from: string, to: string) =>
+    Math.max(Math.round((new Date(to + "T12:00:00").getTime() - new Date(from + "T12:00:00").getTime()) / 86400000) + 1, 0);
+  const daysOf = (w: { from: string; to: string }) => daysBetween(workFrom && workFrom > w.from ? workFrom : w.from, w.to);
+  const dayWeights = windows.map(daysOf);
+  const weights = attSum > 0 ? windows.map(w => w.attHours)
+    : dayWeights.some(d => d > 0) ? dayWeights : windows.map(w => daysBetween(w.from, w.to));
   const wSum = weights.reduce((a, b) => a + b, 0) || 1;
   const out = windows.map((_, i) => r2(total * weights[i]! / wSum));
   // корекція округлення — останнє вікно добирає різницю до total

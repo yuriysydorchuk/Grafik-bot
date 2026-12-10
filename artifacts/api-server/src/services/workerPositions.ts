@@ -4,7 +4,7 @@
 // Від посади на фабриці: секція й ставка сводної, ставка в обліку годин/P&L/балансі, {%Stanowisko%}
 // і {%Czynności%} в умові, KZiS/Stanowisko powiadomienia, посада в графіку й Excel клієнту.
 // Голий w.positionId у таких місцях — регресія для людей з різними посадами на фабриках.
-import { db, workerFactoryPositionsTable } from "@workspace/db";
+import { db, workerFactoryPositionsTable, workersTable, workerChangesTable, factoryPositionsTable } from "@workspace/db";
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { AnyColumn } from "drizzle-orm";
 
@@ -50,4 +50,38 @@ export async function setFactoryPosition(workerId: number, factoryId: number, po
   const set = { positionId, updatedBy: adminId, updatedAt: new Date() };
   await db.insert(workerFactoryPositionsTable).values({ workerId, factoryId, ...set })
     .onConflictDoUpdate({ target: [workerFactoryPositionsTable.workerId, workerFactoryPositionsTable.factoryId], set });
+}
+
+/** Посада для умови на фабриці (#80, 10.12.2026): своя посада пари → профільна. needsChoice — фабрика не основна
+ *  і своєї посади на ній немає, а профільної посади немає в переліку посад фабрики умови: вона прийшла з іншої
+ *  фабрики (Skoczek із Суші в умові Eurocash), тож офіс обирає посаду для цієї фабрики явно перед генерацією. */
+export async function contractPositionChoice(workerId: number, factoryId: number): Promise<{ positionId: number | null; source: "factory" | "profile" | "none"; needsChoice: boolean }> {
+  const [w] = await db.select({ positionId: workersTable.positionId, factoryId: workersTable.factoryId }).from(workersTable).where(eq(workersTable.id, workerId));
+  const [own] = await db.select({ positionId: workerFactoryPositionsTable.positionId }).from(workerFactoryPositionsTable)
+    .where(and(eq(workerFactoryPositionsTable.workerId, workerId), eq(workerFactoryPositionsTable.factoryId, factoryId)));
+  if (own) return { positionId: own.positionId, source: "factory", needsChoice: false };
+  const profile = w?.positionId ?? null;
+  // питаємо лише коли профільна посада справді «чужа»: основна фабрика інша, а в переліку посад фабрики умови
+  // такої немає (фабрика без переліку — перевірити нема з чим, не блокуємо; людина без основної — теж)
+  let needsChoice = false;
+  if (w?.factoryId != null && w.factoryId !== factoryId) {
+    const list = await db.select({ positionId: factoryPositionsTable.positionId }).from(factoryPositionsTable).where(eq(factoryPositionsTable.factoryId, factoryId));
+    needsChoice = list.length > 0 && (profile == null || !list.some(p => p.positionId === profile));
+  }
+  return { positionId: profile, source: profile != null ? "profile" : "none", needsChoice };
+}
+
+/** Змінити посаду людини на фабриці з журналом (`worker_changes.positionId` по фабриці) і перерахунком
+ *  легальності (KZiS/Stanowisko powiadomienia). Спільне для PUT /workers/:id/factory-position і генерації умови. */
+export async function changeFactoryPosition(workerId: number, factoryId: number, positionId: number | null, adminId: number | null): Promise<void> {
+  const before = (await loadFactoryPositions([workerId])).get(workerId)?.get(factoryId) ?? null;
+  await setFactoryPosition(workerId, factoryId, positionId, adminId);
+  if (String(before ?? "") === String(positionId ?? "")) return;
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  await db.insert(workerChangesTable).values({
+    workerId, field: "positionId", factoryId,
+    oldValue: before == null ? null : String(before), newValue: positionId == null ? null : String(positionId),
+    effectiveDate: today, adminId,
+  });
+  void import("./documentEvents").then(m => m.workerLegalityChanged(workerId)).catch(() => {});
 }

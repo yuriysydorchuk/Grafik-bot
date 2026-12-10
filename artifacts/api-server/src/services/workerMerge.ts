@@ -89,7 +89,9 @@ export async function mergeWorkers(keepId: number, dropId: number, opts: { admin
       "worker_family_members", "worker_self_transport", "absence_attachments", "absence_messages",
       // 22.10.2026: sms_recipients (FK без ON DELETE — delete дубля падав), ua_submissions (SET NULL —
       // подачі Powiadomienie відчіплялись), document_audit (без FK — журнал документів лишався сиротою)
-      "sms_recipients", "ua_submissions", "document_audit"];
+      "sms_recipients", "ua_submissions", "document_audit",
+      // 10.12.2026: «powiadomienie не потрібне» (#74) — каскад тихо прибрав би зняття разом з дублем
+      "ua_notification_skips"];
     for (const t of plain) await tx.execute(sql`UPDATE ${sql.identifier(t)} SET worker_id = ${keepId} WHERE worker_id = ${dropId}`);
     // години/нотатки фабрик: unique (worker, month, factory) — рядок keep за той самий місяць
     // і фабрику лишається, дубль drop видаляємо (FK без каскаду, інакше delete профілю впаде)

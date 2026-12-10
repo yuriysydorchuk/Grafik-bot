@@ -233,6 +233,42 @@ test("powiadomienie UA: графікова подає сама з задачі �
   assert.equal((await db.select().from(tasksTable).where(and(eq(tasksTable.source, UA_SOURCE), like(tasksTable.sourceKey, `ua2:%`)))).length, 0, "Владі нічого не пішло");
 });
 
+test("powiadomienie UA: людина з фолбеку переїжджає до відповідальної фабрики (#75); «не потрібно» знімає її зі списку й повертає (#74)", opts, async () => {
+  const { adminId: fbId } = await seedAdmin({ name: "Fallback" });
+  const { adminId: respId } = await seedAdmin({ name: "Odpowiedzialna" });
+  const { cookie } = await seedAdmin({ name: "Main", isMain: true });
+  await db.update(taskAutoRulesTable).set({ params: { stage1Days: 1, stage2AdminId: null }, fallbackAdminId: fbId }).where(eq(taskAutoRulesTable.code, "ua_notification"));
+  const [es] = await db.insert(companiesTable).values({ name: "ESO" }).returning();
+  const [f] = await db.insert(factoriesTable).values({ name: "SUSHI", companyId: es!.id }).returning(); // ні графікової, ні відповідальної
+  const [w] = await db.insert(workersTable).values({ fullName: "Bulba Iryna", nationality: "ukraine", companyId: es!.id, factoryId: f!.id, isActive: true, firstWorkDate: addDaysStr(today, -1) }).returning();
+  await db.insert(workerDocumentsTable).values({ workerId: w!.id, docTypeId: (await ensureDocumentType("status_ukr")).id, title: "UKR", status: "present" });
+  await recomputeWorkerLegality(w!.id, today);
+  await syncUaNotificationTasks(today);
+  const open1 = async (adminId: number) => (await db.select().from(tasksTable).where(and(eq(tasksTable.source, UA_SOURCE), like(tasksTable.sourceKey, `ua1:${adminId}:%`))))
+    .filter(t => ["open", "in_progress", "review"].includes(t.status));
+  assert.deepEqual((await open1(fbId)).flatMap(t => (t.autoParams as any).workers.map((x: any) => x.id)), [w!.id], "без людей фабрики — фолбек правила");
+
+  // фабриці вказали відповідальну → наступний синк переносить рядок
+  await db.update(factoriesTable).set({ responsibleAdminId: respId }).where(eq(factoriesTable.id, f!.id));
+  await syncUaNotificationTasks(today);
+  assert.equal((await open1(fbId)).length, 0, "у фолбеку більше нікого — задача закрита");
+  const moved = await open1(respId);
+  assert.deepEqual(moved.flatMap(t => (t.autoParams as any).workers.map((x: any) => x.id)), [w!.id]);
+
+  // «не потрібно» з причиною → людина зникає й не повертається; причина обовʼязкова
+  assert.equal((await request(app).post(`/api/workers/${w!.id}/ua-skip`).set("Cookie", cookie).set(H).send({ companyId: es!.id })).status, 400);
+  const skip = await request(app).post(`/api/workers/${w!.id}/ua-skip`).set("Cookie", cookie).set(H).send({ companyId: es!.id, reason: "студент денних студій" });
+  assert.equal(skip.status, 200, JSON.stringify(skip.body));
+  assert.equal((await open1(respId)).length, 0);
+  await syncUaNotificationTasks(today);
+  assert.equal((await open1(respId)).length, 0, "не повертається нічним синком");
+  const leg = await request(app).get(`/api/workers/${w!.id}/legality`).set("Cookie", cookie);
+  assert.equal(leg.body.obligations?.[0]?.params?.skipped?.reason ?? leg.body.legality?.obligations?.[0]?.params?.skipped?.reason, "студент денних студій");
+  // «Повернути» → знову в списку
+  assert.equal((await request(app).delete(`/api/workers/${w!.id}/ua-skip?companyId=${es!.id}`).set("Cookie", cookie).set(H)).status, 200);
+  assert.deepEqual((await open1(respId)).flatMap(t => (t.autoParams as any).workers.map((x: any) => x.id)), [w!.id]);
+});
+
 test("звільнення: świadectwo НЕ видається навіть з активним шаблоном (рішення 10.09.2026); zaświadczenie на підписану умову → задача send_sign → лінк у Telegram, статус sent", opts, async (t) => {
   ensureUploadDirs();
   const prevUrl = process.env.WEB_APP_URL;

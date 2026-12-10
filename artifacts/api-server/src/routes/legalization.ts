@@ -10,7 +10,7 @@ import { parseKzis } from "../lib/kzis";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   db, workersTable, workerDocumentsTable, documentTypesTable, legalRulesTable, workerLegalityTable, workerChangesTable,
-  factoriesTable, companiesTable, workerFactoriesTable, contractsTable, adminsTable, tasksTable,
+  factoriesTable, companiesTable, workerFactoriesTable, contractsTable, adminsTable, tasksTable, uaNotificationSkipsTable,
 } from "@workspace/db";
 import { authRequired, requireCap, requireAnyCap, type AuthedRequest } from "../lib/auth";
 import { recomputeWorkerLegality, recomputeAllActiveLegality, warsawToday } from "../services/legalityRecompute";
@@ -109,6 +109,44 @@ async function setNationalityVerified(req: AuthedRequest, res: any, verified: bo
   const [row] = await db.select().from(workerLegalityTable).where(eq(workerLegalityTable.workerId, id));
   ok(res, { verified, legality: row ?? null });
 }
+// «Powiadomienie не потрібне» (зголошення #74, 10.12.2026): з рядка задачі UA або з профілю, причина обовʼязкова;
+// по фірмі (companyId) або по всіх (null). Обовʼязок движка стає виконаним, людина зникає зі списків задач UA
+// і не повертається, поки зняття стоїть; «Повернути» — DELETE. Хто/коли/чому — у самому рядку зняття
+// (не в worker_changes: той журнал читає ревʼю сводної, а powiadomienie виплат не стосується).
+const UA_SKIP = requireAnyCap("legalization", "editData");
+async function afterUaSkip(workerId: number) {
+  await workerLegalityChanged(workerId);
+  await import("../services/uaNotification").then(m => m.syncUaNotificationTasks()).catch(e => logger.warn({ err: String(e), workerId }, "ua sync after skip failed"));
+}
+router.post("/workers/:id/ua-skip", UA_SKIP, async (req, res) => {
+  const workerId = Number(req.params.id);
+  if (!Number.isInteger(workerId) || workerId <= 0) return fail(res, 400, "bad id");
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  const companyId = req.body?.companyId == null || req.body.companyId === "" ? null : Number(req.body.companyId);
+  if (!reason) return fail(res, 400, "Вкажіть причину");
+  if (reason.length > 500) return fail(res, 400, "Причина задовга");
+  if (companyId != null && !(Number.isInteger(companyId) && companyId > 0)) return fail(res, 400, "Невідома фірма");
+  const [w] = await db.select({ id: workersTable.id }).from(workersTable).where(eq(workersTable.id, workerId));
+  if (!w) return fail(res, 404, "Не знайдено");
+  const { adminId } = adminOf(req);
+  await db.transaction(async tx => {
+    await tx.delete(uaNotificationSkipsTable).where(and(eq(uaNotificationSkipsTable.workerId, workerId), companyId == null ? isNull(uaNotificationSkipsTable.companyId) : eq(uaNotificationSkipsTable.companyId, companyId)));
+    await tx.insert(uaNotificationSkipsTable).values({ workerId, companyId, reason, adminId });
+  });
+  await afterUaSkip(workerId);
+  ok(res, { ok: true });
+});
+router.delete("/workers/:id/ua-skip", UA_SKIP, async (req, res) => {
+  const workerId = Number(req.params.id);
+  const raw = req.query.companyId;
+  const companyId = raw == null || raw === "" ? null : Number(raw);
+  if (!Number.isInteger(workerId) || workerId <= 0 || (companyId != null && !(Number.isInteger(companyId) && companyId > 0))) return fail(res, 400, "bad id");
+  const gone = await db.delete(uaNotificationSkipsTable).where(and(eq(uaNotificationSkipsTable.workerId, workerId), companyId == null ? isNull(uaNotificationSkipsTable.companyId) : eq(uaNotificationSkipsTable.companyId, companyId))).returning();
+  if (!gone.length) return fail(res, 404, "Зняття не знайдено");
+  await afterUaSkip(workerId);
+  ok(res, { ok: true });
+});
+
 router.post("/workers/:id/nationality/verify", LG, (req, res) => setNationalityVerified(req as AuthedRequest, res, true));
 router.delete("/workers/:id/nationality/verify", LG, (req, res) => setNationalityVerified(req as AuthedRequest, res, false));
 

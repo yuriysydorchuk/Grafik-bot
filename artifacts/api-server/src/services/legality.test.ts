@@ -550,3 +550,28 @@ test("L40 диплом: дата закінчення студій обріза�
   const only = run(base, [doc("diploma", { issuedAt: "2026-07-15" })]);
   assert.equal(only.legacy.derivedLegalStatus, "dyplom"); assert.equal(only.work.status, "legal"); assert.equal(only.reviewRequired, false);
 });
+
+// ── #74/#76 (10.12.2026): powiadomienie не потрібне ──
+test("студент денних студій (student_cert stationary, чинне) → обовʼязок powiadomienia виконано, exempt; заочне/прострочене — ні", () => {
+  const ua = { employmentStartDate: "2026-08-01" };
+  const st = run(ua, [doc("status_ukr"), doc("student_cert", { expiresAt: "2027-03-31", grantsWork: true })]);
+  assert.equal(st.obligations[0]?.satisfied, true); assert.equal(st.obligations[0]?.overdue, false);
+  assert.equal(st.obligations[0]?.params?.exempt, "student_stationary");
+  assert.ok(!has(st, "notification_overdue"));
+  const zaoczne = run(ua, [doc("status_ukr"), doc("student_cert", { expiresAt: "2027-03-31", grantsWork: false })]);
+  assert.equal(zaoczne.obligations[0]?.satisfied, false, "заочне право на працю не дає — powiadomienie потрібне");
+  const expired = run(ua, [doc("status_ukr"), doc("student_cert", { expiresAt: "2026-08-31", grantsWork: true })]);
+  assert.equal(expired.obligations[0]?.satisfied, false);
+});
+test("«не потрібно» офісу (uaSkips): по фірмі закриває лише її обовʼязок, без фірми — усі; документ сильніший", () => {
+  const emps: LegalityEmployer[] = [AGRAM, SUSHI_ESO];
+  const base = { employmentStartDate: "2026-08-01" };
+  const both = run(base, [doc("status_ukr")], { employers: emps, uaSkips: [{ companyId: 2, reason: "не працював на ESO" }] });
+  const by = (cid: number) => both.obligations.find(o => o.params?.companyId === cid);
+  assert.equal(by(2)?.satisfied, true); assert.deepEqual((by(2)?.params?.skipped as any)?.reason, "не працював на ESO");
+  assert.equal(by(1)?.satisfied, false, "інша фірма — далі потрібне");
+  const all = run(base, [doc("status_ukr")], { employers: emps, uaSkips: [{ companyId: null, reason: "x" }] });
+  assert.ok(all.obligations.every(o => o.satisfied));
+  const withDoc = run(base, [doc("status_ukr"), doc("powiadomienie_ua", { employerCompanyId: 1, submittedAt: "2026-08-03" })], { employers: [AGRAM], uaSkips: [{ companyId: null, reason: "x" }] });
+  assert.equal(withDoc.obligations[0]?.params?.skipped, undefined, "поданий документ — підстава, не зняття");
+});

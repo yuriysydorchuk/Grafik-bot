@@ -2685,6 +2685,19 @@ export const legalRulesTable = pgTable("legal_rules", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [uniqueIndex("legal_rules_code_from_uniq").on(t.code, t.effectiveFrom)]);
 
+// «Powiadomienie не потрібне» (зголошення #74, 10.12.2026): офіс знімає обовʼязок powiadomienia з людини
+// (по фірмі; company_id NULL — по всіх) з обовʼязковою причиною. Движок легальності вважає обовʼязок
+// виконаним, людина зникає зі списків задач UA і не повертається, поки рядок є. Зняти = видалити рядок.
+export const uaNotificationSkipsTable = pgTable("ua_notification_skips", {
+  id: serial("id").primaryKey(),
+  workerId: integer("worker_id").notNull().references(() => workersTable.id, { onDelete: "cascade" }),
+  companyId: integer("company_id").references(() => companiesTable.id, { onDelete: "cascade" }),
+  reason: text("reason").notNull(),
+  adminId: integer("admin_id").references(() => adminsTable.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [index("ua_notification_skips_worker_idx").on(t.workerId)]);
+export type UaNotificationSkip = typeof uaNotificationSkipsTable.$inferSelect;
+
 // Кеш результату движка (перерахунок від подій + нічний). Можна TRUNCATE без втрат.
 export const workerLegalityTable = pgTable("worker_legality", {
   workerId: integer("worker_id").primaryKey().references(() => workersTable.id, { onDelete: "cascade" }),

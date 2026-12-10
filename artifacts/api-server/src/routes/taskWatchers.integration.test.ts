@@ -103,3 +103,41 @@ test("зустріч: порядок денний у запрошенні, пі�
   const s = await request(app).patch(`/api/tasks/${r.body.id}`).set("Cookie", lead.cookie).set(H).send({ summary: "Вирішили: Viktoriia подає до пʼятниці" });
   assert.equal(s.status, 200); assert.equal(s.body.summary, "Вирішили: Viktoriia подає до пʼятниці");
 });
+
+test("#72: виконавець передає свою задачу — отримувач отримує попри вимкнені сповіщення, передавач стає спостерігачем", opts, async () => {
+  await seedRole("office", ["editData"], ["/tasks"], ["tasks"]);
+  await seedRole("quiet", ["editData"], ["/tasks"], []); // роль без бот-сповіщень про задачі
+  const boss = await seedAdmin({ role: "office", name: "Boss" });
+  const doer = await seedAdmin({ role: "office", name: "Doer" });
+  const [rcv] = await db.insert(adminsTable).values({ name: "Rcv", role: "quiet", telegramId: "830401" }).returning();
+  const [noTg] = await db.insert(adminsTable).values({ name: "NoTg", role: "office" }).returning();
+  const t = await createTask({ title: "Подати ZUS", assigneeAdminId: doer.adminId, notify: false }, boss.adminId);
+  const d0 = await request(app).get(`/api/tasks/${t.id}`).set("Cookie", doer.cookie);
+  assert.equal(d0.body.can.reassign, true); assert.equal(d0.body.can.handoverOnly, true);
+  resetSent();
+  const r = await request(app).patch(`/api/tasks/${t.id}`).set("Cookie", doer.cookie).set(H).send({ assigneeAdminId: rcv!.id, handoverNote: "я у відпустці" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.assigneeAdminId, rcv!.id); assert.equal(r.body.handover.delivered, true);
+  assert.match(sent.find(s => String(s.chatId) === "830401")?.text ?? "", /передав\(ла\) вам задачу[\s\S]*відпустці/);
+  assert.deepEqual(r.body.watchers.map((x: any) => x.name), ["Doer"], "передавач — спостерігач");
+  assert.equal((await request(app).get("/api/tasks?scope=watching").set("Cookie", doer.cookie)).body.length, 1);
+  // колишній виконавець більше не може передавати далі
+  const again = await request(app).patch(`/api/tasks/${t.id}`).set("Cookie", doer.cookie).set(H).send({ assigneeAdminId: boss.adminId });
+  assert.equal(again.status, 403);
+  // отримувач без Telegram — передача відбувається, але delivered=false
+  const t2 = await createTask({ title: "Друга", assigneeAdminId: doer.adminId, notify: false }, boss.adminId);
+  const r2 = await request(app).patch(`/api/tasks/${t2.id}`).set("Cookie", doer.cookie).set(H).send({ assigneeAdminId: noTg!.id });
+  assert.equal(r2.status, 200); assert.equal(r2.body.handover.delivered, false);
+  // виконана задача не передається
+  const t3 = await createTask({ title: "Третя", assigneeAdminId: doer.adminId, notify: false }, boss.adminId);
+  await db.update(tasksTable).set({ status: "done" }).where(eq(tasksTable.id, t3.id));
+  assert.equal((await request(app).patch(`/api/tasks/${t3.id}`).set("Cookie", doer.cookie).set(H).send({ assigneeAdminId: rcv!.id })).status, 403);
+  // журнал
+  const ev = (await request(app).get(`/api/tasks/${t.id}`).set("Cookie", boss.cookie)).body.events;
+  assert.ok(ev.some((e: any) => e.kind === "handover" && e.payload.toName === "Rcv"));
+  // бейдж (#77): спостерігач задачу не рахує — у Doer відкритих своїх немає
+  const cnt = (await request(app).get("/api/tasks/counters").set("Cookie", doer.cookie)).body;
+  assert.equal(cnt.total, 0, JSON.stringify(cnt));
+  const cntR = (await request(app).get("/api/tasks/counters").set("Cookie", boss.cookie)).body;
+  assert.equal(cntR.total, 0, "автор не виконавець");
+});

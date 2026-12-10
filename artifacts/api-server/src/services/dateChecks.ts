@@ -28,8 +28,10 @@ export async function workerDateWarnings(workerId: number): Promise<DateWarning[
   const floor = (await restoredSince([workerId])).get(workerId) ?? null; // поточний найм
   const thisHire = (d: string | null) => !!d && (!floor || d >= floor);
 
+  // лише умови фабрики: сталий пакет (factory_id NULL) законно підписують ДО першого дня праці —
+  // його дата з powiadomieniem не звіряється (зголошення #82, 10.12.2026)
   const signed = await db.select({ id: contractsTable.id, dateFrom: contractsTable.dateFrom, companyId: sql<number | null>`coalesce(${contractsTable.companyId}, ${factoriesTable.companyId})` })
-    .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
+    .from(contractsTable).innerJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
     .where(and(eq(contractsTable.workerId, workerId), eq(contractsTable.status, "signed")));
   const events = await eventContractIds(signed.map(c => c.id));
   const umowy = signed.filter(c => !events.has(c.id) && thisHire(dateStr(c.dateFrom)));

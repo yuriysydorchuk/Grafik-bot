@@ -492,7 +492,8 @@ export default function Svodni() {
   const matchesFilters = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (r: Row) => {
-      if (q && !(r.workerName ?? r.rawName).toLowerCase().includes(q)) return false;
+      // і по Nr osobowy фабрики (з файла чи ключів фабрики) — імена пишуть по-різному (зголошення #78)
+      if (q && ![r.workerName, r.rawName, r.hr?.nrOsobowy].some(v => v != null && String(v).toLowerCase().includes(q))) return false;
       if (legalFilter === "none") return r.legalStatus == null;
       if (legalFilter && r.legalStatus !== legalFilter) return false;
       return true;
@@ -768,7 +769,7 @@ export default function Svodni() {
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
           <div className="relative">
             <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-300" />
-            <input ref={searchRef} value={search} onChange={e => setSearch(e.target.value)} placeholder={t("Пошук по імені…")}
+            <input ref={searchRef} value={search} onChange={e => setSearch(e.target.value)} placeholder={t("Пошук: імʼя або Nr osobowy…")}
               onKeyDown={e => { if (e.key === "Escape") { setSearch(""); e.currentTarget.blur(); } }}
               title={t("Пошук по всіх вкладках місяця (Ctrl+F)")}
               className="w-56 rounded-lg border border-slate-200 py-1.5 pl-8 pr-7 text-sm focus:border-red-400 focus:outline-none" />
@@ -1306,6 +1307,19 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["svodni"] }); toast.success(t("Сегменти обʼєднано")); },
     onError: (e: any) => toast.error(e.message),
   });
+  // «усі години — оформлені» (#82): порізаний рядок, частини якого різняться статусом і одна оформлена
+  const legalAllCandidate = (r: Row): string | null => {
+    const segs = r.segments ?? [];
+    if (segs.length < 2 || (r.extras as any).legalAll) return null;
+    const ls = segs.map(s => s.legalStatus || null);
+    if (new Set(ls).size < 2) return null;
+    return [...ls].reverse().find(l => l && l !== "oczekuje") ?? null; // «не оформлений» шаблоном бути не може
+  };
+  const legalAll = useMutation({
+    mutationFn: (v: { id: number; on: boolean }) => post(`/svodni/rows/${v.id}/legal-all`, { on: v.on }),
+    onSuccess: (_r, v) => { qc.invalidateQueries({ queryKey: ["svodni"] }); toast.success(v.on ? t("Усі години перенесено на оформлений статус") : t("Порізку повернуто")); },
+    onError: (e: any) => toast.error(e.message),
+  });
   const segRange = (s: Seg) => (s.from && s.to ? `${s.from.slice(8, 10)}.${s.from.slice(5, 7)}–${s.to.slice(8, 10)}.${s.to.slice(5, 7)}` : "—");
   const hrVal = (r: Row, k: string) => k.startsWith("hr.") ? r.hr[k.slice(3)] : (r.extras as any)[k.slice(7)];
   // порядок рядків: явне сортування користувача > групи фірм (мульти-контрактна
@@ -1533,6 +1547,21 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
                         <span className="shrink-0 cursor-help rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-500"
                           title={t("Мінус місяця перенесено в {m}: {v} zł", { m: (r.extras as any).debtOut.to, v: fmt((r.extras as any).debtOut.amount) })}>
                           ⤴
+                        </span>
+                      )}
+                      {sensitive && !locked && legalAllCandidate(r) && (
+                        <button type="button" disabled={legalAll.isPending}
+                          onClick={async () => { if (await confirm({ title: t("Усі години — оформлені?"), message: t("Усі години місяця підуть за статусом оформленої частини ({legal}); частини, що різнились лише статусом, зшиються в один рядок. Можна скасувати, поки години рядка не змінились.", { legal: t(LEGAL_LABEL[legalAllCandidate(r) as LegalStatus] ?? legalAllCandidate(r)!) }), confirmText: t("Перенести") })) legalAll.mutate({ id: r.id, on: true }); }}
+                          className="shrink-0 rounded bg-emerald-50 px-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                          title={t("Перенести всі години місяця на оформлений статус (частину «без статусу» прибрати)")}>
+                          ✓ {t("усі оформлені")}
+                        </button>
+                      )}
+                      {sensitive && (r.extras as any).legalAll && (
+                        <span className="shrink-0 rounded bg-emerald-50 px-1 text-[10px] font-medium text-emerald-700"
+                          title={t("Усі години перенесено на оформлений статус кнопкою сводної")}>
+                          ✓ {t("усі оформлені")}
+                          {!locked && <button type="button" disabled={legalAll.isPending} onClick={() => legalAll.mutate({ id: r.id, on: false })} className="ml-1 text-emerald-800 underline hover:no-underline">{t("скасувати")}</button>}
                         </span>
                       )}
                       {(r.segments?.length ?? 0) > 0 && (

@@ -183,3 +183,49 @@ test("гейт: роль без workerDocs — 403 на генерацію і п
   const list = await request(app).get(`/api/workers/${workerId}/contracts`).set("Cookie", plain);
   assert.equal(list.status, 403);
 });
+
+// #80 (10.12.2026): дата укладення не пізніша за початок праці; посада з іншої фабрики — лише за явним вибором
+test("генерація: Data zawarcia ≤ початку праці (вписана / типова), зберігається при зміні дат; чужа посада вимагає вибору", opts, async () => {
+  const { factoryId, companyId } = await mkFactoryAndCompany();
+  const workerId = await mkVerifiedWorker(companyId);
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const post = (body: Record<string, unknown>) => request(app).post(`/api/workers/${workerId}/contracts`).set("Cookie", owner).set(H).send(body);
+
+  // праця почалась раніше → типова дата укладення = дата початку
+  const a = await post({ factoryId, dateFrom: "2026-01-01", dateTo: "2026-12-31" });
+  assert.equal(a.status, 200, JSON.stringify(a.body));
+  assert.equal(a.body.data["Data zawarcia umowy"], "2026-01-01");
+  // вписана офісом — ще раніше; пізніша за початок і майбутня — відмова
+  const b = await post({ factoryId, dateFrom: "2026-01-05", dateTo: "2026-12-31", concludedAt: "2025-12-30" });
+  assert.equal(b.status, 200, JSON.stringify(b.body));
+  assert.equal(b.body.data["Data zawarcia umowy"], "2025-12-30");
+  assert.equal((await post({ factoryId, dateFrom: "2026-01-05", concludedAt: "2026-01-06" })).status, 400);
+  assert.equal((await post({ factoryId, concludedAt: "2099-01-01" })).status, 400);
+  // майбутній початок без вписаної дати → сьогодні (як раніше)
+  const c = await post({ factoryId, dateFrom: "2099-01-01", dateTo: "2099-12-31" });
+  assert.equal(c.body.data["Data zawarcia umowy"], today);
+  // перерахунок чернетки при зміні дат: вписана дата лишається; новий початок раніше за неї — підтягується
+  const d1 = await request(app).patch(`/api/contracts/${b.body.id}/dates`).set("Cookie", owner).set(H).send({ dateFrom: "2026-01-10", dateTo: "2026-12-31" });
+  assert.equal(d1.status, 200, JSON.stringify(d1.body));
+  assert.equal(d1.body.data["Data zawarcia umowy"], "2025-12-30");
+  const d2 = await request(app).patch(`/api/contracts/${c.body.id}/dates`).set("Cookie", owner).set(H).send({ dateFrom: "2026-02-01", dateTo: "2026-12-31" });
+  assert.equal(d2.body.data["Data zawarcia umowy"], "2026-02-01", "старт раніше за дату укладення — дата укладення = старт");
+
+  // посада: основна фабрика інша, профільної посади немає в переліку фабрики умови → треба обрати
+  const [other] = await db.insert(factoriesTable).values({ name: "Sushi", companyId }).returning({ id: factoriesTable.id });
+  const [skoczek] = await db.insert(positionsTable).values({ name: "Skoczek" }).returning({ id: positionsTable.id });
+  const [mag] = await db.insert(positionsTable).values({ name: "Magazynier" }).returning({ id: positionsTable.id });
+  await db.insert(factoryPositionsTable).values({ factoryId, positionId: mag!.id, contractDuties: "prace magazynowe" });
+  await db.update(workersTable).set({ factoryId: other!.id, positionId: skoczek!.id }).where(eq(workersTable.id, workerId));
+  const duties = await request(app).get(`/api/workers/${workerId}/contract-duties?factoryId=${factoryId}`).set("Cookie", owner);
+  assert.deepEqual(duties.body.position, { positionId: skoczek!.id, source: "profile", needsChoice: true });
+  const blocked = await post({ factoryId, dateFrom: "2099-01-01" });
+  assert.equal(blocked.status, 400); assert.equal(blocked.body.code, "positionRequired");
+  const kept = await post({ factoryId, dateFrom: "2099-01-01", keepProfilePosition: true });
+  assert.equal(kept.status, 200); assert.equal(kept.body.data["Stanowisko"], "Skoczek");
+  const chosen = await post({ factoryId, dateFrom: "2099-01-01", positionId: mag!.id });
+  assert.equal(chosen.status, 200, JSON.stringify(chosen.body));
+  assert.equal(chosen.body.data["Stanowisko"], "Magazynier"); assert.equal(chosen.body.data["Czynności"], "prace magazynowe");
+  const afterPick = await request(app).get(`/api/workers/${workerId}/contract-duties?factoryId=${factoryId}`).set("Cookie", owner);
+  assert.deepEqual(afterPick.body.position, { positionId: mag!.id, source: "factory", needsChoice: false }, "посада збережена людині на цій фабриці");
+});

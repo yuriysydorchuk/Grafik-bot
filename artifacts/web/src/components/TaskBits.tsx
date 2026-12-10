@@ -88,6 +88,15 @@ export function TaskDrawer({ id, onClose }: { id: number; onClose: () => void })
   const snooze = useMutation({ mutationFn: (days: number) => post(`/tasks/${id}/snooze`, { days }), onSuccess: () => { inv(); toast.success(tr("Відкладено")); }, onError: (e: any) => toast.error(e.message) });
   const plan = useMutation({ mutationFn: (v: { date: string | null; time?: string | null }) => post(`/tasks/${id}/plan`, v), onSuccess: inv, onError: (e: any) => toast.error(e.message) });
   const edit = useMutation({ mutationFn: (v: Record<string, unknown>) => patch(`/tasks/${id}`, v), onSuccess: inv, onError: (e: any) => toast.error(e.message) });
+  const handover = useMutation({
+    mutationFn: (v: { assigneeAdminId: number; handoverNote: string | null }) => patch<{ handover?: { delivered: boolean } }>(`/tasks/${id}`, v),
+    onSuccess: r => {
+      inv();
+      if (r.handover?.delivered === false) toast.warning(tr("Задачу передано, але повідомлення в бот не дійшло (немає Telegram) — скажіть людині самі. Ви — спостерігач."));
+      else toast.success(tr("Задачу передано — людина отримала повідомлення в бот. Ви — спостерігач."));
+    },
+    onError: (e: any) => toast.error(e.message),
+  });
   // згадки: «@Імʼя» у тексті → id адмінів (перший збіг по імені без регістру)
   const mentionIds = () => admins.filter(a => new RegExp(`@${a.name.split(" ")[0]}`, "i").test(comment)).map(a => a.id);
   const mentionHint = (() => { const m = comment.match(/@([^\s@]*)$/); return m ? admins.filter(a => a.name.toLowerCase().includes(m[1]!.toLowerCase())).slice(0, 6) : []; })();
@@ -231,9 +240,21 @@ export function TaskDrawer({ id, onClose }: { id: number; onClose: () => void })
           <div className="grid grid-cols-[8rem_1fr] gap-x-3 gap-y-1 text-xs">
             <span className="text-slate-400">{tr("Виконавець")}</span>
             <span>{t.kind === "task" ? (t.can.reassign ? (
+              t.can.handoverOnly ? (
+                // #72: виконавець передає свою задачу — підтвердження, примітка, далі він спостерігач
+                <select value={t.assigneeAdminId ?? ""} onChange={e => {
+                  const to = admins.find(a => a.id === Number(e.target.value));
+                  if (!to) return;
+                  const note = window.prompt(tr("Передати задачу: {name}? Ви лишитесь спостерігачем і бачитимете, чи її виконано. Примітка для {name} (необовʼязково):", { name: to.name }));
+                  if (note === null) return;
+                  handover.mutate({ assigneeAdminId: to.id, handoverNote: note.trim() || null });
+                }} title={tr("Передати задачу іншій людині")} className="rounded border border-transparent bg-transparent py-0.5 hover:border-slate-300">
+                  <option value={t.assigneeAdminId ?? ""}>{t.assigneeName ?? "—"}</option>{admins.filter(a => a.id !== t.assigneeAdminId).map(a => <option key={a.id} value={a.id}>{tr("передати")} → {a.name}{a.hasTelegram ? "" : ` (${tr("без Telegram")})`}</option>)}
+                </select>
+              ) : (
               <select value={t.assigneeAdminId ?? ""} onChange={e => edit.mutate({ assigneeAdminId: e.target.value ? Number(e.target.value) : null })} className="rounded border border-transparent bg-transparent py-0.5 hover:border-slate-300">
                 <option value="">—</option>{admins.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </select>) : t.assigneeName ?? "—") : `${t.assignees.length} ${tr("учасників")}`}</span>
+              </select>)) : t.assigneeName ?? "—") : `${t.assignees.length} ${tr("учасників")}`}</span>
             <span className="text-slate-400">{tr("Автор")}</span><span>{t.creatorName}</span>
             <span className="text-slate-400">{tr("Спостерігачі")}</span>
             <span className="flex flex-wrap items-center gap-1">{t.watchers.map(w => <span key={w.adminId} className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-1.5 py-0.5">👁 {w.name}{t.can.edit && <button onClick={() => edit.mutate({ watcherIds: t.watchers.filter(x => x.adminId !== w.adminId).map(x => x.adminId) })} className="text-slate-400">✕</button>}</span>)}
@@ -294,6 +315,7 @@ function eventText(kind: string, p: Record<string, unknown> | null, tr: (s: stri
     case "respond": return `${tr("відповідь")}: ${String(p?.status)}`;
     case "comment": return tr("коментар");
     case "edited": return tr("змінено") + (p?.assignee ? ` · ${tr("виконавець")}` : "") + (p?.dueAt ? ` · ${tr("строк")}` : "");
+    case "handover": return `${tr("передано")} → ${String(p?.toName ?? "")}${p?.note ? ` (${p.note})` : ""}${p?.delivered === false ? ` · ${tr("без повідомлення в бот")}` : ""}`;
     case "recurred": return `${tr("наступний екземпляр")} ${fmtD(String(p?.nextDue ?? ""))}`;
     default: return kind;
   }
@@ -723,8 +745,20 @@ function UaBlock({ taskId, ua, run, busy, inv }: { taskId: number; ua: { stage: 
   const queueOf = (rows: UaRow[]): UaQueueItem[] => rows.map(r => ({ workerId: r.id, companyId: r.companyId ?? null, name: r.name }));
   const tone = (d: number) => d < 0 ? "text-rose-600 font-semibold" : d <= 2 ? "text-amber-600 font-semibold" : "text-slate-600";
   const chip = (ok: boolean, label: string, title?: string) => <span title={title} className={cn("rounded-full px-1.5 py-0.5 text-[10px]", ok ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500")}>{ok ? "✓" : "○"} {label}</span>;
+  // «Не потрібно» (#74): обовʼязок знімається записом у профілі людини (по фірмі), синк прибирає рядок із задачі.
+  const [skipBusy, setSkipBusy] = useState(false);
+  const skip = async (r: UaRow) => {
+    const reason = window.prompt(tr("Чому powiadomienie для {name}{company} не потрібне? (причину видно в профілі)", { name: r.name, company: r.companyName ? ` (${r.companyName})` : "" }))?.trim();
+    if (!reason) return;
+    setSkipBusy(true);
+    try {
+      await post(`/workers/${r.id}/ua-skip`, { companyId: r.companyId ?? null, reason });
+      toast.success(tr("Позначено: не потрібно"));
+      inv(); qc.invalidateQueries({ queryKey: ["worker-legality"] });
+    } catch (e) { toast.error((e as Error).message); } finally { setSkipBusy(false); }
+  };
   return (
-    <div className="mb-2 rounded-md border border-slate-100 bg-white text-xs">
+    <div className="mb-2 rounded-md border border-slate-200 bg-white text-xs">
       <div className="flex items-center gap-2 border-b border-slate-100 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
         {ua.stage === 1 ? tr("Чекають на powiadomienie") : tr("Подати powiadomienie")} · {ua.rows.length}
         {canRobot && ua.rows.some(r => !r.steps.entered) && <span className="ml-auto flex items-center gap-2 font-normal normal-case text-slate-400">
@@ -734,11 +768,11 @@ function UaBlock({ taskId, ua, run, busy, inv }: { taskId: number; ua: { stage: 
         </span>}
       </div>
       {!ua.rows.length && <div className="px-3 py-2 text-slate-400">{tr("Список порожній — усе подано")}</div>}
-      <ul className="divide-y divide-slate-50">
-        {ua.rows.map(r => (
-          <li key={`${r.id}:${r.companyId ?? 0}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
+      <ul className="divide-y divide-slate-200">
+        {ua.rows.map((r, i) => (
+          <li key={`${r.id}:${r.companyId ?? 0}`} className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2", i % 2 === 1 && "bg-slate-50/70")}>
             {canRobot && !r.steps.entered && <input type="checkbox" checked={picked.has(rowKey(r))} onChange={() => togglePick(r)} title={tr("до групової подачі")} />}
-            <Link href={`/workers/${r.id}`} className="font-medium text-slate-800 hover:text-red-600">{r.name}</Link>
+            <Link href={`/workers/${r.id}`} className="font-semibold text-slate-900 hover:text-red-600">{r.name}</Link>
             {r.companyName && <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700" title={tr("Фірма-роботодавець, на яку подається powiadomienie")}>{r.companyName}</span>}
             {r.fired && <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700" title={tr("Людину вже звільнено, але powiadomienie за початок праці все одно треба подати")}>{tr("звільнений")}</span>}
             {ua.stage === 1 && r.attended === false && !r.submittedAt && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700" title={tr("Зміну розіслано, але явку не відмічено — можливо, людина не вийшла. «Вислати всіх» її не бере.")}>{tr("вихід не підтверджено")}</span>}
@@ -756,6 +790,7 @@ function UaBlock({ taskId, ua, run, busy, inv }: { taskId: number; ua: { stage: 
               {!r.steps.entered && <button disabled={busy} onClick={() => run(`ua_submitted.${r.id}${r.companyId != null ? `.${r.companyId}` : ""}`)} className={cn("rounded-md border px-2 py-0.5", r.submittedAt ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-white hover:bg-slate-50")}>{r.submittedAt ? tr("подано ✓") : tr("Подано")}</button>}
               {canRobot && !r.steps.entered && <button title={tr("Переглянути анкету й заповнити форму PSZ-PPWPU на praca.gov.pl роботом")} onClick={() => setRobotQueue(queueOf([r]))} className="rounded-md border border-sky-300 bg-sky-50 px-2 py-0.5 font-semibold text-sky-800 hover:bg-sky-100">{tr("Автоматична подача")}</button>}
               {!r.steps.entered && <button onClick={() => setUploadFor(r)} className="rounded-md border border-violet-600 bg-violet-600 px-2 py-0.5 font-semibold text-white hover:bg-violet-700">{tr("Додати підтвердження")}</button>}
+              {!r.steps.entered && !r.submittedAt && <button disabled={busy || skipBusy} onClick={() => skip(r)} title={tr("Powiadomienie для цієї людини й фірми не потрібне — вкажіть причину; обовʼязок знімається, у профілі можна повернути")} className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-50">{tr("Не потрібно")}</button>}
               {ua.stage === 1 && !r.submittedAt && !r.steps.entered && <button disabled={busy} onClick={() => { if (r.attended === false && !confirm(tr("У {name} вихід не підтверджено відміткою явки. Усе одно вислати до powiadomienia?", { name: r.name }))) return; run(`ua_send.${r.id}`); }} title={tr("Передати виконавцю ступеня 2 — подасть він")} className="rounded-md border border-violet-300 bg-white px-2 py-0.5 font-semibold text-violet-800 hover:bg-violet-50">{tr("Вислати")} →</button>}
             </span>
           </li>

@@ -21,10 +21,11 @@ import crypto from "node:crypto";
 import {
   db, workerQuestionnairesTable, workerDocumentsTable, documentTypesTable,
   contractsTable, contractFilesTable, signatureTokensTable, signatureEventsTable,
-  workersTable, factoriesTable, companiesTable, documentTemplatesTable,
+  workersTable, factoriesTable, companiesTable, documentTemplatesTable, positionsTable,
 } from "@workspace/db";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { authRequired, requireCap, requireAnyCap, type AuthedRequest } from "../lib/auth";
+import { hasCap } from "../lib/roles";
 import { factoryInScope } from "../lib/scope";
 import { KSIEG_STD_BRUTTO } from "../services/svodni";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, sniffDocMime, compressUploadImage } from "../lib/uploads";
@@ -299,12 +300,36 @@ router.post("/workers/:id/passport-scan", WD, uploadScan.single("file"), async (
 // чекліста (§2.2 плану), інакше автовибір через resolveDocumentSet.
 router.post("/workers/:id/contracts", WD, async (req, res) => {
   const workerId = Number(req.params.id);
-  const { factoryId, templateIds, dateFrom, dateTo, supersedesId, contractRateBrutto, companyId, lang } = req.body ?? {};
+  const { factoryId, templateIds, dateFrom, dateTo, supersedesId, contractRateBrutto, companyId, lang, concludedAt, positionId, keepProfilePosition } = req.body ?? {};
   if (dateFrom && dateTo && String(dateTo) < String(dateFrom)) return fail(res, 400, "Дата кінця раніше за дату початку");
   // мова документів — вибір офісу; порожньо = мова бота працівника. Невідоме значення не ігноруємо мовчки
   if (lang != null && lang !== "" && asLang(lang) !== lang) return fail(res, 400, "Невідома мова документів");
+  // Дата укладення (#80, 10.12.2026): не пізніша за початок праці; без неї — сьогодні, а якщо праця вже почалась — дата початку
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const ISO = /^\d{4}-\d{2}-\d{2}$/;
+  if (concludedAt != null && concludedAt !== "" && !ISO.test(String(concludedAt))) return fail(res, 400, "Невірна дата укладення");
+  if (concludedAt && String(concludedAt) > today) return fail(res, 400, "Дата укладення не може бути в майбутньому");
+  if (concludedAt && dateFrom && String(concludedAt) > String(dateFrom)) return fail(res, 400, "Дата укладення пізніша за дату початку праці");
+  const concluded = concludedAt ? String(concludedAt) : (dateFrom && String(dateFrom) < today ? String(dateFrom) : null);
+  // Посада на фабриці умови (#80): фабрика не основна і своєї посади на ній немає → офіс обирає явно
+  const facId = factoryId ? Number(factoryId) : null;
+  const posId = positionId != null && positionId !== "" ? Number(positionId) : null;
+  if (posId != null && (!Number.isInteger(posId) || posId <= 0)) return fail(res, 400, "Невідома посада");
+  if (facId != null) {
+    const { contractPositionChoice, changeFactoryPosition } = await import("../services/workerPositions");
+    const choice = await contractPositionChoice(workerId, facId);
+    if (posId != null) {
+      const admin = (req as AuthedRequest).admin!;
+      if (!["editData", "workerProfile"].some(c => hasCap(admin.role, admin.caps, c as any))) return fail(res, 403, "Посаду людини міняє роль із правом редагувати профіль");
+      if (!(await db.select({ id: positionsTable.id }).from(positionsTable).where(eq(positionsTable.id, posId))).length) return fail(res, 404, "Посаду не знайдено");
+      await changeFactoryPosition(workerId, facId, posId, admin.adminId ?? null);
+    } else if (choice.needsChoice && !keepProfilePosition) {
+      return res.status(400).json({ error: "Оберіть посаду людини на фабриці умови — зараз підставилась би посада з іншої фабрики", code: "positionRequired" });
+    }
+  }
   try {
     const contract = await generateContract({
+      concludedAt: concluded,
       lang: lang ? asLang(lang) : null,
       workerId, factoryId: factoryId ? Number(factoryId) : null, companyId: companyId ? Number(companyId) : null,
       templateIds: Array.isArray(templateIds) ? templateIds.map(Number) : undefined,
@@ -664,8 +689,11 @@ router.get("/workers/:id/contract-duties", WD, async (req, res) => {
   const [worker] = await db.select({ positionId: workersTable.positionId }).from(workersTable).where(eq(workersTable.id, Number(req.params.id)));
   if (!worker) return fail(res, 404, "Працівника не знайдено");
   const factoryId = req.query.factoryId ? Number(req.query.factoryId) : null;
-  const { positionForFactory } = await import("../services/workerPositions");
-  ok(res, await resolveContractDuties(await positionForFactory(Number(req.params.id), worker.positionId, factoryId), factoryId)); // посада на фабриці (#12)
+  const { positionForFactory, contractPositionChoice } = await import("../services/workerPositions");
+  const duties = await resolveContractDuties(await positionForFactory(Number(req.params.id), worker.positionId, factoryId), factoryId); // посада на фабриці (#12)
+  // яка посада піде в умову і чи треба її обрати (#80): фабрика не основна і своєї посади на ній немає
+  const position = factoryId ? await contractPositionChoice(Number(req.params.id), factoryId) : null;
+  ok(res, { ...duties, position });
 });
 
 // Превʼю ставки {%Wynagrodzenie%} для модалки генерації (15.10.2026): та сама черга, що й у

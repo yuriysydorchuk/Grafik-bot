@@ -35,6 +35,16 @@ export function asLang(v: string | null | undefined): Lang {
 // виходила польською без вибору, а зміна мови бота між генерацією й підписом міняла мову документа.
 // Пакети без маркера (до 08.12.2026) — як раніше, за мовою бота.
 export const DATA_LANG = "_lang";
+// Дата укладення, яку офіс вписав або яку підставила генерація (#80, 10.12.2026): без маркера перерахунок
+// чернетки ставив би знову «сьогодні». Правило: дата укладення не пізніша за початок праці в умові.
+export const DATA_CONCLUDED = "_concludedAt";
+function keepConcluded(data: Record<string, string>, marker: string | null, from: string | null): Record<string, string> {
+  let c = marker ?? data["Data zawarcia umowy"] ?? null;
+  const clamped = !!(c && from && c > from);
+  if (clamped) c = from;
+  if (!c) return data;
+  return { ...data, "Data zawarcia umowy": c, ...(marker || clamped ? { [DATA_CONCLUDED]: c } : {}) };
+}
 export function contractLang(data: unknown, workerLanguage: string | null | undefined): Lang {
   const v = (data as Record<string, unknown> | null)?.[DATA_LANG];
   return typeof v === "string" && (LANGS as string[]).includes(v) ? (v as Lang) : asLang(workerLanguage);
@@ -521,6 +531,8 @@ export async function generateContract(opts: {
   extraData?: Record<string, string>;
   /** Мова документів (вибір офісу в модалці генерації); без неї — мова бота працівника, порожня = польська */
   lang?: Lang | null;
+  /** «Data zawarcia umowy» (#80): вписана офісом або підставлена маршрутом; без неї — день генерації */
+  concludedAt?: string | null;
 }): Promise<Contract> {
   const [questionnaire] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, opts.workerId));
   if (!opts.allowUnverified && (!questionnaire || questionnaire.status !== "verified")) {
@@ -538,7 +550,7 @@ export async function generateContract(opts: {
   const lang = opts.lang ?? asLang(worker.language);
   const bodies = templates.map(tpl => (tpl.body as Record<string, string>)[lang] || (tpl.body as Record<string, string>).pl || "");
   const data = await addTranslatedValues(
-    { ...(await buildContractData(opts.workerId, opts.factoryId, { dateFrom: opts.dateFrom ?? null, dateTo: opts.dateTo ?? null }, opts.contractRateBrutto ?? null, companyId)), ...(opts.extraData ?? {}) },
+    { ...(await buildContractData(opts.workerId, opts.factoryId, { dateFrom: opts.dateFrom ?? null, dateTo: opts.dateTo ?? null }, opts.contractRateBrutto ?? null, companyId)), ...(opts.extraData ?? {}), ...(opts.concludedAt ? { "Data zawarcia umowy": opts.concludedAt } : {}) },
     bodies,
   );
 
@@ -557,7 +569,7 @@ export async function generateContract(opts: {
     workerId: opts.workerId, factoryId: opts.factoryId, companyId,
     payoutMethod: opts.factoryId == null ? questionnaire?.payoutMethod ?? null : null,
     status: "draft", dateFrom: opts.dateFrom ?? null, dateTo: opts.dateTo ?? null,
-    supersedesId: opts.supersedesId ?? null, data: { ...data, [DATA_LANG]: lang }, generatedAt: new Date(),
+    supersedesId: opts.supersedesId ?? null, data: { ...data, [DATA_LANG]: lang, ...(data["Data zawarcia umowy"] ? { [DATA_CONCLUDED]: data["Data zawarcia umowy"] } : {}) }, generatedAt: new Date(),
     contractRateBrutto: opts.contractRateBrutto ?? null,
   }).returning();
 
@@ -602,10 +614,12 @@ export async function updateContractDates(contractId: number, dateFrom: string |
   // одрук у даті (інцидент 26.10.2026: умова «закінчилась» раніше, ніж почалась) — не пропускати
   if (from && to && to < from) throw new Error(`Дата кінця (${to}) раніше за дату початку (${from})`);
 
+  const concludedMarker = typeof (contract.data as Record<string, unknown> | null)?.[DATA_CONCLUDED] === "string"
+    ? String((contract.data as Record<string, unknown>)[DATA_CONCLUDED]) : null;
   if (contract.status === "signed") {
     const [updated] = await db.update(contractsTable).set({
       dateFrom: from, dateTo: to,
-      data: { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" },
+      data: keepConcluded({ ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" }, concludedMarker, from),
       updatedAt: new Date(),
     }).where(eq(contractsTable.id, contractId)).returning();
     logger.info({ contractId, dateFrom, dateTo, status: contract.status }, "contract dates recorded (signed by both — files untouched)");
@@ -617,9 +631,10 @@ export async function updateContractDates(contractId: number, dateFrom: string |
   const lang = contractLang(contract.data, worker?.language);
   // draft — повний перерахунок даних (профіль міг змінитись); після відправки/підпису —
   // ТІ САМІ дані, що бачив працівник (дата укладення, ставка, адреса), міняються лише дати
-  const data: Record<string, string> = contract.status === "draft"
+  // дата укладення: вписана офісом зберігається й у перерахованій чернетці; пізніша за новий початок — підтягується до нього (#80)
+  const data: Record<string, string> = keepConcluded(contract.status === "draft"
     ? { ...(await buildContractData(contract.workerId, contract.factoryId, { dateFrom: from, dateTo }, contract.contractRateBrutto, contract.companyId ?? null)), [DATA_LANG]: lang }
-    : { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" };
+    : { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" }, concludedMarker, from);
   const workerSigned = contract.status === "worker_signed" && !!contract.workerSignaturePath;
   const workerSignatureDataUrl = workerSigned
     ? `data:image/png;base64,${(await fs.promises.readFile(path.join(UPLOADS_ROOT, contract.workerSignaturePath!))).toString("base64")}` : undefined;

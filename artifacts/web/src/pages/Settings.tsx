@@ -611,7 +611,7 @@ function FactoryPositionsCard({ positions }: { positions: Position[] }) {
         <div className="space-y-2">
           {!rows.length && <Empty>{t("На цій фабриці ще немає посад")}</Empty>}
           {rows.map(r => <FactoryPositionRow key={`${fid}-${r.positionId}`} r={r} canRates={canRates}
-            onSave={patch => save.mutate({ positionId: r.positionId, patch })} onRemove={() => remove.mutate(r.positionId)} />)}
+            onSave={patch => save.mutateAsync({ positionId: r.positionId, patch })} onRemove={() => remove.mutate(r.positionId)} />)}
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
             <Select value={addId} onChange={e => setAddId(e.target.value)} className="w-56">
               <option value="">{t("Додати посаду з каталогу…")}</option>
@@ -628,17 +628,24 @@ function FactoryPositionsCard({ positions }: { positions: Position[] }) {
   );
 }
 
-function FactoryPositionRow({ r, canRates, onSave, onRemove }: { r: FacPosRow; canRates: boolean; onSave: (patch: Record<string, unknown>) => void; onRemove: () => void }) {
+function FactoryPositionRow({ r, canRates, onSave, onRemove }: { r: FacPosRow; canRates: boolean; onSave: (patch: Record<string, unknown>) => Promise<unknown>; onRemove: () => void }) {
   const t = useT();
   const confirm = useConfirm();
   const num = (v: number | null | undefined) => (v == null ? "" : String(v));
-  const [f, setF] = useState({ rate: num(r.rate), rateNetto: num(r.rateNetto), invoiceRate: num(r.invoiceRate), contractDuties: r.contractDuties ?? "", uaStanowisko: r.uaStanowisko ?? "", kzisCode: r.kzisCode ?? "" });
-  const blur = (k: keyof typeof f, orig: string) => () => { if (f[k] !== orig) onSave({ [k]: f[k] }); };
+  const orig = { rate: num(r.rate), rateNetto: num(r.rateNetto), invoiceRate: num(r.invoiceRate), contractDuties: r.contractDuties ?? "", uaStanowisko: r.uaStanowisko ?? "", kzisCode: r.kzisCode ?? "" };
+  const [f, setF] = useState(orig);
+  // Поля зберігаються при виході з поля; явна кнопка й позначка — щоб було видно, що збережено (зголошення #81)
+  const [saved, setSaved] = useState(false);
+  const dirty = (Object.keys(f) as (keyof typeof f)[]).filter(k => k !== "kzisCode" && f[k] !== orig[k]);
+  const commit = (patch: Record<string, unknown>) => onSave(patch).then(() => { setSaved(true); window.setTimeout(() => setSaved(false), 2500); }).catch(() => { /* тост — у мутації */ });
+  const blur = (k: keyof typeof f, o: string) => () => { if (f[k] !== o) void commit({ [k]: f[k] }); };
   return (
     <div className="space-y-2 rounded-lg border border-slate-200 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${badgeClass(r.color ?? "slate")}`}><span className={`h-2 w-2 rounded-full ${dotClass(r.color ?? "slate")}`} />{r.name}</span>
         <span className="text-xs text-slate-400">{t("людей: {n}", { n: r.workers })}</span>
+        {dirty.length > 0 && <Button variant="secondary" className="px-2 py-0.5 text-xs" onClick={() => void commit(Object.fromEntries(dirty.map(k => [k, f[k]])))}>{t("Зберегти")}</Button>}
+        {saved && !dirty.length && <span className="text-xs font-medium text-emerald-600">✓ {t("Збережено")}</span>}
         {canRates && (
           <span className="ml-auto flex items-center gap-1.5 text-xs text-slate-500">
             {t("Платимо")}<Input value={f.rate} onChange={e => setF({ ...f, rate: e.target.value })} onBlur={blur("rate", num(r.rate))} inputMode="decimal" placeholder={t("zł/год")} className="w-16 px-1 text-center" />
@@ -652,7 +659,7 @@ function FactoryPositionRow({ r, canRates, onSave, onRemove }: { r: FacPosRow; c
       <div className="grid gap-2 sm:grid-cols-[1fr_1fr_8rem]">
         <Input value={f.contractDuties} onChange={e => setF({ ...f, contractDuties: e.target.value })} onBlur={blur("contractDuties", r.contractDuties ?? "")} placeholder={t("Обов'язки в умові (Czynności) для цієї посади")} className="text-xs" />
         <Input value={f.uaStanowisko} onChange={e => setF({ ...f, uaStanowisko: e.target.value })} onBlur={blur("uaStanowisko", r.uaStanowisko ?? "")} placeholder={t("Stanowisko для powiadomienia (порожньо — з обовʼязків/назви)")} className="text-xs" />
-        <KzisInput value={r.kzisCode ?? ""} onCommit={v => onSave({ kzisCode: v })} placeholder={r.catalogKzis ? `KZiS ${r.catalogKzis}` : t("код KZiS")} className="w-full text-xs" />
+        <KzisInput value={r.kzisCode ?? ""} onCommit={v => void commit({ kzisCode: v })} placeholder={r.catalogKzis ? `KZiS ${r.catalogKzis}` : t("код KZiS")} className="w-full text-xs" />
       </div>
     </div>
   );

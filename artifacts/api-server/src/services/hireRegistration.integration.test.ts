@@ -242,6 +242,9 @@ test("звірка дат (#25): умова ≠ powiadomienie ≠ ZUA → start_
   assert.deepEqual([(w1[0] as any).umowa, (w1[0] as any).powiadomienie, (w1[0] as any).zua, w1[0]!.companyName], ["2026-10-21", "2026-10-23", "2026-10-21", "ES"]);
   await db.update(workerDocumentsTable).set({ attrs: { dateFromActual: "2026-10-21" } } as any).where(eq(workerDocumentsTable.id, powDoc!.id));
   assert.deepEqual(await workerDateWarnings(w!.id), []);
+  // сталий пакет (без фабрики), підписаний ДО першого дня, — не «умова» для звірки (#82)
+  await db.insert(contractsTable).values({ workerId: w!.id, factoryId: null, companyId: co!.id, status: "signed", dateFrom: "2026-10-20", data: {} });
+  assert.deepEqual(await workerDateWarnings(w!.id), [], "пакет 20.10 при умові й powiadomieniu з 21.10 — без попередження");
 
   // звільнено 30.10, ZWUA внесли з 05.11 → має бути 31.10
   await db.update(workersTable).set({ isActive: false, status: "fired", firedAt: new Date("2026-10-30T12:00:00") } as any).where(eq(workersTable.id, w!.id));

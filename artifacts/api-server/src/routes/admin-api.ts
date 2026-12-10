@@ -1365,17 +1365,8 @@ router.put("/workers/:id/factory-position", PROFILE_RW, async (req, res) => {
   if (positionId != null && (!Number.isInteger(positionId) || positionId <= 0)) return fail(res, 400, "Невідома посада");
   if (positionId != null && !(await db.select({ id: positionsTable.id }).from(positionsTable).where(eq(positionsTable.id, positionId))).length) return fail(res, 404, "Посаду не знайдено");
   const adminId = (req as AuthedRequest).admin?.adminId ?? null;
-  const before = (await loadFactoryPositions([workerId])).get(workerId)?.get(factoryId) ?? null;
-  const { setFactoryPosition } = await import("../services/workerPositions");
-  await setFactoryPosition(workerId, factoryId, positionId, adminId);
-  if (String(before ?? "") !== String(positionId ?? "")) {
-    await db.insert(workerChangesTable).values({
-      workerId, field: "positionId", factoryId,
-      oldValue: before == null ? null : String(before), newValue: positionId == null ? null : String(positionId),
-      effectiveDate: warsawToday(), adminId,
-    });
-    void import("../services/documentEvents").then(m => m.workerLegalityChanged(workerId)).catch(() => {}); // KZiS/Stanowisko powiadomienia
-  }
+  const { changeFactoryPosition } = await import("../services/workerPositions");
+  await changeFactoryPosition(workerId, factoryId, positionId, adminId); // журнал + KZiS/Stanowisko powiadomienia
   ok(res, { ok: true });
 });
 

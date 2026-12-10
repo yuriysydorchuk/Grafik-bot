@@ -303,7 +303,7 @@ const SCOPE_RULES: Rule[] = [
   R("POST", /^\/svodni\/(?:lock|lock-pending|clear|rows)$/, { kind: "svodniArea" }),
   R("POST", /^\/svodni\/(?:link|sync)$/, { kind: "svodniCity" }),
   R("PATCH,DELETE", /^\/svodni\/rows\/(\d+)$/, { kind: "svodniRow" }),
-  R("POST", /^\/svodni\/rows\/(\d+)\/(?:unsplit|konto-all)$/, { kind: "svodniRow" }),
+  R("POST", /^\/svodni\/rows\/(\d+)\/(?:unsplit|konto-all|legal-all)$/, { kind: "svodniRow" }),
   R("POST", /^\/svodni\/clears\/(\d+)\/restore$/, { kind: "svodniClear" }),
   R("POST", /^\/svodni\/profile-impact$/, { kind: "free" }), // workerId у тілі звіряє загальний гейт
   R("POST", /^\/svodni\/profile-apply$/, { kind: "svodniRowIds" }),

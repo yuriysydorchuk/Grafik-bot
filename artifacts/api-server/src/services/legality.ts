@@ -117,6 +117,8 @@ export interface LegalityInput {
   // підписана умова перекриває хоч один день вікна — умова, що закінчилась у місяці, не робить
   // місяць нелегальним. Осі перебування/праці рахуються на `today` (викликач ставить кінець місяця).
   window?: { from: string; to: string };
+  // «Powiadomienie не потрібне» (#74, 10.12.2026): зняття офісом з причиною; companyId null — по всіх фірмах
+  uaSkips?: { companyId: number | null; reason: string; at?: string | null; adminId?: number | null }[];
 }
 
 export interface Reason { code: string; axis: Axis | "contract" | "overall"; severity: ReasonSeverity; params?: Record<string, unknown> }
@@ -518,6 +520,11 @@ export function computeLegality(input: LegalityInput): LegalityResult {
     // попередньому найму й обовʼязок не закриває (без дати на документі — не судимо, рахуємо)
     const rehiredAt = worker.rehiredAt ?? null;
     const fromThisHire = (d: LegalityDocument) => { const at = d.submittedAt ?? d.validFrom ?? d.issuedAt; return !rehiredAt || !at || at >= rehiredAt; };
+    // студент денних студій польського вишу (zaświadczenie зі studyMode=stationary, чинне сьогодні) працює без
+    // дозволу — powiadomienie не потрібне (рішення власника 10.12.2026, зголошення #76). Лише цей обовʼязок:
+    // заочні/школа/policealna право на працю не дають (grantsWork у них false)
+    const studentExempt = docCode === "powiadomienie_ua" && documents.some(d => d.typeCode === "student_cert" && d.grantsWork
+      && d.status === "present" && (!d.expiresAt || d.expiresAt >= today) && (!d.validFrom || d.validFrom <= today));
     let startUnknown = false;
     for (const cid of oblCompanies) {
       const since = sinceOf(cid);
@@ -528,11 +535,16 @@ export function computeLegality(input: LegalityInput): LegalityResult {
       // ручний прапорець «подано» (facts) — без фірми, тож закриває обовʼязок лише основної фірми
       const manualSubmitted = cid === primaryCompany ? (input.facts?.notificationSubmittedAt ?? null) : null;
       const submittedAt = doc?.submittedAt ?? doc?.validFrom ?? manualSubmitted;
-      const satisfied = !!doc || !!manualSubmitted;
+      // зняття офісом (#74) — лише якщо документа немає: поданий документ лишається підставою
+      const skip = !doc && !manualSubmitted && docCode === "powiadomienie_ua"
+        ? (input.uaSkips ?? []).find(x => x.companyId == null || x.companyId === cid) ?? null : null;
+      const exempt = !doc && !manualSubmitted && !skip && studentExempt ? "student_stationary" : null;
+      const satisfied = !!doc || !!manualSubmitted || !!skip || !!exempt;
       const overdue = !satisfied && today > dueAt;
-      const late = satisfied && !!submittedAt && submittedAt > dueAt;
+      const late = (!!doc || !!manualSubmitted) && !!submittedAt && submittedAt > dueAt;
       const company = cid == null ? null : companyNameOf(cid);
-      obligations.push({ code: r.code, dueAt, overdue, satisfied, params: { docCode, days, submittedAt, hard, late, companyId: cid, company, since, employerSource: emp?.source ?? "profile", factoryId: emp?.factoryId ?? null, factory: emp?.factoryName ?? null } });
+      obligations.push({ code: r.code, dueAt, overdue, satisfied, params: { docCode, days, submittedAt, hard, late, companyId: cid, company, since, employerSource: emp?.source ?? "profile", factoryId: emp?.factoryId ?? null, factory: emp?.factoryName ?? null,
+        ...(skip ? { skipped: { reason: skip.reason, at: skip.at ?? null, adminId: skip.adminId ?? null, companyId: skip.companyId ?? null } } : {}), ...(exempt ? { exempt } : {}) } });
       if (overdue && !workOnOtherBasis) {
         if (hard) { work.status = "illegal"; flag({ code: "notification_overdue", axis: "work", severity: "block", params: { rule: r.code, dueAt, companyId: cid, company } }); }
         else flag({ code: "notification_overdue", axis: "work", severity: "warn", params: { rule: r.code, dueAt, companyId: cid, company } }, true);
