@@ -163,7 +163,7 @@ async function undoFiringEffects(w: Worker, adminId: number | null): Promise<Fir
     // «не приступив» скасувало задачі зголошення до ZUS — повернутим підписаним умовам вони потрібні знову
     if (resigned.length) await import("./hireRegistration").then(m => m.startHireRegistrationFlow(resigned, adminId)).catch(err => logger.warn({ err: String(err), workerId: w.id }, "hire registration after undo failed"));
   }
-  const open = await db.select().from(tasksTable).where(and(eq(tasksTable.workerId, w.id), inArray(tasksTable.source, ["auto:termination_zus", "auto:termination_doc"]), inArray(tasksTable.status, ["open", "in_progress", "review"])));
+  const open = await db.select().from(tasksTable).where(and(eq(tasksTable.workerId, w.id), inArray(tasksTable.source, ["auto:termination_zus", "auto:termination_doc", "auto:permit_end"]), inArray(tasksTable.status, ["open", "in_progress", "review"])));
   for (const t of open) {
     if (firedSince && t.createdAt < firedSince) continue;                       // задача старша за це звільнення
     if ((t.autoParams as { factoryEnd?: boolean } | null)?.factoryEnd) continue;    // вихід з однієї фабрики — окрема історія

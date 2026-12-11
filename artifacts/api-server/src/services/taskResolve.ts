@@ -87,6 +87,7 @@ export function defaultChecklist(rule: string, params: Record<string, unknown> |
     case "review_required": steps = [{ text: "Переглянути причини в легалізації" }, { text: "Виправити дані або документ" }, { text: "Перерахувати", auto: "recomputed" }]; break;
     case "candidate_stale": steps = [{ text: "Звʼязатись із кандидатом" }, { text: "Оновити етап або дату наступної дії" }]; break;
     case "termination_zus": steps = [{ text: "Подати ZUS ZWUA (Płatnik / PUE ZUS)" }, { text: "Внести підтвердження ZWUA в профіль", auto: "entered" }]; break;
+    case "permit_end": steps = [{ text: "Подати в уряд анулювання / зголошення про закінчення праці (praca.gov.pl або urząd)" }, { text: "Зберегти підтвердження подачі" }]; break;
     case "zcna_file": steps = [{ text: "Дочекатись підпису працівника" }, { text: "Подати ZUS ZCNA у Płatnik / PUE ZUS" }, { text: "Внести підтвердження ZCNA в профіль", auto: "entered" }]; break;
     case "contract_end": steps = [{ text: "Узгодити з фабрикою: людина лишається чи ні" }, { text: "Звільнити датою кінця умови АБО зробити аннекс на продовження (дії нижче)" }]; break;
     case "termination_doc": steps = [{ text: "Переглянути документ" }, { text: "Затвердити й надіслати працівнику (email / Telegram)", auto: "sent" }]; break;
@@ -327,6 +328,11 @@ export async function buildTaskResolution(task: Task): Promise<{ context: TaskCo
         actions.push({ code: "add_doc", label: `Внести ${ty.name}`, kind: "link", href: prof(`add-doc:${ty.id}`), primary: !d && c?.status === "signed" });
         actions.push({ code: "family", label: "Родина в профілі", kind: "link", href: prof("family") });
       }
+      break;
+    }
+    case "permit_end": {
+      const doc = await loadDoc(); ctx.document = doc?.ctx ?? null;
+      if (worker) actions.push({ code: "documents", label: "Документи в профілі", kind: "link", href: prof("docs") });
       break;
     }
     case "termination_zus": {

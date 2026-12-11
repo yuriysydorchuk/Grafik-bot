@@ -119,6 +119,7 @@ async function refreshFireDateDerived(worker: { id: number; fullName: string }, 
   try {
     const { refreshZwuaTasks } = await import("./terminationFlow");
     out.zwuaTasks = await refreshZwuaTasks(worker.id, date);
+    await (await import("./permitEnd")).refreshPermitEndTasks(worker.id, date);
   } catch (e) { logger.warn({ err: String(e), workerId: worker.id }, "fire date: zwua tasks refresh failed"); }
   try {
     const { refreshTerminationDocs } = await import("./contractEndDocs");
@@ -223,6 +224,8 @@ async function fireNotStarted(fired: Worker, fireDate: string, note: string, opt
       await startZwuaOnly(fired, fireDate, opts.adminId, [...new Set(open.map(r => r.companyId))]);
     }
   } catch (err) { logger.warn({ err: String(err), workerId: fired.id }, "not-started ZWUA check failed"); }
+  // oświadczenie / zezwolenie на людину, яка не приступила, — анулювати (niepodjęcie pracy)
+  import("./permitEnd").then(m => m.startPermitEndTasks(fired, fireDate, opts.adminId, { notStarted: true })).catch(err => logger.warn({ err: String(err), workerId: fired.id }, "not-started permit end tasks failed"));
 
   import("./tasks").then(m => m.workerTrigger("worker_fired", fired)).catch(() => {});
   import("./documentEvents").then(m => m.workerLegalityChanged(fired.id)).catch(() => {});

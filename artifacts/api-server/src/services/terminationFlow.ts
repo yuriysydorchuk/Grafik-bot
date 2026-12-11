@@ -129,6 +129,13 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
     }
   }
 
+  // 3) анулювати oświadczenie / zezwolenie na pracę в уряді — у кого воно є (services/permitEnd.ts, 08.12.2026)
+  try {
+    if (!(await stillFired())) return;
+    const { startPermitEndTasks } = await import("./permitEnd");
+    await startPermitEndTasks(worker, fireDate, actorAdminId);
+  } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id }, "permit end tasks failed"); }
+
   // 1) документи звільнення (рішення власника 10.09.2026: świadectwo pracy НЕ видаємо):
   //    zaświadczenie o zatrudnieniu на кожну умову + wypowiedzenie (від працівника), якщо
   //    звільнення раніше кінця умови — services/contractEndDocs.ts
@@ -179,6 +186,7 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
       .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
       .where(and(eq(contractsTable.workerId, worker.id), eq(contractsTable.factoryId, factoryId), eq(contractsTable.status, "signed"), sql`${contractsTable.data}->>'_endedAtFactory' = ${endDate}`));
     const { eventContractIds } = await import("./contractEndDocs");
+    const leftCompanyIds: number[] = []; // фірми, з якими людина після цього виходу більше не працює
     for (const companyId of new Set(ended.map(r => r.companyId).filter((x): x is number => x != null))) {
       // переведення на іншу фабрику ТІЄЇ Ж фірми (workerTransfer.ts): людина лишається в платника — ZWUA не потрібна,
       // хоча нова умова ще не підписана
@@ -190,6 +198,7 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
           or(isNull(contractsTable.dateFrom), lte(contractsTable.dateFrom, endDate)))); // умова, що почнеться пізніше, зараз не «чинна» — ZWUA потрібна
       const events = await eventContractIds(remaining.map(r => r.id));
       if (remaining.some(r => !events.has(r.id))) continue; // з цією фірмою ще працює — ZWUA не потрібна
+      leftCompanyIds.push(companyId);
       const zwuaKey = `zwua:${worker.id}:${companyId}`;
       const [exZ] = await db.select({ id: tasksTable.id }).from(tasksTable).where(and(eq(tasksTable.sourceKey, zwuaKey), inArray(tasksTable.status, OPEN_STATUSES)));
       if (exZ) continue;
@@ -202,6 +211,11 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
         checklist: normalizeChecklist([{ id: "", text: "Подати ZUS ZWUA (Płatnik / PUE ZUS)", done: false }, { id: "", text: "Внести підтвердження ZWUA в профіль", done: false, auto: "entered" }]),
       }, actorAdminId);
     }
+    // дозвіл на працю, виданий на фірму, з якої людина пішла, — анулювати (services/permitEnd.ts)
+    try {
+      const { startPermitEndTasks } = await import("./permitEnd");
+      await startPermitEndTasks(worker, endDate, actorAdminId, { companyIds: leftCompanyIds, factoryEnd: true });
+    } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id, factoryId }, "permit end tasks failed"); }
   }
   try {
     const { issueTerminationDocs } = await import("./contractEndDocs");

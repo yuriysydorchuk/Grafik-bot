@@ -55,6 +55,8 @@ export const AUTO_RULE_DEFS: AutoRuleDef[] = [
   // квоти доступності (services/availabilityQuotas.ts, #39): за два дні до тижня — графіковій список клітинок, де доступності менше за замовлення
   { code: "availability_gap", label: "Замовлення без доступності", description: "Фабрика з квотами доступності: на наступний тиждень є клітинки день×зміна, де працівників записалось менше, ніж замовлено — одна задача на фабрику графіковій зі списком «вільно N з M»; закривається сама, коли місця заповнені", leadDays: 2, enabledByDefault: true, scheduler: true },
   { code: "termination_zus", label: "Виреєструвати з ZUS (ZWUA)", description: "Після звільнення — 7 днів на ZWUA; закривається, коли документ ZUS ZWUA внесено в профіль", leadDays: 7, enabledByDefault: true },
+  // після звільнення: анулювати дозвіл на працю в уряді (services/permitEnd.ts, 08.12.2026)
+  { code: "permit_end", label: "Анулювати oświadczenie / zezwolenie після звільнення", description: "У звільненого (або того, хто пішов з фірми) є чинне oświadczenie o powierzeniu pracy чи zezwolenie na pracę typ A — задача на кожен такий документ у день звільнення; закривається вручну після подачі в уряд", leadDays: null, enabledByDefault: true },
   // SMS-кампанії (services/sms/automation.ts): групова задача на кампанію — подзвонити тим, хто відкрив сторінку, але в бот не зайшов
   { code: "sms_no_bot", label: "SMS: відкрили сторінку, не зайшли в бот", description: "Отримувачі SMS-кампанії відкрили персональну сторінку N+ днів тому і не зайшли в бот — список на обдзвон рекрутеру кампанії (вікно 7 днів)", leadDays: 2, enabledByDefault: true },
 ];
@@ -160,6 +162,13 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
         if (cos.length && !cos.includes(zp.companyId)) continue;
       }
       out.push({ sourceKey: t.sourceKey!, rule: "termination_zus", title: t.title, priority: t.priority as TaskPriority, dueAt: dateStr(t.dueAt), workerId: t.workerId, factoryId: t.factoryId, autoParams: (t.autoParams ?? {}) as Record<string, unknown>, assign: { factoryId: null } });
+    }
+  }
+  // 12a. Анулювання дозволу на працю: задача живе, поки документ є в профілі; закриває її офіс вручну
+  if (on("permit_end")) {
+    const { openPermitEndTasksStillPending } = await import("./permitEnd");
+    for (const t of await openPermitEndTasksStillPending()) {
+      out.push({ sourceKey: t.sourceKey!, rule: "permit_end", title: t.title, priority: diffDays(dateStr(t.dueAt) ?? today, today) < 0 ? "urgent" : (t.priority as TaskPriority), dueAt: dateStr(t.dueAt), workerId: t.workerId, factoryId: t.factoryId, documentId: t.documentId, autoParams: (t.autoParams ?? {}) as Record<string, unknown>, assign: { factoryId: null } });
     }
   }
   // 12. Документ звільнення: задача живе, поки пакет не надіслано/підписано (інакше auto_resolved)
