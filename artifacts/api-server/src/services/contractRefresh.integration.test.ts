@@ -12,7 +12,7 @@ import {
 import { signatureEventsTable, workerFactoryPositionsTable } from "@workspace/db";
 import { ensureUploadDirs, UPLOADS_ROOT } from "../lib/uploads.ts";
 import {
-  closeBrowser, generateContract, applyWorkerSignature, refreshContractOfficialData, undoContractDataRefresh, updateContractDates,
+  closeBrowser, generateContract, applyWorkerSignature, refreshContractOfficialData, undoContractDataRefresh, updateContractDates, finalizeContractSignature, revokeCompanySignature,
   ContractRefreshError, DATA_OFFICIAL_REFRESHED,
 } from "./contracts.ts";
 
@@ -191,4 +191,37 @@ test("дата укладення: до підпису фірми править
   await assert.rejects(updateContractDates(c.id, null, null, "2025-12-10"), /Зняти підпис фірми/);
   await updateContractDates(c.id, null, "2026-05-31");
   assert.equal((await dataOf(c.id))["Data zawarcia umowy"], "2025-12-20");
+});
+
+test("зняття підпису фірми не переписує дат у тексті: після звільнення в базі дата звільнення, у документі — погоджена", opts, async () => {
+  const { c } = await seed();
+  await applyWorkerSignature(c.id, PNG_SIG);
+  await finalizeContractSignature(c.id, null);
+  // звільнення закрило умову раніше (fireWorker: _closedByFire) — колонка бази міняється, текст підписаної — ні
+  await db.update(contractsTable).set({ dateTo: "2026-02-15" }).where(eq(contractsTable.id, c.id));
+  await revokeCompanySignature(c.id, null);
+  const [after] = await db.select().from(contractsTable).where(eq(contractsTable.id, c.id));
+  assert.equal(after!.status, "worker_signed");
+  assert.equal(String(after!.dateTo), "2026-02-15", "дата звільнення в базі лишається");
+  assert.equal((after!.data as Record<string, string>)["Data zakończenia pracy"], "2026-04-30", "у документі — дата, з якою підписували");
+  // дата укладення в тому ж режимі — межа за початком праці з документа, дати кінця теж не чіпає
+  await updateContractDates(c.id, null, null, "2025-12-30", { keepDocumentDates: true });
+  const d = await dataOf(c.id);
+  assert.equal(d["Data zawarcia umowy"], "2025-12-30"); assert.equal(d["Data zakończenia pracy"], "2026-04-30");
+  // звільнення ДО початку умови: у базі кінець раніше за початок — зняття підпису все одно проходить
+  await finalizeContractSignature(c.id, null);
+  await db.update(contractsTable).set({ dateTo: "2025-12-31" }).where(eq(contractsTable.id, c.id));
+  await revokeCompanySignature(c.id, null);
+  const d2 = await dataOf(c.id);
+  assert.equal(d2["Data zakończenia pracy"], "2026-04-30");
+});
+
+test("актуалізація прибирає кінцеву крапку в перекладі обовʼязків (крапку ставить шаблон)", opts, async () => {
+  const { fa, pos, c } = await seed();
+  await fillOfficial(fa.id, pos.id);
+  await refreshContractOfficialData(c.id);
+  const [cur] = await db.select().from(contractsTable).where(eq(contractsTable.id, c.id));
+  await db.update(contractsTable).set({ data: { ...(cur!.data as Record<string, string>), "Czynności język:en": "picking goods." } }).where(eq(contractsTable.id, c.id));
+  const r = await refreshContractOfficialData(c.id);
+  assert.deepEqual(r.changes.map(ch => [ch.key, ch.to]), [["Czynności język:en", "picking goods"]]);
 });

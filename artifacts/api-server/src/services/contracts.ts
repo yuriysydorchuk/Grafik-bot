@@ -174,7 +174,8 @@ export async function addTranslatedValues(data: Record<string, string>, bodies: 
   for (const [full, { key, lang }] of wanted) {
     const src = data[key];
     if (!src || out[full] !== undefined) continue;
-    try { out[full] = await translateText(src, lang as "en" | "es" | "ru" | "uk"); }
+    // крапку після обовʼязків ставить шаблон — автопереклад з крапкою давав «товаров..» (15.12.2026)
+    try { const tr = await translateText(src, lang as "en" | "es" | "ru" | "uk"); out[full] = key === "Czynności" ? trimEndDot(tr) : tr; }
     catch (e) { logger.warn({ err: String(e), key, lang }, "język: placeholder translation failed, polish value used"); }
   }
   return out;
@@ -695,7 +696,10 @@ export async function generateContract(opts: {
 // dateFrom може бути null (лише «до», напр. закриття умови датою звільнення) — тоді «від» не чіпається.
 /** concludedAt — нова «Data zawarcia umowy» (15.12.2026, рішення власника): до підпису фірми її можна змінити, але не пізніше
  *  за початок праці й не в майбутньому; підписаний працівником файл перерендерюється з тим самим підписом, як і дати. */
-export async function updateContractDates(contractId: number, dateFrom: string | null, dateTo?: string | null, concludedAt?: string | null): Promise<Contract> {
+/** keepDocumentDates — перерендер БЕЗ зміни дат у тексті: у документ ідуть дати, які вже в ньому стоять (contracts.data),
+ *  а не колонки бази. Колонки після звільнення закриті датою звільнення (`_closedByFire`), а підписаний текст лишається
+ *  з погодженою датою кінця — «Зняти підпис фірми» й актуалізація не мають її переписувати (інцидент 15.12.2026, умова 1448). */
+export async function updateContractDates(contractId: number, dateFrom: string | null, dateTo?: string | null, concludedAt?: string | null, opts: { keepDocumentDates?: boolean } = {}): Promise<Contract> {
   const [contract] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!contract) throw new Error("Пакет не знайдено");
   const DEAD = new Set(["declined", "cancelled", "superseded", "expired"]);
@@ -703,7 +707,12 @@ export async function updateContractDates(contractId: number, dateFrom: string |
   const from = dateFrom ?? (contract.dateFrom ? String(contract.dateFrom) : null);
   const to = dateTo ?? (contract.dateTo ? String(contract.dateTo) : null); // PATCH лише з «від» не стирає «до»
   // одрук у даті (інцидент 26.10.2026: умова «закінчилась» раніше, ніж почалась) — не пропускати
-  if (from && to && to < from) throw new Error(`Дата кінця (${to}) раніше за дату початку (${from})`);
+  const keepDoc = !!opts.keepDocumentDates && contract.status !== "draft";
+  // у режимі keepDocumentDates дати бази не пишуться в документ: звільнення ДО початку умови лишає в базі кінець раніше
+  // за початок — це не одрук, і зняття підпису фірми не має на ньому падати (ревʼю agy 15.12.2026)
+  if (!keepDoc && from && to && to < from) throw new Error(`Дата кінця (${to}) раніше за дату початку (${from})`);
+  // початок праці, як він стоїть у документі (для меж дати укладення в режимі keepDocumentDates)
+  const docFrom = keepDoc ? ((contract.data as Record<string, string> | null)?.["Data rozpoczęcia pracy"] || from) : from;
 
   if (concludedAt != null) {
     const real = /^\d{4}-\d{2}-\d{2}$/.test(concludedAt) && new Date(`${concludedAt}T00:00:00Z`).toISOString().slice(0, 10) === concludedAt;
@@ -712,7 +721,7 @@ export async function updateContractDates(contractId: number, dateFrom: string |
     if (contract.status === "signed" && concludedAt !== (contract.data as Record<string, string> | null)?.["Data zawarcia umowy"]) {
       throw new Error("Умова підписана обома сторонами — дату укладення можна змінити лише після «Зняти підпис фірми»");
     }
-    if (from && concludedAt > from) throw new Error(`Дата укладення (${concludedAt}) пізніша за дату початку праці (${from})`);
+    if (docFrom && concludedAt > docFrom) throw new Error(`Дата укладення (${concludedAt}) пізніша за дату початку праці (${docFrom})`);
     if (concludedAt > warsawDateStr()) throw new Error("Дата укладення не може бути в майбутньому");
   }
   const concludedMarker = concludedAt ?? (typeof (contract.data as Record<string, unknown> | null)?.[DATA_CONCLUDED] === "string"
@@ -735,7 +744,8 @@ export async function updateContractDates(contractId: number, dateFrom: string |
   // дата укладення: вписана офісом зберігається й у перерахованій чернетці; пізніша за новий початок — підтягується до нього (#80)
   const data: Record<string, string> = keepConcluded(contract.status === "draft"
     ? { ...(await buildContractData(contract.workerId, contract.factoryId, { dateFrom: from, dateTo }, contract.contractRateBrutto, contract.companyId ?? null)), [DATA_LANG]: lang }
-    : { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" }, concludedMarker, from);
+    : keepDoc ? { ...(contract.data as Record<string, string>) }
+    : { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" }, concludedMarker, docFrom);
   const workerSigned = contract.status === "worker_signed" && !!contract.workerSignaturePath;
   const workerSignatureDataUrl = workerSigned
     ? `data:image/png;base64,${(await fs.promises.readFile(path.join(UPLOADS_ROOT, contract.workerSignaturePath!))).toString("base64")}` : undefined;
@@ -859,6 +869,8 @@ async function refreshContractOfficialDataLocked(contractId: number, opts: { pos
   for (const [k, v] of Object.entries(fresh)) if (k.startsWith("Czynności język:") && v) next[k] = v;
   const bodies = files.map(f => bodyOf(f.templateId!));
   const merged = await addTranslatedValues(next, bodies);
+  // переклади обовʼязків без кінцевої крапки (її ставить шаблон): старі «товаров.» → «товаров..» у документі виправляються
+  for (const k of Object.keys(merged)) if (k.startsWith("Czynności język:") && merged[k]) merged[k] = trimEndDot(merged[k]!);
   // переклад був, а новий не вийшов (збій перекладача) — не міняємо перекладений текст на польський мовчки
   const { translateConfigured } = await import("./docTranslate");
   const lostTr = Object.keys(old).filter(k => isOfficialKey(k) && k.includes(" język:") && old[k] && !merged[k]);
@@ -1206,8 +1218,9 @@ async function revokeCompanySignatureLocked(contractId: number, adminId: number 
   }).where(and(eq(contractsTable.id, contractId), eq(contractsTable.status, "signed"))).returning({ id: contractsTable.id });
   if (!moved) throw new Error("Умову щойно змінили — оновіть сторінку");
   try {
-    // ті самі дати → перерендер превʼю й підписаних файлів з підписом працівника, без печатки фірми
-    await updateContractDates(contractId, null, null);
+    // перерендер превʼю й підписаних файлів з підписом працівника, без печатки фірми — з ТИМИ САМИМИ датами, що в
+    // документі (не з колонок бази: після звільнення там дата звільнення, а підписано було з погодженою датою кінця)
+    await updateContractDates(contractId, null, null, null, { keepDocumentDates: true });
   } catch (err) {
     // файли з печаткою ще на місці — повертаємо статус, щоб умова не лишилась «підписана працівником» з печаткою у
     // файлі. Лише якщо умова досі в тому стані, який лишили ми: паралельне «Підписати заново» чи підпис фірми
