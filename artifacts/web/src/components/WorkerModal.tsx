@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import { post, patch, type Worker, type Factory, type Company } from "../lib/api";
 import { Button, Input, Select, Label, Modal } from "./ui";
 import { useT } from "../lib/i18n";
-import { NATIONALITIES } from "../lib/nationality";
+import { CountrySelect } from "../lib/nationality";
+import { countryToCatalog } from "../lib/countries";
 import { useMe } from "../lib/hooks";
 import { can } from "../lib/roles";
 import { ProfileChangeModal, CHANGE_FIELD_LABEL } from "./ProfileChangeModal";
@@ -47,7 +48,9 @@ export function WorkerModal({ worker, factories, companies, isOwner, onClose, on
   // вирішує режим людини помісячно саме за цією датою
   const [selfSince, setSelfSince] = useState(worker?.selfTransportSince ?? "");
   const selfToggled = !!worker?.selfTransport !== selfTransport;
-  const [nationality, setNationality] = useState(worker?.nationality ?? "");
+  // країна громадянства (#85); профіль, де стоїть лише регіон, лишає його, поки країну не обрали
+  const [country, setCountry] = useState(worker?.nationalityCountry ?? "");
+  const [regionKept, setRegionKept] = useState(worker?.nationality ?? "");
   // порожня ставка = NULL («авто» за правилами фабрики: пара посади → базова
   // пара фабрики); явне очищення поля знімає профільний override
   const finance = isOwner
@@ -63,7 +66,8 @@ export function WorkerModal({ worker, factories, companies, isOwner, onClose, on
     fullName, factoryId: factoryId ? Number(factoryId) : null, companyId: companyId ? Number(companyId) : null,
     positionId: positionId ? Number(positionId) : null, gender: gender || null, fixedShift: fixedShift || null, fixedShiftAlt: fixedShift && fixedShiftAlt !== fixedShift ? fixedShiftAlt || null : null,
     telegramId, workerCode: workerCode.trim() || null, language: language || null, selfTransport,
-    selfTransportSince: selfSince || null, nationality: nationality || null,
+    selfTransportSince: selfSince || null,
+    ...(country ? { nationality: countryToCatalog(country), nationalityCountry: country } : { nationality: regionKept || null, ...(regionKept ? {} : { nationalityCountry: null }) }),
     gratyfikantName: gratyfikantName.trim() || null, pesel: pesel.trim() || null,
     middleName: middleName.trim() || null, ...finance,
   };
@@ -210,10 +214,8 @@ export function WorkerModal({ worker, factories, companies, isOwner, onClose, on
           </div>
         </div>
         <div><Label>{t("Національність")}</Label>
-          <Select value={nationality} onChange={e => setNationality(e.target.value)}>
-            <option value="">{t("— не вказано —")}</option>
-            {NATIONALITIES.map(n => <option key={n.value} value={n.value}>{n.flag} {t(n.label)}</option>)}
-          </Select>
+          <CountrySelect value={country} region={regionKept || null} onChange={c => { setCountry(c); if (!c) setRegionKept(""); }}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition-colors hover:border-slate-400 focus:border-red-500 focus:ring-2 focus:ring-red-100" />
         </div>
         <div><Label>{t("Telegram ID (необов'язково)")}</Label><Input value={telegramId} onChange={e => setTelegramId(e.target.value)} /></div>
         <div className="rounded-xl border border-slate-200 p-3">

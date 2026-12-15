@@ -242,7 +242,7 @@ export default function Workers() {
                   <td className="px-4 py-2.5 font-medium">
                     <Link href={`/workers/${w.id}`} className="text-red-700 underline-offset-2 hover:underline">{w.fullName}</Link>
                     {w.gender && <span className={`ml-1.5 font-semibold ${genderClass(w.gender)}`} title={w.gender === "male" ? t("Чоловік") : t("Жінка")}>{genderIcon(w.gender)}</span>}
-                    <NatFlag value={w.nationality} className="ml-1.5 cursor-default" />
+                    <NatFlag value={w.nationality} country={w.nationalityCountry} className="ml-1.5 cursor-default" />
                     {(mode === "all" || mode === "active") && !w.isActive && <span className="ml-1.5 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">{t("звільнений")}</span>}
                     {mode === "active" && !!w.doNotHire && <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">{t("чорний список")}</span>}
                   </td>

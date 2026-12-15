@@ -30,6 +30,7 @@ import { factoryInScope } from "../lib/scope";
 import { KSIEG_STD_BRUTTO } from "../services/svodni";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, sniffDocMime, compressUploadImage } from "../lib/uploads";
 import { processPassport, passportOcrConfigured, mrzNationalityToCatalog, trustedPassportDraft, type PassportDraft, type MrzResult } from "../services/docai";
+import { canonicalCountry } from "../lib/countries";
 import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractOfficial, officialGapsFor, extractPlaceholderKeys, CONTRACT_GAP_PLACEHOLDERS, sendContractForSignature, EVENT_KINDS, asLang } from "../services/contracts";
 import { ensureDocumentType } from "../services/workerDocuments";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
@@ -167,11 +168,17 @@ async function syncProfileFromQuestionnaire(
   changed: Set<string> = new Set(),
 ): Promise<void> {
   try {
-    const [w] = await db.select({ nationality: workersTable.nationality, gender: workersTable.gender, birthDate: workersTable.birthDate }).from(workersTable).where(eq(workersTable.id, workerId));
+    const [w] = await db.select({ nationality: workersTable.nationality, nationalityCountry: workersTable.nationalityCountry, gender: workersTable.gender, birthDate: workersTable.birthDate }).from(workersTable).where(eq(workersTable.id, workerId));
     if (!w) return;
     const patch: Record<string, unknown> = {};
     const nat = mrzNationalityToCatalog(src.citizenship);
     if (nat && (!w.nationality || changed.has("citizenship")) && nat !== w.nationality) patch.nationality = nat;
+    // країна громадянства в профілі (#85) — за тим самим правилом і лише коли вона з регіону, що стоїть у профілі
+    const country = canonicalCountry(src.citizenship);
+    if (country && nat === (patch.nationality ?? w.nationality) && (!w.nationalityCountry || changed.has("citizenship")) && country !== w.nationalityCountry) patch.nationalityCountry = country;
+    else if (patch.nationality && w.nationalityCountry && country !== w.nationalityCountry) patch.nationalityCountry = null; // регіон змінився, а країни з анкети не розпізнано
+    // інший регіон — ручне підтвердження старого громадянства втрачає сенс, як і при зміні в профілі (движок звірить документи заново)
+    if (patch.nationality) { patch.nationalityVerifiedAt = null; patch.nationalityVerifiedBy = null; }
     const gender = src.sex === "M" ? "male" : src.sex === "F" ? "female" : null;
     if (gender && (!w.gender || changed.has("sex")) && gender !== w.gender) patch.gender = gender;
     if (src.birthDate && /^\d{4}-\d{2}-\d{2}$/.test(src.birthDate) && !w.birthDate) patch.birthDate = src.birthDate;

@@ -80,7 +80,7 @@ export function parseExportFilters(q: Record<string, unknown>): ExportFilters {
 export interface ExportDoc { id: number; typeId: number | null; typeName: string; code: string | null; title: string; number: string | null; status: string; issuedAt: string | null; expiresAt: string | null; hasFile: boolean; employerCompanyId: number | null }
 export interface ExportRow {
   id: number; fullName: string; firstName: string | null; middleName: string | null; lastName: string | null; gratyfikantName: string | null;
-  code: string | null; gender: string | null; birthDate: string | null; nationality: string | null; pesel: string | null; language: string | null;
+  code: string | null; gender: string | null; birthDate: string | null; nationality: string | null; nationalityCountry: string | null; pesel: string | null; language: string | null;
   telegram: boolean; status: "active" | "fired" | "blacklist"; firedAt: string | null; firstWorkDate: string | null; employmentStartDate: string | null; createdAt: string | null;
   doNotHireReason: string | null; terminationDate: string | null;
   companyId: number | null; companyName: string | null; factoryId: number | null; factoryName: string | null; city: string | null; factoryCompanyName: string | null;
@@ -215,7 +215,7 @@ export async function loadExportRows(f: ExportFilters, scope: AdminScope | null 
     const extraIds = own ? ownExtras.map(e => e.factoryId) : firmFacIds.slice(1);
     const row: ExportRow = {
       id: w.id, fullName: w.fullName, firstName: w.firstName, middleName: w.middleName, lastName: w.lastName, gratyfikantName: w.gratyfikantName,
-      code: w.workerCode, gender: w.gender, birthDate: bd, nationality: w.nationality, pesel: w.pesel ?? null, language: w.language,
+      code: w.workerCode, gender: w.gender, birthDate: bd, nationality: w.nationality, nationalityCountry: w.nationalityCountry ?? null, pesel: w.pesel ?? null, language: w.language,
       telegram: !!w.telegramId, status, firedAt: dstr(w.firedAt), firstWorkDate: dstr(w.firstWorkDate), employmentStartDate: dstr(w.employmentStartDate), createdAt: dstr(w.createdAt),
       doNotHireReason: w.doNotHireReason, terminationDate: dstr(w.terminationDate),
       companyId: coId, companyName: coId != null ? coById.get(coId)?.name ?? null : null,
@@ -301,8 +301,9 @@ const GENDER_PL = (g: string | null) => g === "male" ? "Mężczyzna" : g === "fe
 // інакше код каталогу національності, якщо він однозначно = одна країна (ukraine → Ukraina; регіони — порожньо).
 const regionCountry = new Map<string, string | null>();
 for (const [name, region] of Object.values(COUNTRIES)) regionCountry.set(region, regionCountry.has(region) && regionCountry.get(region) !== name ? null : name);
-export function citizenshipPl(q: { citizenship: string | null } | null, nationality: string | null): string {
-  const raw = q?.citizenship?.trim() || (nationality ? regionCountry.get(nationality) ?? "" : "");
+export function citizenshipPl(q: { citizenship: string | null } | null, nationality: string | null, country: string | null = null): string {
+  // анкета (паспорт) → країна з профілю (#85) → регіон з єдиною країною
+  const raw = q?.citizenship?.trim() || country?.trim() || (nationality ? regionCountry.get(nationality) ?? "" : "");
   if (!raw) return "";
   const v = citizenshipZus(raw);
   return v === raw && !/skie$|ckie$/.test(v) ? "" : v.replace(/^./, c => c.toUpperCase()); // невідома назва — не вигадуємо
@@ -337,7 +338,7 @@ export const WORKER_FIELDS: ExportField[] = [
   F("gender", "Płeć", "Стать", "base", "enum", 11, r => r.gender, [["male", "Mężczyzna"], ["female", "Kobieta"]]),
   F("birthDate", "Data urodzenia", "Дата народження", "base", "date", 13, r => r.birthDate),
   F("age", "Wiek", "Вік (років)", "base", "number", 6, r => r.birthDate ? Math.floor((Date.parse(warsawDateStr()) - Date.parse(r.birthDate)) / (365.25 * 86400000)) : null),
-  F("citizenship", "Obywatelstwo", "Громадянство (ZUS)", "base", "text", 16, r => citizenshipPl(r.q, r.nationality)),
+  F("citizenship", "Obywatelstwo", "Громадянство (ZUS)", "base", "text", 16, r => citizenshipPl(r.q, r.nationality, r.nationalityCountry)),
   F("nationality", "Narodowość (katalog)", "Національність (каталог)", "base", "enum", 14, r => r.nationality, NAT_OPTS),
   F("pesel", "PESEL", "PESEL", "base", "text", 13, r => r.pesel),
   F("telegram", "Telegram", "Підключений до бота", "base", "bool", 9, r => r.telegram),
@@ -610,7 +611,7 @@ export function gratyfikantRecord(r: ExportRow): string[] {
     gratName(r), r.factoryName ?? "", r.umowa?.dateFrom ?? "", r.umowa?.dateTo ?? "", "Zlecenie",
     r.stud26 ? "Tak" : "Nie", r.umowa?.signedAt ?? r.umowa?.dateFrom ?? "", "Dodać do Gratyfikanta",
     n.first, r.middleName ?? "", n.last, GENDER_PL(r.gender) || (q?.sex === "M" ? "Mężczyzna" : q?.sex === "F" ? "Kobieta" : ""), r.birthDate ?? "",
-    citizenshipPl(q, r.nationality),
+    citizenshipPl(q, r.nationality, r.nationalityCountry),
     q?.nfzBranch ?? "", q?.taxOffice ?? "", bank, q?.phone ?? "", q?.email ?? "",
     r.pesel ?? "", q?.seriaINumerDowodu ?? "", "", "",
     r.passport?.number ?? "", r.passport?.issuedAt ?? "", r.passport?.expiresAt ?? "",

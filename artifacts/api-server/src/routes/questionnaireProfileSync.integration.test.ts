@@ -58,3 +58,51 @@ test("PUT questionnaire: citizenship P0L (OCR) → nationality poland, sex M →
   assert.equal(after6?.firstName, "Taras"); assert.equal(after6?.lastName, "Kowalenko");
   assert.equal(after6?.middleName, null, "друге ім'я очистити можна");
 });
+
+// #85 (15.12.2026): у профілі — країна громадянства; регіон для правил легальності виводиться з неї
+test("#85: країна громадянства — PATCH профілю задає й регіон; зміна регіону знімає чужу країну; анкета підтягує країну", opts, async () => {
+  const owner = await seedAdmin({ role: "owner" });
+  const [w] = await db.insert(workersTable).values({ fullName: "Moyo Tendai", isActive: true, nationality: "africa" }).returning();
+  const patch = (body: object) => request(app).patch(`/api/workers/${w!.id}`).set("Cookie", owner.cookie).set(H).send(body);
+  const row = async () => (await db.select({ n: workersTable.nationality, c: workersTable.nationalityCountry, v: workersTable.nationalityVerifiedAt }).from(workersTable).where(eq(workersTable.id, w!.id)))[0]!;
+
+  assert.equal((await patch({ nationalityCountry: "Atlantyda" })).status, 400, "країна — лише з каталогу");
+  assert.equal((await patch({ nationalityCountry: "zimbabwe" })).status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c }, { n: "africa", c: "Zimbabwe" }, "точна назва з каталогу, регіон той самий");
+
+  // країна з іншого регіону міняє регіон і знімає ручне підтвердження громадянства
+  await db.update(workersTable).set({ nationalityVerifiedAt: new Date(), nationalityVerifiedBy: owner.id }).where(eq(workersTable.id, w!.id));
+  assert.equal((await patch({ nationalityCountry: "Nigeria" })).status, 200);
+  assert.ok((await row()).v, "та сама Африка — підтвердження лишається");
+  assert.equal((await patch({ nationalityCountry: "Kolumbia" })).status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c, v: (await row()).v }, { n: "latin_america", c: "Kolumbia", v: null });
+
+  // старий шлях «лише регіон»: інший регіон знімає країну, регіон з однією країною — підставляє її
+  assert.equal((await patch({ nationality: "south_asia" })).status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c }, { n: "south_asia", c: null });
+  assert.equal((await patch({ nationality: "ukraine" })).status, 200);
+  assert.equal((await row()).c, "Ukraina");
+  assert.equal((await patch({ nationality: null, nationalityCountry: null })).status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c }, { n: null, c: null });
+
+  // анкета: громадянство з паспорта (код MRZ) → країна й регіон у порожній профіль
+  const q = await request(app).put(`/api/workers/${w!.id}/questionnaire`).set("Cookie", owner.cookie).set(H).send({ citizenship: "NPL" });
+  assert.equal(q.status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c }, { n: "south_asia", c: "Nepal" });
+  const prof = await request(app).get(`/api/workers/${w!.id}`).set("Cookie", owner.cookie);
+  assert.equal(prof.body.nationalityCountry, "Nepal");
+
+  // ревʼю 15.12: той самий регіон старим шляхом пише й країну — пара не розʼїжджається при одночасній правці
+  assert.equal((await patch({ nationality: "south_asia" })).status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c }, { n: "south_asia", c: "Nepal" });
+  // анкета міняє регіон — ручне підтвердження старого громадянства знімається
+  await db.update(workersTable).set({ nationalityVerifiedAt: new Date(), nationalityVerifiedBy: owner.id }).where(eq(workersTable.id, w!.id));
+  assert.equal((await request(app).put(`/api/workers/${w!.id}/questionnaire`).set("Cookie", owner.cookie).set(H).send({ citizenship: "COL" })).status, 200);
+  assert.deepEqual({ n: (await row()).n, c: (await row()).c, v: (await row()).v }, { n: "latin_america", c: "Kolumbia", v: null });
+  // створення профілю з невідомою країною — відмова, а не тиха підстановка
+  const bad = await request(app).post("/api/workers").set("Cookie", owner.cookie).set(H).send({ fullName: "Test Worker", nationality: "poland", nationalityCountry: "Atlantyda" });
+  assert.equal(bad.status, 400, bad.text);
+  const good = await request(app).post("/api/workers").set("Cookie", owner.cookie).set(H).send({ fullName: "Test Workerowa", nationalityCountry: "Polska" });
+  assert.equal(good.status, 200, good.text);
+  assert.deepEqual([good.body.nationality, good.body.nationalityCountry], ["poland", "Polska"]);
+});

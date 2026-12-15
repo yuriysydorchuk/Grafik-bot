@@ -60,6 +60,15 @@ export const COUNTRIES: Record<string, [string, Region]> = {
   KHM: ["Kambodża", "other"], LAO: ["Laos", "other"], SGP: ["Singapur", "other"], TWN: ["Tajwan", "other"], HKG: ["Hongkong", "other"],
   SAU: ["Arabia Saudyjska", "other"], ARE: ["Zjednoczone Emiraty Arabskie", "other"], KWT: ["Kuwejt", "other"], QAT: ["Katar", "other"],
   YEM: ["Jemen", "other"], PSE: ["Palestyna", "other"], AND: ["Andora", "eu_other"], MCO: ["Monako", "other"], SMR: ["San Marino", "other"], VAT: ["Watykan", "other"],
+  // Доповнення до повного списку держав (#85, 15.12.2026): громадянство в профілі — країна, не регіон
+  GNB: ["Gwinea Bissau", "africa"], COM: ["Komory", "africa"], STP: ["Wyspy Świętego Tomasza i Książęca", "africa"], SYC: ["Seszele", "africa"],
+  BHS: ["Bahamy", "latin_america"], BRB: ["Barbados", "latin_america"], BLZ: ["Belize", "latin_america"], ATG: ["Antigua i Barbuda", "latin_america"],
+  DMA: ["Dominika", "latin_america"], GRD: ["Grenada", "latin_america"], KNA: ["Saint Kitts i Nevis", "latin_america"], LCA: ["Saint Lucia", "latin_america"],
+  VCT: ["Saint Vincent i Grenadyny", "latin_america"], MDV: ["Malediwy", "south_asia"],
+  PRK: ["Korea Północna", "other"], BHR: ["Bahrajn", "other"], OMN: ["Oman", "other"], BRN: ["Brunei", "other"], TLS: ["Timor Wschodni", "other"],
+  FJI: ["Fidżi", "other"], PNG: ["Papua-Nowa Gwinea", "other"], WSM: ["Samoa", "other"], TON: ["Tonga", "other"], VUT: ["Vanuatu", "other"],
+  SLB: ["Wyspy Salomona", "other"], KIR: ["Kiribati", "other"], FSM: ["Mikronezja", "other"], MHL: ["Wyspy Marshalla", "other"], PLW: ["Palau", "other"],
+  NRU: ["Nauru", "other"], TUV: ["Tuvalu", "other"],
 };
 
 const NAME_TO_CODE = new Map<string, string>(Object.entries(COUNTRIES).map(([code, [name]]) => [name.toLowerCase(), code]));
@@ -83,6 +92,29 @@ export function countryToCatalog(raw: string | null | undefined): Region | null 
   const code = /^[A-Za-z0-9<]{1,3}$/.test(s) ? normalizeMrzCountry(s) : (NAME_TO_CODE.get(s.toLowerCase()) ?? null);
   return code && COUNTRIES[code] ? COUNTRIES[code][1] : null;
 }
+
+// Код ISO alpha-2 за кодом MRZ — для прапорця й назви країни мовою інтерфейсу (Intl.DisplayNames), #85
+const A2 = "UKR:UA,BLR:BY,POL:PL,MDA:MD,ROU:RO,ROM:RO,GEO:GE,AZE:AZ,TUR:TR,KAZ:KZ,UZB:UZ,KGZ:KG,TJK:TJ,TKM:TM,IND:IN,NPL:NP,BGD:BD,PAK:PK,LKA:LK,BTN:BT,"
+  + "D:DE,DEU:DE,LTU:LT,LVA:LV,EST:EE,CZE:CZ,SVK:SK,HUN:HU,BGR:BG,HRV:HR,SVN:SI,ITA:IT,ESP:ES,PRT:PT,FRA:FR,NLD:NL,BEL:BE,LUX:LU,AUT:AT,IRL:IE,GRC:GR,CYP:CY,"
+  + "MLT:MT,SWE:SE,FIN:FI,DNK:DK,NOR:NO,ISL:IS,LIE:LI,CHE:CH,GBR:GB,GBD:GB,GBN:GB,GBO:GB,GBS:GB,SRB:RS,BIH:BA,MKD:MK,ALB:AL,MNE:ME,RKS:XK,XKX:XK,RUS:RU,ARM:AM,"
+  + "NGA:NG,GHA:GH,KEN:KE,ZWE:ZW,ZAF:ZA,CMR:CM,EGY:EG,MAR:MA,TUN:TN,DZA:DZ,ETH:ET,UGA:UG,TZA:TZ,SEN:SN,CIV:CI,COD:CD,COG:CG,AGO:AO,MOZ:MZ,ZMB:ZM,RWA:RW,BDI:BI,"
+  + "SDN:SD,GIN:GN,MLI:ML,GMB:GM,MWI:MW,SSD:SS,SOM:SO,ERI:ER,DJI:DJ,LBY:LY,NAM:NA,BWA:BW,LSO:LS,SWZ:SZ,NER:NE,TCD:TD,BFA:BF,TGO:TG,BEN:BJ,SLE:SL,LBR:LR,MDG:MG,"
+  + "MUS:MU,GAB:GA,GNQ:GQ,CAF:CF,MRT:MR,CPV:CV,COL:CO,VEN:VE,PER:PE,ARG:AR,BRA:BR,MEX:MX,CUB:CU,ECU:EC,BOL:BO,CHL:CL,PRY:PY,URY:UY,DOM:DO,GTM:GT,HND:HN,SLV:SV,"
+  + "NIC:NI,CRI:CR,PAN:PA,HTI:HT,JAM:JM,TTO:TT,GUY:GY,SUR:SR,PHL:PH,VNM:VN,IDN:ID,THA:TH,MMR:MM,MYS:MY,CHN:CN,MNG:MN,KOR:KR,JPN:JP,IRN:IR,IRQ:IQ,SYR:SY,AFG:AF,"
+  + "ISR:IL,JOR:JO,LBN:LB,USA:US,CAN:CA,AUS:AU,NZL:NZ,KHM:KH,LAO:LA,SGP:SG,TWN:TW,HKG:HK,SAU:SA,ARE:AE,KWT:KW,QAT:QA,YEM:YE,PSE:PS,AND:AD,MCO:MC,SMR:SM,VAT:VA,"
+  + "GNB:GW,COM:KM,STP:ST,SYC:SC,BHS:BS,BRB:BB,BLZ:BZ,ATG:AG,DMA:DM,GRD:GD,KNA:KN,LCA:LC,VCT:VC,MDV:MV,PRK:KP,BHR:BH,OMN:OM,BRN:BN,TLS:TL,FJI:FJ,PNG:PG,WSM:WS,"
+  + "TON:TO,VUT:VU,SLB:SB,KIR:KI,FSM:FM,MHL:MH,PLW:PW,NRU:NR,TUV:TV";
+const CODE_A2 = new Map<string, string>(A2.split(",").map(p => p.split(":") as [string, string]));
+/** Польська назва країни (або код MRZ) → ISO alpha-2 («Zimbabwe» → «ZW»); невідоме → null */
+export function countryA2(raw: string | null | undefined): string | null {
+  const code = NAME_TO_CODE.get(canonicalCountry(raw).toLowerCase());
+  return (code && CODE_A2.get(code)) ?? null;
+}
+/** Регіони каталогу з однією країною: громадянство-регіон однозначно дає країну (#85) */
+const REGION_COUNTRY: Record<string, string> = {
+  ukraine: "Ukraina", belarus: "Białoruś", poland: "Polska", moldova: "Mołdawia", romania: "Rumunia", georgia: "Gruzja", azerbaijan: "Azerbejdżan", turkey: "Turcja",
+};
+export const countryOfRegion = (region: string | null | undefined): string | null => (region && REGION_COUNTRY[region]) || null;
 
 /** Унікальні польські назви, відсортовані по-польськи — для випадаючого списку в анкеті */
 export const COUNTRY_NAMES: readonly string[] = [...new Set(Object.values(COUNTRIES).map(([name]) => name))].sort((a, b) => a.localeCompare(b, "pl"));

@@ -48,7 +48,7 @@ import { useMe } from "../lib/hooks";
 import { useLeadDays, expiryTone, expiryTextCls, leadDaysCache } from "../lib/leadDays";
 import { useT } from "../lib/i18n";
 import { badgeClass, dotClass, genderIcon, genderClass } from "../lib/colors";
-import { NatFlag, NATIONALITIES, natLabel } from "../lib/nationality";
+import { NatFlag, CountrySelect, NatText, natLabel } from "../lib/nationality";
 import { useClothingTypes } from "../lib/clothingTypes";
 import { docTypeIcon } from "../lib/docTypeIcons";
 import { TAX_OFFICES } from "../lib/taxOffices";
@@ -69,7 +69,7 @@ interface WorkerProfile {
   selfTransportRows?: { id: number; factoryId: number; factoryName: string | null; since: string; until: string | null }[];
   gratyfikantName?: string | null; pesel?: string | null; middleName?: string | null; firstName?: string | null; lastName?: string | null;
   badania?: BadaniaEntry[];
-  nationality?: string | null;
+  nationality?: string | null; nationalityCountry?: string | null;
   status: string; isActive: boolean; createdAt: string; firedAt: string | null; language: string | null;
   hourlyRate?: number; hourlyRateNetto?: number | null; positionRate?: number | null; effectiveRate?: number; isStudent?: boolean; under26?: boolean;
   birthDate?: string | null; legalStatus?: string | null; notifyHours?: number | null;
@@ -249,7 +249,7 @@ export default function WorkerDetail() {
     factoryId: w.factoryId, factoryName: w.factoryName, companyId: w.companyId, companyName: w.companyName,
     positionId: w.positionId, positionName: w.positionName, positionColor: w.positionColor,
     gender: (w.gender as Gender | null) ?? null, fixedShift: w.fixedShift, fixedShiftAlt: w.fixedShiftAlt ?? null, fixedShiftAnchor: w.fixedShiftAnchor ?? null, selfTransport: w.selfTransport,
-    selfTransportSince: w.selfTransportSince ?? null, nationality: w.nationality ?? null,
+    selfTransportSince: w.selfTransportSince ?? null, nationality: w.nationality ?? null, nationalityCountry: w.nationalityCountry ?? null,
     gratyfikantName: w.gratyfikantName ?? null, pesel: w.pesel ?? null, middleName: w.middleName ?? null,
     status: w.status, isActive: w.isActive, language: w.language,
     hourlyRate: w.hourlyRate, isStudent: w.isStudent, under26: w.under26,
@@ -317,7 +317,7 @@ export default function WorkerDetail() {
                   )}
                 </span>
               )}
-              <NatFlag value={w.nationality} className="cursor-default text-lg" />
+              <NatFlag value={w.nationality} country={w.nationalityCountry} className="cursor-default text-lg" />
               <span className={`text-lg font-semibold ${genderClass(w.gender)} ${peselCheck(w.pesel, null, w.gender).genderMismatch ? "rounded bg-red-100 ring-1 ring-red-400" : ""}`} title={t("Стать")}>
                 <select value={w.gender ?? ""} onChange={e => wpatch.mutate({ gender: e.target.value || null })} disabled={!canProfile}
                   className="w-6 cursor-pointer appearance-none border-0 bg-transparent text-center font-semibold focus:outline-none disabled:cursor-default disabled:opacity-100">
@@ -459,8 +459,10 @@ export default function WorkerDetail() {
             )}
             <LegalStatusRow workerId={w.id} legalStatus={(w.legalStatus as LegalStatus | null) ?? null} onRequest={requestChange} disabled={!canEdit} />
             <InfoRow icon={Users} label={t("Національність")}>
-              <InlineSelect value={w.nationality ?? ""} onChange={v => wpatch.mutate({ nationality: v || null })}
-                options={NATIONALITIES.map(n => ({ value: n.value, label: `${n.flag} ${t(n.label)}` }))} disabled={!canEdit} />
+              {/* країна зі списку (#85); регіон для правил легальності сервер виводить із неї */}
+              {!canEdit ? <NatText country={w.nationalityCountry} region={w.nationality} className="max-w-full truncate text-sm font-medium text-slate-700" /> : <CountrySelect value={w.nationalityCountry ?? ""} region={w.nationality ?? null}
+                onChange={c => wpatch.mutate(c ? { nationalityCountry: c } : { nationality: null, nationalityCountry: null })}
+                className="max-w-full rounded border border-transparent bg-transparent py-0.5 pr-5 text-sm font-medium text-slate-700 hover:border-slate-300 focus:border-red-400 focus:outline-none" />}
             </InfoRow>
             {/* Мова бота = мова документів умови (#69): ролі з «даними профілю» великої форми «Редагувати» не мають */}
             <InfoRow icon={Languages} label={t("Мова бота й документів")}>

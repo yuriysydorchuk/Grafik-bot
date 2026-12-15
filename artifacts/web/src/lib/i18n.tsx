@@ -2367,6 +2367,7 @@ const EN: Record<string, string> = {
   "Закріплена зміна": "Fixed shift",
   "— без посади —": "— no position —",
   "— не вказано —": "— not set —",
+  "країну не вказано": "country not set", "Найчастіші": "Most common", "Усі країни": "All countries",
   "— гнучко (будь-яка зміна) —": "— flexible (any shift) —",
   "{n} зміна": "Shift {n}",
   "Для фабрик «всіх у зміни» — закріплює працівника за конкретною зміною на весь тиждень.": "For “everyone in shifts” factories — pins the worker to a specific shift for the whole week.",

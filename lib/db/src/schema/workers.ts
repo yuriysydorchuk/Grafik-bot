@@ -192,6 +192,9 @@ export const workersTable = pgTable("workers", {
   // (показ прапорцем біля імені: профіль, довози, сводна; каталог — lib/nationality.tsx;
   // eu_other/other додано 02.09.2026 для правил легальності: EU = poland|romania|eu_other)
   nationality: text("nationality"),
+  // Країна громадянства (#85, 15.12.2026): польська назва з lib/countries.ts («Zimbabwe», не «Африка»). Регіон
+  // nationality виводиться з неї (countryToCatalog) — правила легальності й далі працюють по регіонах.
+  nationalityCountry: text("nationality_country"),
   // Ручне підтвердження громадянства (29.09.2026): «поляк/ЄС» з документами іноземця (TRC/віза) —
   // движок не застосовує правило громадянства, поки офіс не підтвердить; скидається при зміні nationality
   nationalityVerifiedAt: timestamp("nationality_verified_at"),

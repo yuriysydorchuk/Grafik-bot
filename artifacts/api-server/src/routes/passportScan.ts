@@ -27,6 +27,7 @@ import {
   processPassport, passportOcrConfigured, mrzNationalityToCatalog, mrzDiagnostics, mrzToPassportDraft, trustedPassportDraft,
   PASSPORT_REQUIRED_FIELDS, type PassportDraft, type MrzResult,
 } from "../services/docai";
+import { canonicalCountry } from "../lib/countries";
 import { randomInviteCode, ensureWorkerInviteCode, workerInviteLink } from "../lib/invite";
 import { workerSignupInfo } from "../services/signupLinks";
 import { nextWorkerCode } from "../lib/workerCode";
@@ -326,6 +327,9 @@ router.post("/passport-scan/:token/confirm", async (req, res) => {
         birthDate: existing.birthDate ?? birthDate,
         gender: existing.gender ?? (sex === "M" ? "male" : sex === "F" ? "female" : null),
         nationality: existing.nationality ?? mrzNationalityToCatalog(citizenship),
+        // країна з паспорта (#85) — лише в порожнє поле й лише коли вона з того самого регіону, що вже стоїть у профілі
+        nationalityCountry: existing.nationalityCountry
+          ?? (!existing.nationality || existing.nationality === mrzNationalityToCatalog(citizenship) ? canonicalCountry(citizenship) || null : null),
       }).where(eq(workersTable.id, existing.id)).returning();
       worker = updated!;
     } else {
@@ -337,7 +341,7 @@ router.post("/passport-scan/:token/confirm", async (req, res) => {
         workerCode, factoryId: row.factoryId, telegramId: row.telegramId, language: row.language,
         signupLinkId: row.signupLinkId ?? null, // «хто привів» — персональний лінк рекрутера (?start=rec…)
         birthDate, gender: sex === "M" ? "male" : sex === "F" ? "female" : null,
-        nationality: mrzNationalityToCatalog(citizenship),
+        nationality: mrzNationalityToCatalog(citizenship), nationalityCountry: canonicalCountry(citizenship) || null,
       }).returning();
       worker = created!;
       import("../services/tasks").then(m => m.workerTrigger("worker_created", created)).catch(() => {}); // шаблони задач «при реєстрації»

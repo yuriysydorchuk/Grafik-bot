@@ -63,6 +63,7 @@ import { payoutFor } from "../lib/advancePayout";
 import { zaliczkaRecords, groupPayDate, listaXlsxBuffer, type ZaliczkaSourceRow } from "../services/gratyfikantExport";
 import { umowaStatusFor } from "../services/gratyfikantImport";
 import { loadNotifyHours, setFactoryNotifyHours } from "../services/notifyHours";
+import { canonicalCountry, countryToCatalog, countryOfRegion } from "../lib/countries";
 import { loadSelfTransport, isSelfOn, selfIntervalOn, intervalsOfWorker, selfPredicateForWeek, setSelfTransport, moveSelfTransportSince, journalSelfTransport, selfLabel, addSelfInterval, deductedMonthsOf, applySelfEvent, reopenSelfInterval } from "../services/selfTransport";
 
 const router: IRouter = Router();
@@ -425,7 +426,7 @@ router.get("/workers", WORKERS_RO, async (req, res) => {
       telegramId: workersTable.telegramId, factoryId: workersTable.factoryId, companyId: workersTable.companyId,
       positionId: workersTable.positionId, gender: workersTable.gender, fixedShift: workersTable.fixedShift,
       fixedShiftAlt: workersTable.fixedShiftAlt, fixedShiftAnchor: workersTable.fixedShiftAnchor,
-      nationality: workersTable.nationality, language: workersTable.language,
+      nationality: workersTable.nationality, nationalityCountry: workersTable.nationalityCountry, language: workersTable.language,
       gratyfikantName: workersTable.gratyfikantName, pesel: workersTable.pesel,
       factoryName: factoriesTable.name, status: workersTable.status, isActive: workersTable.isActive,
       doNotHire: workersTable.doNotHire, doNotHireReason: workersTable.doNotHireReason, // чорний список — окрема вкладка списку
@@ -524,11 +525,16 @@ router.post("/workers", RW, async (req, res) => {
     const [holder] = await db.select().from(workersTable).where(eq(workersTable.telegramId, tgId));
     if (holder) return fail(res, 400, `Telegram ID вже привʼязаний до ${holder.fullName} (№${holder.workerCode ?? holder.id}${holder.isActive ? "" : ", звільнений"})`);
   }
+  if (strOrNull(req.body?.nationalityCountry) && !canonicalCountry(strOrNull(req.body.nationalityCountry))) return fail(res, 400, "Невідома країна громадянства — оберіть зі списку");
   const values: any = {
     fullName: fullName.trim(), factoryId: factoryId ?? null, companyId: companyId ?? null,
     positionId: positionId ?? null, gender: normGender(gender), fixedShift: normFixedShift(fixedShift), ...fixedShiftFields(req.body),
     telegramId: tgId, workerCode: code,
-    nationality: NATIONALITIES.includes(String(req.body?.nationality)) ? String(req.body.nationality) : null,
+    ...(() => { // країна громадянства (#85) задає й регіон; без країни — регіон як раніше (одна країна в регіоні — підставляємо)
+      const country = canonicalCountry(strOrNull(req.body?.nationalityCountry)) || null;
+      const region = country ? countryToCatalog(country) : NATIONALITIES.includes(String(req.body?.nationality)) ? String(req.body.nationality) : null;
+      return { nationality: region, nationalityCountry: country ?? countryOfRegion(region) };
+    })(),
     gratyfikantName: strOrNull(req.body?.gratyfikantName),
     pesel: typeof req.body?.pesel === "string" && /^\d{11}$/.test(req.body.pesel.trim()) ? req.body.pesel.trim() : null,
     middleName: strOrNull(req.body?.middleName),
@@ -699,7 +705,30 @@ router.patch("/workers/:id", PROFILE_RW, async (req, res) => {
     if (n && !NATIONALITIES.includes(n)) return fail(res, 400, "Невідома національність");
     patch.nationality = n;
     // інше громадянство — ручне підтвердження старого втрачає сенс (движок перевірить документи заново)
-    if (before && n !== before.nationality) { patch.nationalityVerifiedAt = null; patch.nationalityVerifiedBy = null; }
+    if (before && n !== before.nationality) {
+      patch.nationalityVerifiedAt = null; patch.nationalityVerifiedBy = null;
+      patch.nationalityCountry = countryOfRegion(n); // інший регіон — стара країна вже не пасує; одна країна в регіоні — вона
+    } else if (before) {
+      // регіон той самий — країну пишемо разом з ним (а не лишаємо «як є в базі»): одночасна зміна країни іншим
+      // адміном не лишить пару «регіон одного запиту + країна іншого»
+      const cur = before.nationalityCountry;
+      patch.nationalityCountry = cur && countryToCatalog(cur) === n ? cur : countryOfRegion(n);
+    }
+  }
+  // Країна громадянства (#85, 15.12.2026): лише з каталогу; задає й регіон (правила легальності — по регіонах).
+  // Порожньо — прибрати країну, регіон лишається.
+  if (req.body?.nationalityCountry !== undefined) {
+    const raw = strOrNull(req.body.nationalityCountry);
+    const country = raw ? canonicalCountry(raw) : "";
+    if (raw && !country) return fail(res, 400, "Невідома країна громадянства — оберіть зі списку");
+    patch.nationalityCountry = country || null;
+    if (country) {
+      const region = countryToCatalog(country);
+      patch.nationality = region;
+      const changed = !!before && region !== before.nationality;
+      patch.nationalityVerifiedAt = changed ? null : before?.nationalityVerifiedAt ?? null;
+      patch.nationalityVerifiedBy = changed ? null : before?.nationalityVerifiedBy ?? null;
+    }
   }
   const { birthDate } = req.body ?? {};
   if (birthDate !== undefined) {
@@ -1494,7 +1523,7 @@ router.get("/workers/:id", WORKERS_RO, async (req, res) => {
     badania: await db.select().from(workerBadaniaTable)
       .where(eq(workerBadaniaTable.workerId, id))
       .orderBy(desc(workerBadaniaTable.enteredAt), sql`coalesce(${workerBadaniaTable.partGroup}, ${workerBadaniaTable.id}) desc`, asc(workerBadaniaTable.partNo), desc(workerBadaniaTable.id)),
-    nationality: w.nationality,
+    nationality: w.nationality, nationalityCountry: w.nationalityCountry,
     status: w.status, isActive: w.isActive, createdAt: w.createdAt, firedAt: w.firedAt,
     doNotHire: w.doNotHire, doNotHireReason: w.doNotHireReason, doNotHireAt: w.doNotHireAt,
     language: w.language,

@@ -239,6 +239,7 @@ export interface Worker {
   fixedShiftAlt?: string | null; fixedShiftAnchor?: string | null; fixedShiftThisWeek?: string | null;
   selfTransportSince?: string | null; // «діє з»: дата чинності поточного значення selfTransport
   nationality?: string | null; // ukraine|belarus|africa|latin_america|central_asia|south_asia (lib/nationality.tsx)
+  nationalityCountry?: string | null; // країна громадянства (#85): польська назва з lib/countries.ts; регіон вище виводиться з неї
   legalStatus?: string | null; // форма легалізації (lib/legalStatus.ts); null = без форми — РУЧНЕ поле
   effectiveLegalStatus?: string | null; // що йде у виплати (за документами або ручне) — резолвер 06.09.2026
   legalSource?: "documents" | "manual" | "none";
