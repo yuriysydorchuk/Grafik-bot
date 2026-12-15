@@ -48,6 +48,7 @@ import pracaGovRouter from "./pracaGov";
 import pracaGovReferenceRouter from "./pracaGovReference";
 import feedbackRouter from "./feedback";
 import activityRouter from "./activity";
+import contractDataRouter from "./contractData";
 
 const router: IRouter = Router();
 
@@ -71,6 +72,7 @@ router.use(workerPayRouter); // /workers/:id/pay — зарплата по фа�
 router.use(signupLinksRouter); // /signup-links — персональні лінки реєстрації рекрутерів (cap signupLinks)
 router.use(pracaGovRouter); // /praca-gov — робот подачі powiadomienia PSZ-PPWPU (cap legalization)
 router.use(pracaGovReferenceRouter); // /praca-gov/reference — довідкові дані форми (фірми/фабрики/посади), cap legalization
+router.use(contractDataRouter); // /contract-data — «Дані для умов»: офіційна частина фабрики й посади (editData | contractData)
 router.use(fleetRouter);
 router.use(transportRouter);
 router.use(clothingRouter);

@@ -5,9 +5,9 @@ import { PDFDocument } from "pdf-lib";
 import {
   app, hasTestDb, resetDb, closeDb, seedAdmin, seedRole, db,
   workersTable, factoriesTable, companiesTable, workerQuestionnairesTable, contractFilesTable,
-  documentTemplatesTable, positionsTable, factoryPositionsTable,
+  documentTemplatesTable, positionsTable, factoryPositionsTable, workerChangesTable, contractsTable,
 } from "../test/harness.ts";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ensureUploadDirs } from "../lib/uploads.ts";
 import { seedTestDocumentTemplates } from "../services/testTemplateFixtures.ts";
 import { closeBrowser, resolveContractDuties, buildContractData } from "../services/contracts.ts";
@@ -39,9 +39,9 @@ test("Czynności: factory_positions.contract_duties > factories.contract_duties 
 
   assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "Sortowacz", source: "position_name" });
   await db.update(factoriesTable).set({ contractDuties: "prace pomocnicze" }).where(eq(factoriesTable.id, factoryId));
-  assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "prace pomocnicze", source: "factory" });
+  assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "prace pomocnicze", source: "factory", i18n: null });
   await db.insert(factoryPositionsTable).values({ factoryId, positionId: pos!.id, contractDuties: "sortowanie owoców" });
-  assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "sortowanie owoców", source: "position" });
+  assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "sortowanie owoców", source: "position", i18n: null });
   assert.deepEqual(await resolveContractDuties(null, null), { text: "", source: "none" });
 
   const data = await buildContractData(workerId, factoryId);
@@ -53,12 +53,12 @@ test("Czynności: factory_positions.contract_duties > factories.contract_duties 
   const p = await request(app).patch(`/api/factories/${factoryId}`).set("Cookie", owner).set(H)
     .send({ positions: [{ positionId: pos!.id, contractDuties: "pakowanie" }] });
   assert.equal(p.status, 200);
-  assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "pakowanie", source: "position" });
+  assert.deepEqual(await resolveContractDuties(pos!.id, factoryId), { text: "pakowanie", source: "position", i18n: null });
 });
 
 async function mkFactoryAndCompany(): Promise<{ factoryId: number; companyId: number }> {
   const [co] = await db.insert(companiesTable).values({ name: "Euro Support", legalName: "Euro Support Sp. z o.o.", nip: "9462698100" }).returning({ id: companiesTable.id });
-  const [fa] = await db.insert(factoriesTable).values({ name: "Fabryka Testowa", address: "Poznań", companyId: co!.id }).returning({ id: factoriesTable.id });
+  const [fa] = await db.insert(factoriesTable).values({ name: "Fabryka Testowa", address: "Poznań", companyId: co!.id, legalName: "Klient Testowy S.A.", contractWorkplace: "ul. Testowa 1, 60-001 Poznań" }).returning({ id: factoriesTable.id });
   return { factoryId: fa!.id, companyId: co!.id };
 }
 
@@ -212,7 +212,7 @@ test("генерація: Data zawarcia ≤ початку праці (впис�
   assert.equal(d2.body.data["Data zawarcia umowy"], "2026-02-01", "старт раніше за дату укладення — дата укладення = старт");
 
   // посада: основна фабрика інша, профільної посади немає в переліку фабрики умови → треба обрати
-  const [other] = await db.insert(factoriesTable).values({ name: "Sushi", companyId }).returning({ id: factoriesTable.id });
+  const [other] = await db.insert(factoriesTable).values({ name: "Sushi", companyId, legalName: "Sushi Klient Sp. z o.o.", contractWorkplace: "Poznań" }).returning({ id: factoriesTable.id });
   const [skoczek] = await db.insert(positionsTable).values({ name: "Skoczek" }).returning({ id: positionsTable.id });
   const [mag] = await db.insert(positionsTable).values({ name: "Magazynier" }).returning({ id: positionsTable.id });
   await db.insert(factoryPositionsTable).values({ factoryId, positionId: mag!.id, contractDuties: "prace magazynowe" });
@@ -228,4 +228,98 @@ test("генерація: Data zawarcia ≤ початку праці (впис�
   assert.equal(chosen.body.data["Stanowisko"], "Magazynier"); assert.equal(chosen.body.data["Czynności"], "prace magazynowe");
   const afterPick = await request(app).get(`/api/workers/${workerId}/contract-duties?factoryId=${factoryId}`).set("Cookie", owner);
   assert.deepEqual(afterPick.body.position, { positionId: mag!.id, source: "factory", needsChoice: false }, "посада збережена людині на цій фабриці");
+});
+
+// Дані для умови окремо від внутрішніх назв (#88, 15.12.2026): назва фабрики й посади в сводній — внутрішні
+test("офіційні дані умови: без назви клієнта генерація зупиняється; в умову йдуть офіційні поля; посада міняється при генерації", opts, async () => {
+  const [co] = await db.insert(companiesTable).values({ name: "ES", legalName: "Eurosupport Group Sp. z o.o.", nip: "9462698100" }).returning({ id: companiesTable.id });
+  const [fa] = await db.insert(factoriesTable).values({ name: "AGRAM MOTYCZ", address: "Motycz", companyId: co!.id }).returning({ id: factoriesTable.id });
+  const factoryId = fa!.id;
+  const workerId = await mkVerifiedWorker(co!.id);
+  const [prod] = await db.insert(positionsTable).values({ name: "Pracownik produkcji" }).returning({ id: positionsTable.id });
+  const [bryg] = await db.insert(positionsTable).values({ name: "Brygadzista linii 5" }).returning({ id: positionsTable.id });
+  await db.insert(factoryPositionsTable).values([
+    { factoryId, positionId: prod!.id, sortOrder: 0, contractDuties: "sortowanie owoców" },
+    { factoryId, positionId: bryg!.id, sortOrder: 1, contractDuties: "nadzór linii", contractName: "Sortowacz owoców", contractRateBrutto: 33.5 },
+  ]);
+  await db.update(workersTable).set({ factoryId, positionId: prod!.id }).where(eq(workersTable.id, workerId));
+  const post = (body: Record<string, unknown>) => request(app).post(`/api/workers/${workerId}/contracts`).set("Cookie", owner).set(H).send(body);
+  const preview = (q = "") => request(app).get(`/api/workers/${workerId}/contract-duties?factoryId=${factoryId}${q}`).set("Cookie", owner);
+  const { templateIds } = { templateIds: Object.fromEntries((await db.select({ id: documentTemplatesTable.id, kind: documentTemplatesTable.kind }).from(documentTemplatesTable)).map(t => [t.kind, t.id])) };
+
+  // 1. офіційної назви клієнта нема → відмова ДО генерації й до зміни посади; превʼю каже те саме
+  const blocked = await post({ factoryId, positionId: bryg!.id });
+  assert.equal(blocked.status, 400, JSON.stringify(blocked.body));
+  assert.equal(blocked.body.code, "officialDataMissing");
+  assert.deepEqual(blocked.body.gaps, ["clientName"], "шаблони фікстури беруть лише {%Nazwa Klienta%} — інші прогалини не блокують");
+  assert.match(blocked.body.error, /AGRAM MOTYCZ/);
+  assert.equal((await db.select().from(contractsTable).where(eq(contractsTable.workerId, workerId))).length, 0);
+  assert.equal((await preview()).body.position.source, "profile", "відмова не зберегла посаду");
+  const pv = await preview(`&templateIds=${templateIds.umowa},${templateIds.regulamin}`);
+  assert.deepEqual(pv.body.blocking, ["clientName"]);
+  assert.equal(pv.body.official.clientName, null);
+  assert.deepEqual(pv.body.official.stanowisko, { text: "Pracownik produkcji", source: "position_name" });
+
+  // 2. заповнюємо офіційні поля окремими запитами (Налаштування → Дані для умов)
+  const pf = await request(app).patch(`/api/factories/${factoryId}`).set("Cookie", owner).set(H).send({ legalName: " AGRAM S.A. ", contractWorkplace: "Motycz 1, 21-030 Motycz" });
+  assert.equal(pf.status, 200, JSON.stringify(pf.body));
+  assert.equal(pf.body.legalName, "AGRAM S.A.");
+  const pp = await request(app).put(`/api/factories/${factoryId}/positions/${prod!.id}`).set("Cookie", owner).set(H).send({ contractName: "Pomocnik produkcji" });
+  assert.equal(pp.status, 200, JSON.stringify(pp.body));
+  // форма фабрики (внутрішні налаштування) шле посади без офіційних полів — вони не стираються
+  const form = await request(app).patch(`/api/factories/${factoryId}`).set("Cookie", owner).set(H)
+    .send({ name: "AGRAM MOTYCZ", usesPositions: true, positions: [{ positionId: prod!.id, rate: 31 }, { positionId: bryg!.id, rate: 35 }] });
+  assert.equal(form.status, 200, JSON.stringify(form.body));
+  const fpRows = await db.select().from(factoryPositionsTable).where(eq(factoryPositionsTable.factoryId, factoryId));
+  const fpOf = (id: number) => fpRows.find(r => r.positionId === id)!;
+  assert.equal(fpOf(prod!.id).contractDuties, "sortowanie owoców");
+  assert.equal(fpOf(prod!.id).contractName, "Pomocnik produkcji");
+  assert.equal(fpOf(bryg!.id).contractName, "Sortowacz owoców");
+  assert.equal(fpOf(bryg!.id).contractRateBrutto, 33.5);
+  const [facAfter] = await db.select().from(factoriesTable).where(eq(factoriesTable.id, factoryId));
+  assert.equal(facAfter!.legalName, "AGRAM S.A.");
+
+  // 3. в умову йдуть офіційні поля, не внутрішні назви
+  const ok1 = await post({ factoryId, dateFrom: "2099-01-01" });
+  assert.equal(ok1.status, 200, JSON.stringify(ok1.body));
+  assert.equal(ok1.body.data["Nazwa Klienta"], "AGRAM S.A.");
+  assert.equal(ok1.body.data["Miejsce lub miejsca wykonywania pracy"], "Motycz 1, 21-030 Motycz");
+  assert.equal(ok1.body.data["Miejsce wykonywania pracy z projektu"], "Motycz 1, 21-030 Motycz");
+  assert.equal(ok1.body.data["Stanowisko"], "Pomocnik produkcji");
+  assert.equal(ok1.body.data["Czynności"], "sortowanie owoców");
+
+  // 4. посада міняється при генерації: зберігається людині на фабриці з журналом; ставка — з посади
+  const rate = await request(app).get(`/api/workers/${workerId}/contract-rate?factoryId=${factoryId}&positionId=${bryg!.id}`).set("Cookie", owner);
+  assert.equal(rate.body.defaultRate, 33.5); assert.equal(rate.body.source, "position");
+  assert.notEqual((await request(app).get(`/api/workers/${workerId}/contract-rate?factoryId=${factoryId}`).set("Cookie", owner)).body.source, "position");
+  const same = await post({ factoryId, dateFrom: "2099-01-01", positionId: prod!.id });
+  assert.equal(same.status, 200, JSON.stringify(same.body));
+  assert.equal((await preview()).body.position.source, "profile", "та сама посада — нічого не збережено");
+  const ch = await post({ factoryId, dateFrom: "2099-01-01", positionId: bryg!.id });
+  assert.equal(ch.status, 200, JSON.stringify(ch.body));
+  assert.equal(ch.body.data["Stanowisko"], "Sortowacz owoców");
+  assert.equal(ch.body.data["Czynności"], "nadzór linii");
+  assert.equal(ch.body.data["Wynagrodzenie"], "33,5 zł");
+  assert.deepEqual((await preview()).body.position, { positionId: bryg!.id, source: "factory", needsChoice: false });
+  const journal = await db.select().from(workerChangesTable).where(and(eq(workerChangesTable.workerId, workerId), eq(workerChangesTable.field, "positionId")));
+  assert.equal(journal.length, 1);
+  assert.equal(journal[0]!.newValue, String(bryg!.id));
+});
+
+// #92 (15.12.2026): чекліст пакета підбирав шаблони за фірмою ПРОФІЛЮ — пакет на ES виходив з «Regulamin — KLINEX»
+test("GET /workers/:id/document-set: шаблон фірми — за фірмою, обраною в модалці, не за фірмою профілю", opts, async () => {
+  const [es] = await db.insert(companiesTable).values({ name: "ES" }).returning({ id: companiesTable.id });
+  const [kl] = await db.insert(companiesTable).values({ name: "KLINEX" }).returning({ id: companiesTable.id });
+  const [biuro] = await db.insert(factoriesTable).values({ name: "Biuro", isOffice: true, multiFirm: true }).returning({ id: factoriesTable.id });
+  const workerId = await mkVerifiedWorker(kl!.id);
+  const body = { pl: "<p>{%Imię%}</p>" };
+  await db.insert(documentTemplatesTable).values([
+    { kind: "regulamin", title: "Regulamin — ES", scope: "company", scopeCompanyIds: [es!.id], body },
+    { kind: "regulamin", title: "Regulamin — KLINEX", scope: "company", scopeCompanyIds: [kl!.id], body },
+  ]);
+  const titles = async (q: string) => (await request(app).get(`/api/workers/${workerId}/document-set?factoryId=${biuro!.id}${q}`).set("Cookie", owner)).body.map((t: { title: string }) => t.title);
+  assert.ok((await titles("")).includes("Regulamin — KLINEX"), "без вибору — фірма профілю");
+  const picked = await titles(`&companyId=${es!.id}`);
+  assert.ok(picked.includes("Regulamin — ES"), JSON.stringify(picked));
+  assert.ok(!picked.includes("Regulamin — KLINEX"));
 });

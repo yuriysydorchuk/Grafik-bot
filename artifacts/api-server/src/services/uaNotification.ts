@@ -438,8 +438,10 @@ export async function uaCard(workerId: number, companyId: number | null = null):
   const posId = await (await import("./workerPositions")).positionForFactory(workerId, w.positionId, w.factoryId); // посада на фабриці (#12)
   const [pos] = posId ? await db.select().from(positionsTable).where(eq(positionsTable.id, posId)) : [undefined];
   const [contract] = await db.select().from(contractsTable).where(and(eq(contractsTable.workerId, workerId), w.factoryId ? eq(contractsTable.factoryId, w.factoryId) : isNull(contractsTable.factoryId), sql`${contractsTable.status} in ('signed','sent','viewed','worker_signed')`)).orderBy(desc(contractsTable.id)).limit(1);
-  const { KSIEG_STD_BRUTTO } = await import("./svodni");
-  const rate = f?.contractRateBrutto ?? KSIEG_STD_BRUTTO();
+  // посада, місце, клієнт і ставка — офіційні дані умови (Налаштування → Дані для умов), ті самі, що в роботі подачі
+  const { resolveContractOfficial } = await import("./contracts");
+  const official = await resolveContractOfficial(f?.id ?? null, posId ?? null);
+  const rate = official.rate.value;
   // початок праці на ЦЮ фірму (#44): перша явка на її фабриках / умова з нею — з роботодавців движка; без них — як раніше
   const sinceCompany = cid ? (await (await import("./legalityRecompute")).loadWorkerEmployers({ id: w.id, factoryId: w.factoryId, companyId: w.companyId }, warsawToday())).find(e => e.companyId === cid)?.since ?? null : null;
   const start = sinceCompany ?? dateStr(w.firstWorkDate) ?? dateStr(w.employmentStartDate) ?? dateStr(contract?.dateFrom) ?? "";
@@ -473,9 +475,10 @@ export async function uaCard(workerId: number, companyId: number | null = null):
     ] },
     { title: "Praca", fields: [
       { key: "contractType", label: "Rodzaj umowy", value: "umowa zlecenie", required: true },
-      { key: "position", label: "Stanowisko / rodzaj pracy", value: f?.contractDuties ?? pos?.name ?? "", required: true, source: "фабрика → обовʼязки / посада" },
-      { key: "place", label: "Miejsce wykonywania pracy", value: f ? addr([f.name, f.address ?? f.city]) : "", required: true, source: "фабрика → адреса" },
-      { key: "client", label: "Podmiot, do którego kierowany (klient)", value: f?.name ?? "", source: "фабрика" },
+      { key: "position", label: "Stanowisko / rodzaj pracy", value: official.stanowisko.text, required: true, source: "Дані для умов → назва посади в умові" },
+      { key: "place", label: "Miejsce wykonywania pracy", value: official.workplace ?? (f ? f.address ?? f.city ?? "" : ""), required: true, source: "Дані для умов → місце виконання роботи" },
+      // клієнт — у powiadomieniu кожної фірми (і агенції, і аутсорсингу); без офіційної назви — внутрішня назва фабрики
+      { key: "client", label: "Podmiot, do którego kierowany (klient)", value: official.clientName ?? f?.name ?? "", source: official.clientName ? "Дані для умов → офіційна назва клієнта" : "назва фабрики (офіційну назву клієнта не вписано)" },
       { key: "hours", label: "Liczba godzin pracy w miesiącu (umowa zlecenie)", value: f?.uaNotifyHours != null ? String(f.uaNotifyHours) : "", required: true, source: "налаштування фабрики (praca.gov.pl) → години" },
       { key: "rate", label: "Wynagrodzenie (brutto, zł/h)", value: rate ? String(rate) : "", required: true, source: "фабрика → ставка в умові" },
       { key: "start", label: "Data rozpoczęcia pracy", value: start, required: true, source: "профіль → перший робочий день" },

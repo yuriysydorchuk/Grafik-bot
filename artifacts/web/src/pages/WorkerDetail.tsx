@@ -41,7 +41,7 @@ import { WorkerModal } from "../components/WorkerModal";
 import { MergeWorkerModal } from "../components/MergeWorkerModal";
 import { PassportAnketaSyncModal, type PassportDiff } from "../components/PassportAnketaSyncModal";
 import { FireModal, fireToastText, type FireExtra, type FireResponse } from "./Workers";
-import { copyText, dateForCopy } from "../lib/clipboard";
+import { copyText, dateForCopy, linkNotSentToast } from "../lib/clipboard";
 import { CopyBtn, CopyInput } from "../components/CopyField";
 import { useConfirm } from "../components/confirm";
 import { useMe } from "../lib/hooks";
@@ -1811,8 +1811,7 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
       // bundledCount>0 — разом надіслано й інші sendable пакети цієї людини
       // (одна сесія підписання на весь комплект, не окремі лінки).
       const bundleNote = r.bundledCount > 0 ? ` (${t("разом з {n} іншим пакетом", { n: r.bundledCount })})` : "";
-      toast.success((r.notified ? t("Надіслано працівнику в Telegram") : t("Токен створено, але Telegram не надіслано — скопіюй лінк вручну")) + bundleNote);
-      if (r.link && !r.notified) navigator.clipboard?.writeText(r.link).catch(() => {});
+      if (r.notified) toast.success(t("Надіслано працівнику в Telegram") + bundleNote); else linkNotSentToast(r.link, t, bundleNote);
     },
     onError: (e: any) => toast.error(e.message),
   });
@@ -2306,21 +2305,27 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   const factoryCandidates = allTemplates.filter(tp => tp.isActive && factoryKinds.has(tp.kind));
   const standardCandidates = allTemplates.filter(tp => tp.isActive && !factoryKinds.has(tp.kind));
 
+  // Посада, обрана в цій модалці для фабрики умови (15.12.2026): id посади або null — «як зараз у людини».
+  // Іде в превʼю (чекліст, ставка, обовʼязки), а зберігається людині на фабриці лише разом із генерацією.
+  const pickedPos = posChoice.factoryId === factoryId && /^\d+$/.test(posChoice.value) ? Number(posChoice.value) : null;
+  const posQ = pickedPos != null ? `&positionId=${pickedPos}` : "";
+  // фірма умови й посада йдуть у чекліст (#92): без фірми сервер підбирав шаблони за фірмою ПРОФІЛЮ —
+  // пакет на ES виходив з «Regulamin — KLINEX»
   const { data: autoSetFactory = [], isFetching: autoFactoryLoading } = useQuery<DocSetItem[]>({
-    queryKey: ["document-set", workerId, factoryId],
-    queryFn: () => get(`/workers/${workerId}/document-set?factoryId=${factoryId}`),
+    queryKey: ["document-set", workerId, factoryId, companyId, pickedPos],
+    queryFn: () => get(`/workers/${workerId}/document-set?factoryId=${factoryId}${companyId ? `&companyId=${companyId}` : ""}${posQ}`),
     enabled: !isStandard,
   });
   const { data: autoSetStandard = [], isFetching: autoStandardLoading } = useQuery<DocSetItem[]>({
-    queryKey: ["document-set", workerId, "standard"],
-    queryFn: () => get(`/workers/${workerId}/document-set`),
+    queryKey: ["document-set", workerId, "standard", companyId],
+    queryFn: () => get(`/workers/${workerId}/document-set${companyId ? `?companyId=${companyId}` : ""}`),
     enabled: showStandardSection,
   });
   // Ставка в умові видна одразу (15.10.2026): поле заповнене ставкою, яка піде в {%Wynagrodzenie%}
   // (фабрики «в умові» → мінімальна року); перекриття шлемо лише коли її змінили
-  const { data: rateInfo } = useQuery<{ defaultRate: number; source: "factory" | "minimum"; lastRate: number | null }>({
-    queryKey: ["contract-rate", workerId, factoryId],
-    queryFn: () => get(`/workers/${workerId}/contract-rate?factoryId=${factoryId}`),
+  const { data: rateInfo } = useQuery<{ defaultRate: number; source: "position" | "factory" | "minimum"; lastRate: number | null }>({
+    queryKey: ["contract-rate", workerId, factoryId, pickedPos],
+    queryFn: () => get(`/workers/${workerId}/contract-rate?factoryId=${factoryId}${posQ}`),
     enabled: !isStandard,
   });
   const fmtRate = (n: number) => String(n).replace(".", ",");
@@ -2329,10 +2334,22 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
     if (!rateTouched) setRateOverride(rateInfo ? fmtRate(rateInfo.defaultRate) : "");
   }, [rateInfo?.defaultRate, factoryId]); // eslint-disable-line react-hooks/exhaustive-deps
   // Превʼю {%Czynności%}: звідки візьметься текст обов'язків (посада на фабриці / фабрика / назва посади)
-  const { data: duties } = useQuery<{ text: string; source: "position" | "factory" | "position_name" | "none"; position: { positionId: number | null; source: "factory" | "profile" | "none"; needsChoice: boolean } | null }>({
-    queryKey: ["contract-duties", workerId, factoryId],
-    queryFn: () => get(`/workers/${workerId}/contract-duties?factoryId=${factoryId}`),
+  // + офіційні дані умови (#88): клієнт, місце роботи, назва посади; blocking — чого бракує для обраних шаблонів
+  type ContractGap = "clientName" | "workplace" | "duties";
+  const checkedFactoryKey = [...checkedFactory].sort((a, b) => a - b).join(",");
+  const { data: duties } = useQuery<{
+    text: string; source: "position" | "factory" | "position_name" | "none";
+    position: { positionId: number | null; source: "factory" | "profile" | "none"; needsChoice: boolean } | null;
+    official?: { clientName: string | null; workplace: string | null; stanowisko: { text: string; source: "contract" | "position_name" | "factory_default" | "none" } };
+    blocking?: ContractGap[]; uses?: ContractGap[]; i18n?: Partial<Record<string, string>> | null;
+  }>({
+    queryKey: ["contract-duties", workerId, factoryId, pickedPos, checkedFactoryKey],
+    queryFn: () => get(`/workers/${workerId}/contract-duties?factoryId=${factoryId}${posQ}${checkedFactoryKey ? `&templateIds=${checkedFactoryKey}` : ""}`),
     enabled: !isStandard,
+    // прогалину заповнюють у сусідній вкладці («Дані для умов») — після повернення превʼю має оновитись само
+    refetchOnWindowFocus: "always",
+    // зміна галочок/посади не має блимати блоком превʼю; дані ІНШОЇ фабрики не показуємо
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === factoryId ? prev : undefined),
   });
 
   // Перше завантаження чекліста для обраної фабрики — попередньо відмічаємо
@@ -2341,12 +2358,13 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   // відмічаються незалежно (сталий може лишатись відміченим, поки перемикаєш
   // фабрики, факторі — перевідмічається щоразу під нову фабрику).
   const lastAutoFactoryKey = useRef<string | null>(null);
-  if (!isStandard && lastAutoFactoryKey.current !== factoryId && !autoFactoryLoading) {
-    lastAutoFactoryKey.current = factoryId;
+  const autoFactoryKey = `${factoryId}|${companyId}|${pickedPos ?? ""}`; // інша фірма чи посада = інший авто-набір (#92)
+  if (!isStandard && lastAutoFactoryKey.current !== autoFactoryKey && !autoFactoryLoading) {
+    lastAutoFactoryKey.current = autoFactoryKey;
     setCheckedFactory(new Set(autoSetFactory.map(x => x.id)));
   }
   const lastAutoStandardKey = useRef<string | null>(null);
-  const standardKey = showStandardSection ? "on" : "off";
+  const standardKey = showStandardSection ? `on|${companyId}` : "off"; // інша фірма — інший сталий набір (#92): галочки старої фірми не лишаються
   if (showStandardSection && lastAutoStandardKey.current !== standardKey && !autoStandardLoading) {
     lastAutoStandardKey.current = standardKey;
     setCheckedStandard(new Set(autoSetStandard.map(x => x.id)));
@@ -2395,13 +2413,16 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
         const rate = !rateTouched || rateOverride.trim() === "" ? null : Number(rateOverride.replace(",", "."));
         if (rate != null && !(Number.isFinite(rate) && rate > 0)) throw new Error(t("Ставка має бути додатним числом"));
         if (needsPosition && !posValue) throw new Error(t("Оберіть посаду людини на цій фабриці"));
+        if (blocking.length) throw new Error(t("Не заповнено дані для умови: {list}", { list: blocking.map(gapLabel).join(", ") }));
         await post(`/workers/${workerId}/contracts`, {
           factoryId: Number(factoryId), templateIds: [...checkedFactory],
           dateFrom: dateFrom || null, dateTo: dateTo || null,
           contractRateBrutto: rate == null || rate === rateInfo?.defaultRate ? null : rate,
           companyId: companyId ? Number(companyId) : null, lang, concludedAt: concludedAt || null,
           ...(needsPosition && posValue === "keep" ? { keepProfilePosition: true } : {}),
-          ...(needsPosition && posValue && posValue !== "keep" ? { positionId: Number(posValue) } : {}),
+          // посада йде лише коли її справді змінили (сервер зберігає її людині на цій фабриці)
+          // (або коли своєї посади на фабриці немає й офіс обрав явно — навіть ту саму, що в профілі, #80)
+          ...(pickedPos != null && (pickedPos !== effPosId || needsPosition) ? { positionId: pickedPos } : {}),
         });
       }
       if (showStandardSection && checkedStandard.size > 0) {
@@ -2426,7 +2447,17 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   const canSetPosition = can(meGen, "editData") || can(meGen, "workerProfile"); // зберегти посаду фабрики — як у PUT factory-position
   const posValue = posChoice.factoryId === factoryId ? posChoice.value : "";
   const targetFactory = factories.find(f => String(f.id) === factoryId);
-  const profilePosName = duties?.position?.positionId != null ? (allPositions.find(p => p.id === duties.position!.positionId)?.name ?? `#${duties.position.positionId}`) : null;
+  const effPosId = duties?.position?.positionId ?? null; // посада, що діє на фабриці зараз (своя → профільна)
+  const posName = (id: number) => allPositions.find(p => p.id === id)?.name ?? `#${id}`;
+  const profilePosName = effPosId != null ? posName(effPosId) : null;
+  // Вибір посади в умові (15.12.2026): посади фабрики (без переліку — увесь каталог) + чинна посада людини,
+  // якщо її в переліку немає; needsChoice (#80) — чинна прийшла з іншої фабрики, тоді лише явний вибір
+  const factoryPosIds = (targetFactory?.positions ?? []).map(p => p.positionId);
+  const posOptions = factoryPosIds.length ? factoryPosIds : allPositions.map(p => p.id);
+  const posSelectValue = posValue || (needsPosition ? "" : effPosId != null ? String(effPosId) : "");
+  const posChanged = pickedPos != null && pickedPos !== effPosId;
+  const blocking = !isStandard && checkedFactory.size > 0 ? (duties?.blocking ?? []) : [];
+  const gapLabel = (g: ContractGap) => g === "clientName" ? t("офіційна назва клієнта") : g === "workplace" ? t("місце виконання роботи") : t("обовʼязки (Czynności) для посади");
   const today = todayIso();
   const concludedHint = dateFrom && dateFrom < today ? dateFrom : today;
   const concludedBad = !!concludedAt && ((!!dateFrom && concludedAt > dateFrom) || concludedAt > today);
@@ -2507,15 +2538,23 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
           </div>
         </div>
 
-        {needsPosition && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            <div className="mb-1">⚠ {t("На фабриці «{f}» у людини немає своєї посади — в умову пішла б посада з іншої фабрики ({p}). Оберіть посаду на цій фабриці:", { f: targetFactory?.name ?? "", p: profilePosName ?? t("без посади") })}</div>
-            <Select value={posValue} onChange={e => setPosChoice({ factoryId, value: e.target.value })} className="w-72">
-              <option value="">{t("— оберіть посаду —")}</option>
-              {canSetPosition && (targetFactory?.positions ?? []).map(p => <option key={p.positionId} value={String(p.positionId)}>{allPositions.find(x => x.id === p.positionId)?.name ?? `#${p.positionId}`}</option>)}
-              <option value="keep">{t("лишити {p}", { p: profilePosName ?? t("без посади") })}</option>
+        {!isStandard && duties && (
+          <div className={needsPosition ? "rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" : ""}>
+            {needsPosition
+              ? <div className="mb-1">⚠ {t("На фабриці «{f}» у людини немає своєї посади — в умову пішла б посада з іншої фабрики ({p}). Оберіть посаду на цій фабриці:", { f: targetFactory?.name ?? "", p: profilePosName ?? t("без посади") })}</div>
+              : <Label>{t("Посада в умові")}</Label>}
+            <Select value={posSelectValue} onChange={e => setPosChoice({ factoryId, value: e.target.value })} className="w-72" disabled={!canSetPosition && !needsPosition}>
+              {needsPosition ? <option value="">{t("— оберіть посаду —")}</option> : effPosId == null && <option value="">{t("— без посади —")}</option>}
+              {!needsPosition && effPosId != null && !posOptions.includes(effPosId) && <option value={String(effPosId)}>{posName(effPosId)}</option>}
+              {canSetPosition && posOptions.map(id => <option key={id} value={String(id)}>{posName(id)}</option>)}
+              {!canSetPosition && !needsPosition && effPosId != null && posOptions.includes(effPosId) && <option value={String(effPosId)}>{posName(effPosId)}</option>}
+              {needsPosition && <option value="keep">{t("лишити {p}", { p: profilePosName ?? t("без посади") })}</option>}
             </Select>
-            <div className="pt-0.5 text-xs text-amber-700">{t("Обрана посада збережеться людині на цій фабриці (профіль → «Посада · фабрика»).")}</div>
+            <div className={`pt-0.5 text-xs ${needsPosition ? "text-amber-700" : posChanged ? "text-amber-600" : "text-slate-400"}`}>
+              {needsPosition || posChanged
+                ? t("Обрана посада збережеться людині на цій фабриці (профіль → «Посада · фабрика»).")
+                : t("Посада людини на цій фабриці. Змініть, якщо умова має бути на іншу посаду, — вона збережеться людині на цій фабриці.")}
+            </div>
           </div>
         )}
 
@@ -2525,7 +2564,9 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
             <Input value={rateOverride} onChange={e => { setRateTouchedFor(factoryId); setRateOverride(e.target.value); }} placeholder={t("порожньо = ставка фабрики")} inputMode="decimal" className="w-40" />
             {rateInfo && (
               <p className="mt-1 text-xs text-slate-500">
-                {rateInfo.source === "factory"
+                {rateInfo.source === "position"
+                  ? t("Ставка посади на фабриці «в умові»: {rate} zł", { rate: fmtRate(rateInfo.defaultRate) })
+                  : rateInfo.source === "factory"
                   ? t("Ставка фабрики «в умові»: {rate} zł", { rate: fmtRate(rateInfo.defaultRate) })
                   : t("У фабрики ставка «в умові» не задана — мінімальна ставка року: {rate} zł", { rate: fmtRate(rateInfo.defaultRate) })}
                 {rateInfo.lastRate != null && rateInfo.lastRate !== rateInfo.defaultRate && (
@@ -2538,15 +2579,31 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
           </div>
         )}
 
+        {/* Що піде в умову (#88, 15.12.2026): офіційні дані фабрики й посади, не внутрішні назви зі сводної */}
         {!isStandard && duties && (
-          <div className={`rounded-lg border px-3 py-2 text-xs ${duties.source === "position" || duties.source === "factory" ? "border-slate-200 bg-slate-50 text-slate-600" : "border-amber-200 bg-amber-50 text-amber-700"}`}>
-            <span className="font-medium">{t("Обов'язки в умові (Czynności)")}:</span> {duties.text || "—"}
-            <span className="ml-1 opacity-70">
-              · {duties.source === "position" ? t("з посади на фабриці")
-                : duties.source === "factory" ? t("із загального поля фабрики")
-                : duties.source === "position_name" ? t("лише назва посади — розпиши обов'язки в налаштуваннях фабрики")
-                : t("не визначено — у працівника немає посади, а фабрика без опису")}
-            </span>
+          <div className={`space-y-0.5 rounded-lg border px-3 py-2 text-xs ${blocking.length ? "border-rose-200 bg-rose-50 text-rose-700" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
+            <div className="font-medium">{t("В умову піде")}:</div>
+            {duties.official && <>
+              {/* клієнта називає лише агенційна умова; в аутсорсинговій плейсхолдера немає — рядок не показуємо */}
+              {(duties.uses ?? ["clientName"]).includes("clientName") && <div>{t("Клієнт")}: {duties.official.clientName ?? <b>{t("не заповнено")}</b>}</div>}
+              {(duties.uses ?? ["workplace"]).includes("workplace") && <div>{t("Місце роботи")}: {duties.official.workplace ?? <b>{t("не заповнено")}</b>}</div>}
+              <div>{t("Посада (Stanowisko)")}: {duties.official.stanowisko.text || "—"}
+                {duties.official.stanowisko.source === "position_name" && <span className="ml-1 opacity-70">· {t("внутрішня назва — офіційну для цієї посади не задано")}</span>}
+              </div>
+            </>}
+            <div>{t("Обов'язки (Czynności)")}: {duties.source === "position" || duties.source === "factory" ? duties.text : <b>{t("не розписано")}</b>}
+              {(duties.source === "position" || duties.source === "factory") && <span className="ml-1 opacity-70">· {duties.source === "position" ? t("з посади на фабриці") : t("із загального поля фабрики")}</span>}
+            </div>
+            {/* переклад обовʼязків мовою документа: збережений у «Дані для умов» або автоматичний */}
+            {lang !== "pl" && (duties.source === "position" || duties.source === "factory") && (
+              <div>{t("Переклад обовʼязків")}: {duties.i18n?.[lang] ?? <span className="opacity-70">{t("автоматичний під час генерації")}</span>}</div>
+            )}
+            {blocking.length > 0 && (
+              <div className="pt-1 font-medium">
+                ⚠ {t("Умова не згенерується: не заповнено {list}.", { list: blocking.map(gapLabel).join(", ") })}{" "}
+                <a href="/settings?tab=contractData" target="_blank" rel="noreferrer" className="underline">{t("Налаштування → Дані для умов")}</a>
+              </div>
+            )}
           </div>
         )}
 
@@ -2578,7 +2635,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-          <Button disabled={totalChecked === 0 || save.isPending || anketaBlocked || concludedBad || (needsPosition && !posValue)} title={anketaBlocked ? t("Спершу підтвердіть анкету працівника") : needsPosition && !posValue ? t("Оберіть посаду людини на цій фабриці") : undefined} onClick={() => save.mutate()}>{t("Згенерувати")}</Button>
+          <Button disabled={totalChecked === 0 || save.isPending || anketaBlocked || concludedBad || (needsPosition && !posValue) || blocking.length > 0} title={anketaBlocked ? t("Спершу підтвердіть анкету працівника") : blocking.length ? t("Спершу заповніть дані для умови цієї фабрики") : needsPosition && !posValue ? t("Оберіть посаду людини на цій фабриці") : undefined} onClick={() => save.mutate()}>{t("Згенерувати")}</Button>
         </div>
       </div>
     </Modal>
@@ -3592,8 +3649,7 @@ function WorkerDocuments({ workerId, workerName, companies, nationality, factory
   const docsInvite = useMutation({
     mutationFn: () => post<{ notified: boolean; link: string }>(`/workers/${workerId}/docs-invite`),
     onSuccess: r => {
-      toast.success(r.notified ? t("Надіслано працівнику в Telegram") : t("Токен створено, але Telegram не надіслано — скопіюй лінк вручну"));
-      if (r.link && !r.notified) navigator.clipboard?.writeText(r.link).catch(() => {});
+      if (r.notified) toast.success(t("Надіслано працівнику в Telegram")); else linkNotSentToast(r.link, t);
     },
     onError: (e: any) => toast.error(e.message),
   });

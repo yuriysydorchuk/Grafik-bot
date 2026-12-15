@@ -3,10 +3,10 @@
 // Фабрики (3.4 TERYT + назва посади/KZiS за замовчуванням і по посадах фабрики), Посади (KZiS),
 // Історія подач. Довідкові поля правляться на місці через /praca-gov/reference (cap legalization).
 import { useEffect, useState } from "react";
-import { KzisInput } from "../components/KzisInput";
+import { can } from "../lib/roles";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Trash2, Play, XCircle, RefreshCw, Pencil, Plus, ChevronDown, ChevronRight, KeyRound, Building2, Factory as FactoryIcon, Briefcase, History } from "lucide-react";
+import { Trash2, Play, XCircle, RefreshCw, Pencil, Plus, ChevronDown, ChevronRight, KeyRound, Building2, Factory as FactoryIcon, History } from "lucide-react";
 import { get, post, patch, del, upload } from "../lib/api";
 import { Card, Spinner, Input, Label, Button, Badge, Empty, Modal, cn } from "../components/ui";
 import { useConfirm } from "../components/confirm";
@@ -16,7 +16,7 @@ import { useMe } from "../lib/hooks";
 interface PzAccount { id: number; adminId: number; adminName: string | null; label: string | null; login: string; companyIds: number[]; contextName: string | null; signerFunction: string | null; poaFilePath: string | null; isActive: boolean; lastLoginAt: string | null; lastError: string | null; busy: boolean; own: boolean }
 interface Submission { id: number; kind: string; accountId: number | null; workerId: number | null; status: string; step: string | null; error: string | null; previewFile: string | null; screenshots: string[]; createdAt: string; finishedAt: string | null; payload?: { workerName?: string; companyName?: string } | null }
 interface RefCompany { id: number; name: string; legalName: string | null; city: string | null; pkd: string | null; kraz: string | null; contactEmail: string | null; contactPhone: string | null; headcountEmployment: number | null; headcountCivil: number | null }
-interface RefFactoryPosition { positionId: number; name: string | null; contractDuties: string | null; uaStanowisko: string | null; kzisCode: string | null }
+interface RefFactoryPosition { positionId: number; name: string | null; contractDuties: string | null; contractName: string | null; uaStanowisko: string | null; kzisCode: string | null }
 interface RefFactory { id: number; name: string; uaNotifyHours: number | null; address: string | null; city: string | null; companyName: string | null; contractDuties: string | null; addrPostalCode: string | null; addrWojewodztwo: string | null; addrPowiat: string | null; addrGmina: string | null; addrMiejscowosc: string | null; addrStreet: string | null; addrHouseNo: string | null; addrAptNo: string | null; uaStanowisko: string | null; uaKzisCode: string | null; uaPkd: string | null; positions: RefFactoryPosition[] }
 interface RefPosition { id: number; name: string; kzisCode: string | null }
 interface RefAttachment { id: number; companyId: number; label: string; fileName: string; period: string | null; createdAt: string }
@@ -25,7 +25,7 @@ interface Reference { companies: (RefCompany & { attachments: RefAttachment[] })
 const STATUS_COLOR: Record<string, "slate" | "green" | "amber" | "blue" | "rose"> = { queued: "slate", running: "blue", awaiting_code: "amber", review: "amber", signing: "blue", submitted: "green", done: "green", failed: "rose", cancelled: "slate" };
 const STATUS_LABEL: Record<string, string> = { queued: "у черзі", running: "виконується", awaiting_code: "чекає код SMS", review: "на перегляді", signing: "підпис", submitted: "подано", done: "готово", failed: "помилка", cancelled: "скасовано" };
 const OPEN = new Set(["queued", "running", "awaiting_code", "review", "signing"]);
-type Tab = "account" | "companies" | "factories" | "positions" | "history";
+type Tab = "account" | "companies" | "factories" | "history";
 
 export function PracaGovSettings() {
   const t = useT();
@@ -35,7 +35,6 @@ export function PracaGovSettings() {
     { id: "account", label: t("Акаунт"), icon: <KeyRound className="h-3.5 w-3.5" /> },
     { id: "companies", label: t("Фірми"), icon: <Building2 className="h-3.5 w-3.5" /> },
     { id: "factories", label: t("Фабрики"), icon: <FactoryIcon className="h-3.5 w-3.5" /> },
-    { id: "positions", label: t("Посади"), icon: <Briefcase className="h-3.5 w-3.5" /> },
     { id: "history", label: t("Історія подач"), icon: <History className="h-3.5 w-3.5" /> },
   ];
   return (
@@ -53,7 +52,6 @@ export function PracaGovSettings() {
       {tab === "account" && <AccountsTab ready={status?.ready !== false} />}
       {tab === "companies" && <CompaniesTab />}
       {tab === "factories" && <FactoriesTab />}
-      {tab === "positions" && <PositionsTab />}
       {tab === "history" && <HistoryTab />}
     </div>
   );
@@ -73,9 +71,7 @@ function useReference() {
   const err = (e: any) => toast.error(e.message);
   const company = useMutation({ mutationFn: (v: { id: number; patch: any }) => patch(`/praca-gov/reference/company/${v.id}`, v.patch), onSuccess: inv, onError: err });
   const factory = useMutation({ mutationFn: (v: { id: number; patch: any }) => patch(`/praca-gov/reference/factory/${v.id}`, v.patch), onSuccess: inv, onError: err });
-  const factoryPos = useMutation({ mutationFn: (v: { id: number; positionId: number; patch: any }) => patch(`/praca-gov/reference/factory/${v.id}/position/${v.positionId}`, v.patch), onSuccess: inv, onError: err });
-  const position = useMutation({ mutationFn: (v: { id: number; patch: any }) => patch(`/praca-gov/reference/position/${v.id}`, v.patch), onSuccess: inv, onError: err });
-  return { ...q, company, factory, factoryPos, position };
+  return { ...q, company, factory };
 }
 const TH = "px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400";
 const TD = "px-2 py-1 align-middle";
@@ -252,13 +248,15 @@ function CompanyAttachments({ company: c }: { company: RefCompany & { attachment
 function FactoriesTab() {
   const t = useT();
   const r = useReference();
+  const me = useMe();
+  const canContractData = can(me, "editData") || can(me, "contractData");
   const [open, setOpen] = useState<Set<number>>(new Set());
   if (r.isLoading || !r.data) return <Spinner />;
   const toggle = (id: number) => setOpen(s => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const complete = (f: RefFactory) => !!(f.addrWojewodztwo && f.addrPowiat && f.addrGmina);
   return (
     <div className="space-y-2">
-      <p className="text-xs text-slate-500">{t("Секція 3.4: адреса місця роботи зі словника TERYT (województwo маленькими — lubelskie; powiat — «m. Lublin» або «lubelski»; gmina і miejscowość як у TERYT). Секції 3.2–3.3: як назвати посаду і який код KZiS подавати на цій фабриці — за замовчуванням для всіх, або окремо по посадах.")}</p>
+      <p className="text-xs text-slate-500">{t("Секція 3.4: адреса місця роботи зі словника TERYT (województwo маленькими — lubelskie; powiat — «m. Lublin» або «lubelski»; gmina і miejscowość як у TERYT). Секції 3.2–3.3 (посада й код KZiS) беруться з «Даних для умов» — тут їх лише видно.")}</p>
       {r.data.factories.map(f => (
         <Card key={f.id}>
           <button onClick={() => toggle(f.id)} className="flex w-full items-center gap-3 px-4 py-2.5 text-left">
@@ -287,24 +285,28 @@ function FactoriesTab() {
               </div>
               <div>
                 <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">3.2 Stanowisko · 3.3 Kod zawodu (KZiS)</div>
+                {/* посада й код zawodu правляться в одному місці — «Дані для умов» (те саме піде в умову); тут лише видно, що піде у форму */}
                 <table className="w-full text-sm">
-                  <thead><tr><th className={TH}>{t("Посада у нас")}</th><th className={TH}>{t("Як подати (Stanowisko / rodzaj pracy)")}</th><th className={TH}>KZiS</th></tr></thead>
+                  <thead><tr><th className={TH}>{t("Посада у нас")}</th><th className={TH}>{t("Stanowisko — як в умові")}</th><th className={TH}>KZiS</th></tr></thead>
                   <tbody>
                     <tr className="border-t border-slate-100 bg-slate-50/60">
-                      <td className={cn(TD, "text-slate-500 italic")}>{t("за замовчуванням для всіх посад фабрики")}</td>
-                      <td className={TD}><Cell value={f.uaStanowisko} placeholder={f.contractDuties || t("напр. Pracownik produkcji — pakowanie")} onSave={v => r.factory.mutate({ id: f.id, patch: { uaStanowisko: v } })} /></td>
-                      <td className={TD}><KzisInput value={f.uaKzisCode} placeholder="932990" className="w-28" showName={false} onCommit={v => r.factory.mutate({ id: f.id, patch: { uaKzisCode: v } })} /></td>
+                      <td className={cn(TD, "text-slate-500 italic")}>{t("для людей без посади на фабриці")}</td>
+                      <td className={TD}>{f.uaStanowisko || <span className="text-amber-700">{t("не задано")}</span>}</td>
+                      <td className={cn(TD, "font-mono text-xs")}>{f.uaKzisCode || <span className="font-sans text-amber-700">{t("не задано")}</span>}</td>
                     </tr>
-                    {f.positions.map(p => (
+                    {f.positions.map(p => { const kz = p.kzisCode || f.uaKzisCode || r.data!.positions.find(x => x.id === p.positionId)?.kzisCode; return (
                       <tr key={p.positionId} className="border-t border-slate-100">
                         <td className={cn(TD, "whitespace-nowrap text-slate-700")}>{p.name}</td>
-                        <td className={TD}><Cell value={p.uaStanowisko} placeholder={f.uaStanowisko || p.contractDuties || p.name || ""} onSave={v => r.factoryPos.mutate({ id: f.id, positionId: p.positionId, patch: { uaStanowisko: v } })} /></td>
-                        <td className={TD}><KzisInput value={p.kzisCode} placeholder={f.uaKzisCode || r.data!.positions.find(x => x.id === p.positionId)?.kzisCode || "—"} className="w-28" showName={false} onCommit={v => r.factoryPos.mutate({ id: f.id, positionId: p.positionId, patch: { kzisCode: v } })} /></td>
-                      </tr>))}
-                    {f.positions.length === 0 && <tr><td colSpan={3} className={cn(TD, "text-xs text-slate-400")}>{t("На фабриці не налаштовано посад — діє рядок «за замовчуванням» або код посади з розділу «Посади»")}</td></tr>}
+                        <td className={TD}>{p.contractName || p.name}</td>
+                        <td className={cn(TD, "font-mono text-xs")}>{kz || <span className="font-sans text-amber-700">{t("не задано")}</span>}</td>
+                      </tr>); })}
                   </tbody>
                 </table>
-                <p className="mt-1 text-[11px] text-slate-400">{t("Порожнє поле = беремо з рядка вище: посада на фабриці → фабрика → обовʼязки з умови → назва посади. Сірий текст у полі показує, що саме піде.")}</p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {t("Назва посади й код zawodu — ті самі, що в умові. Змінюються в одному місці:")}{" "}
+                  {canContractData ? <a href="/settings?tab=contractData" className="text-blue-600 hover:underline">{t("Налаштування → Дані для умов")}</a> : <span>{t("Налаштування → Дані для умов")} ({t("веде відділ кадрів")})</span>}
+                  {" · "}{t("типовий код посади — Налаштування → Посади")}
+                </p>
               </div>
               <div>
                 <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">3.6 Liczba godzin pracy w miesiącu (umowa zlecenie)</div>
@@ -321,20 +323,6 @@ function FactoriesTab() {
   );
 }
 
-// ── Посади ────────────────────────────────────────────────────────────────────
-function PositionsTab() {
-  const t = useT();
-  const r = useReference();
-  if (r.isLoading || !r.data) return <Spinner />;
-  return (
-    <Card className="p-4">
-      <p className="mb-2 text-xs text-slate-500">{t("Код zawodu KZiS посади за замовчуванням — вибирається з довідника: почніть вводити код або назву zawodu. Приклади: 932101 Pakowacz ręczny · 932990 Pozostali robotnicy wykonujący prace proste w przemyśle · 834401 Kierowca operator wózków jezdniowych. На фабриці можна задати інший.")}</p>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {r.data.positions.map(p => <div key={p.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-sm"><span className="text-slate-700">{p.name}</span><KzisInput value={p.kzisCode} placeholder={t("код або назва")} className="w-28" showName={false} onCommit={v => r.position.mutate({ id: p.id, patch: { kzisCode: v } })} /></div>)}
-      </div>
-    </Card>
-  );
-}
 
 // ── Історія подач ─────────────────────────────────────────────────────────────
 function HistoryTab() {

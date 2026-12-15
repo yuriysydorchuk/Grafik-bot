@@ -10,10 +10,12 @@ import { countryNamePl } from "../../lib/countries";
 import { dateStr } from "../taskUtils";
 import { contractCompanyOf } from "../legalityRecompute";
 import { positionForFactory } from "../workerPositions";
+import { resolveContractOfficial } from "../contracts";
 
 export interface UaFormPayload {
   workerId: number; workerName: string; companyId: number | null; companyName: string;
   factoryId?: number | null; // фабрика подачі — години з документа йдуть у профіль саме на неї (services/notifyHours.ts)
+  factoryName?: string | null; // внутрішня назва фабрики — лише для підписів у панелі (у форму не йде)
   contextPattern: string;                 // підрядок назви організації для «Zmiana kontekstu»
   miejscowosc: string;                    // місто складання (шапка форми)
   kraz: string; email: string; telefon: string;
@@ -121,8 +123,8 @@ export async function buildUaFormPayload(workerId: number, companyId: number | n
   const [pos] = posId ? await db.select().from(positionsTable).where(eq(positionsTable.id, posId)) : [undefined];
   const [fp] = posId && f ? await db.select().from(factoryPositionsTable).where(and(eq(factoryPositionsTable.factoryId, f.id), eq(factoryPositionsTable.positionId, posId))) : [undefined];
   const [contract] = await db.select().from(contractsTable).where(and(eq(contractsTable.workerId, workerId), f ? eq(contractsTable.factoryId, f.id) : isNull(contractsTable.factoryId), sql`${contractsTable.status} in ('signed','sent','viewed','worker_signed')`)).orderBy(desc(contractsTable.id)).limit(1);
-  const { KSIEG_STD_BRUTTO } = await import("../svodni");
-  const rate = f?.contractRateBrutto ?? KSIEG_STD_BRUTTO();
+  const official = await resolveContractOfficial(f?.id ?? null, posId ?? null);
+  const rate = official.rate.value; // ставка «в умові»: посади на фабриці → фабрики → мінімальна року
   // Tytuł pobytu — з документів (подачі Влади 09–10.2026: власник karty czasowej подається як POBYT CZASOWY, не OCHRONA CZASOWA);
   // zaświadczenie o złożeniu wniosku (справа в toku) → pobyt na podstawie art. 108; решта громадян UA — OCHRONA CZASOWA
   const today0 = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
@@ -172,7 +174,7 @@ export async function buildUaFormPayload(workerId: number, companyId: number | n
   }
 
   const payload: UaFormPayload = {
-    workerId, workerName: w.fullName, companyId: cid, companyName: c?.name ?? "", factoryId: f?.id ?? null,
+    workerId, workerName: w.fullName, companyId: cid, companyName: c?.name ?? "", factoryId: f?.id ?? null, factoryName: f?.name ?? null,
     contextPattern: contextPatternFor(c?.legalName ?? c?.name),
     miejscowosc: c?.city ?? "",
     kraz: c?.kraz ?? "", email: c?.contactEmail ?? "", telefon: c?.contactPhone ?? "",
@@ -187,11 +189,16 @@ export async function buildUaFormPayload(workerId: number, companyId: number | n
       // PKD — діяльності, яку виконує cudzoziemiec (по фабриці, напр. 1039Z на овочево-фруктових заводах), не PKD агенції;
       // фолбек — PKD фірми. Класифікація PKD 2025 (подачі Влади 10.2026).
       pkdVersion: "PKD_2025", pkd: (f?.uaPkd || c?.pkd || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase(),
-      // посада для повідомлення: по посаді на фабриці → по фабриці → обовʼязки умови → назва посади
-      stanowisko: fp?.uaStanowisko || f?.uaStanowisko || fp?.contractDuties || f?.contractDuties || pos?.name || "",
+      // посада для повідомлення = назва посади в умові (рішення власника 15.12.2026: «має бути таке саме»):
+      // Налаштування → Дані для умов → посада на фабриці; порожньо — назва з каталогу; людина без посади —
+      // типова назва фабрики. Окремого «Stanowisko для powiadomienia» більше немає.
+      stanowisko: official.stanowisko.text,
       zawodKod: fp?.kzisCode || f?.uaKzisCode || pos?.kzisCode || "",
       miejsce: { kodPocztowy: f?.addrPostalCode ?? "", wojewodztwo: f?.addrWojewodztwo ?? "", powiat: f?.addrPowiat ?? "", gmina: f?.addrGmina ?? "", miejscowosc: f?.addrMiejscowosc ?? "", ulica: f?.addrStreet ?? "", nrDomu: f?.addrHouseNo ?? "", nrLokalu: f?.addrAptNo ?? "" },
-      infoDodatkowe: f ? `${f.name}${f.address ? ` — ${f.address}` : ""}` : "",
+      // «Informacje dodatkowe o miejscu»: клієнт і місце роботи — для КОЖНОЇ фірми, агенції й аутсорсингу
+      // (рішення власника 15.12.2026: «там же ж мало бути»). Офіційна назва клієнта з «Даних для умов»;
+      // поки її не вписали — внутрішня назва фабрики, як було до 15.12.
+      infoDodatkowe: f ? [official.clientName ?? f.name, official.workplace ?? f.address].filter(Boolean).join(" — ") : "",
       rodzajUmowy: RODZAJ_UMOWY_ZLECENIE,
       // години — ЛИШЕ з налаштувань фабрики (рішення власника 15.10.2026; перед подачею правляться вручну)
       godzinMiesiac: f?.uaNotifyHours != null ? String(f.uaNotifyHours) : "",

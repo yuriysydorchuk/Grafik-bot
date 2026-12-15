@@ -37,15 +37,17 @@ export async function attachConfirmation(sub: UaSubmission, file: { absPath: str
     await syncUaNotificationTasks().catch(() => {});
   }
   if (docId) {
-    const title = `Powiadomienie UA — ${p.companyName}${p.praca.infoDodatkowe ? ` · ${p.praca.infoDodatkowe.split(" — ")[0]}` : ""} · od ${p.praca.dataPodjecia} · ${p.praca.godzinMiesiac} h/mies.`;
+    // внутрішня назва фабрики для підписів: нові подачі несуть її окремо; у старих вона — перша частина infoDodatkowe
+    const facLabel = p.factoryName ?? (p.praca.infoDodatkowe.split(" — ")[0] || "");
+    const title = `Powiadomienie UA — ${p.companyName}${facLabel ? ` · ${facLabel}` : ""} · od ${p.praca.dataPodjecia} · ${p.praca.godzinMiesiac} h/mies.`;
     await db.update(workerDocumentsTable).set({
       title, number: confirmationNo, validFrom: p.praca.dataPodjecia,
-      attrs: { source: "praca_gov_robot", submissionId: sub.id, companyId: p.companyId, companyName: p.companyName, factoryId: p.factoryId ?? null, factory: p.praca.infoDodatkowe.split(" — ")[0] || null,
+      attrs: { source: "praca_gov_robot", submissionId: sub.id, companyId: p.companyId, companyName: p.companyName, factoryId: p.factoryId ?? null, factory: facLabel || null,
         dateFrom: p.praca.dataPodjecia, dateFromActual: p.praca.dataPodjeciaFakt ?? p.praca.dataPodjecia, hoursPerMonth: Number(p.praca.godzinMiesiac) || null, hourlyRate: p.praca.stawkaGodz, position: p.praca.stanowisko, kzis: p.praca.zawodKod, confirmationNo },
     }).where(eq(workerDocumentsTable.id, docId));
     // години з повідомлення → профіль на фабрику подачі (якщо там нема ручного значення) + сводна
     try {
-      const factoryId = p.factoryId ?? await notifyFactoryOfDocument(sub.workerId, { factory: p.praca.infoDodatkowe.split(" — ")[0] || null });
+      const factoryId = p.factoryId ?? await notifyFactoryOfDocument(sub.workerId, { factory: facLabel || null });
       await applyNotificationHours({ workerId: sub.workerId, factoryId, hours: Number(p.praca.godzinMiesiac) || null, documentId: docId, effectiveDate: p.praca.dataPodjeciaFakt ?? p.praca.dataPodjecia });
     } catch (e) { logger.warn({ err: String(e), workerId: sub.workerId }, "powiadomienie: hours → profile failed"); }
   }

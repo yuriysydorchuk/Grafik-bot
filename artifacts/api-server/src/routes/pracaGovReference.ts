@@ -32,7 +32,7 @@ router.get("/praca-gov/reference", async (_req: AuthedRequest, res) => {
     db.select({ id: factoriesTable.id, name: factoriesTable.name, address: factoriesTable.address, city: factoriesTable.city, companyId: factoriesTable.companyId, isOffice: factoriesTable.isOffice, contractDuties: factoriesTable.contractDuties,
       addrPostalCode: factoriesTable.addrPostalCode, addrWojewodztwo: factoriesTable.addrWojewodztwo, addrPowiat: factoriesTable.addrPowiat, addrGmina: factoriesTable.addrGmina, addrMiejscowosc: factoriesTable.addrMiejscowosc, addrStreet: factoriesTable.addrStreet, addrHouseNo: factoriesTable.addrHouseNo, addrAptNo: factoriesTable.addrAptNo,
       uaStanowisko: factoriesTable.uaStanowisko, uaKzisCode: factoriesTable.uaKzisCode, uaPkd: factoriesTable.uaPkd, uaNotifyHours: factoriesTable.uaNotifyHours }).from(factoriesTable).orderBy(asc(factoriesTable.name)),
-    db.select({ factoryId: factoryPositionsTable.factoryId, positionId: factoryPositionsTable.positionId, name: positionsTable.name, contractDuties: factoryPositionsTable.contractDuties, uaStanowisko: factoryPositionsTable.uaStanowisko, kzisCode: factoryPositionsTable.kzisCode, sortOrder: factoryPositionsTable.sortOrder }).from(factoryPositionsTable).leftJoin(positionsTable, eq(positionsTable.id, factoryPositionsTable.positionId)).orderBy(asc(factoryPositionsTable.sortOrder)),
+    db.select({ factoryId: factoryPositionsTable.factoryId, positionId: factoryPositionsTable.positionId, name: positionsTable.name, contractDuties: factoryPositionsTable.contractDuties, contractName: factoryPositionsTable.contractName, uaStanowisko: factoryPositionsTable.uaStanowisko, kzisCode: factoryPositionsTable.kzisCode, sortOrder: factoryPositionsTable.sortOrder }).from(factoryPositionsTable).leftJoin(positionsTable, eq(positionsTable.id, factoryPositionsTable.positionId)).orderBy(asc(factoryPositionsTable.sortOrder)),
     db.select({ id: positionsTable.id, name: positionsTable.name, kzisCode: positionsTable.kzisCode, isActive: positionsTable.isActive }).from(positionsTable).orderBy(asc(positionsTable.sortOrder)),
   ]);
   const coName = new Map(cos.map(c => [c.id, c.name]));
@@ -72,7 +72,9 @@ router.patch("/praca-gov/reference/factory/:id", async (req: AuthedRequest, res)
 router.patch("/praca-gov/reference/factory/:id/position/:positionId", async (req: AuthedRequest, res) => {
   const fid = idOf(req.params.id), pid = idOf(req.params.positionId); if (!fid || !pid) return fail(res, 400, "Невірний id");
   const b = req.body ?? {}; const patch: Record<string, unknown> = {};
-  if (b.uaStanowisko !== undefined) patch.uaStanowisko = str(b.uaStanowisko);
+  // Stanowisko в повідомленні = назва посади в умові (одне поле, рішення власника 15.12.2026) — те саме, що
+  // в «Дані для умов»; старий ключ uaStanowisko від відкритих вкладок пишемо туди ж
+  if (b.contractName !== undefined || b.uaStanowisko !== undefined) patch.contractName = str(b.contractName !== undefined ? b.contractName : b.uaStanowisko);
   try {
     if (b.kzisCode !== undefined) { const [cur] = await db.select({ k: factoryPositionsTable.kzisCode }).from(factoryPositionsTable).where(and(eq(factoryPositionsTable.factoryId, fid), eq(factoryPositionsTable.positionId, pid))); patch.kzisCode = kzis(b.kzisCode, cur?.k); }
   } catch (e: any) { return fail(res, 400, e.message); }

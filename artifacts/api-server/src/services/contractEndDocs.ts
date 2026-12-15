@@ -14,7 +14,7 @@ import { and, eq, gte, inArray, isNotNull, lte, ne, or, isNull, gt, sql } from "
 import { addDaysStr } from "../lib/dates";
 import { createTask, resolveAssignee, warsawToday, dateStr, mdEsc, OPEN_STATUSES } from "./tasks";
 import { normalizeChecklist } from "./taskUtils";
-import { generateContract, stampDraftWithCompany, sendContractForSignature, EVENT_KINDS, DATA_AUTO_FINALIZE, DATA_SOURCE_CONTRACT, DATA_EXTENDS_CONTRACT } from "./contracts";
+import { generateContract, stampDraftWithCompany, sendContractForSignature, extractPlaceholderKeys, EVENT_KINDS, DATA_AUTO_FINALIZE, DATA_SOURCE_CONTRACT, DATA_EXTENDS_CONTRACT, CONTRACT_GAP_PLACEHOLDERS } from "./contracts";
 import { notifyAdminById } from "../bot/notify";
 import { logger } from "../lib/logger";
 
@@ -74,7 +74,7 @@ export async function collectContractEndCandidates(today = warsawToday()): Promi
 // плейсхолдера (лише okres zatrudnienia). Рахуємо по підписаних умовах працівника цієї фірми, що
 // перетинають період (подієві документи не рахуються).
 async function workplacePhrase(workerId: number, companyId: number | null, from: string | null, to: string): Promise<string> {
-  const rows = await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId, dateFrom: contractsTable.dateFrom, dateTo: contractsTable.dateTo, fname: factoriesTable.name })
+  const rows = await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId, dateFrom: contractsTable.dateFrom, dateTo: contractsTable.dateTo, fname: factoriesTable.name, legalName: factoriesTable.legalName })
     .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
     .where(and(eq(contractsTable.workerId, workerId), eq(contractsTable.status, "signed"), isNotNull(contractsTable.factoryId), companyId != null ? eq(contractsTable.companyId, companyId) : sql`true`));
   const events = await eventContractIds(rows.map(r => r.id));
@@ -83,11 +83,27 @@ async function workplacePhrase(workerId: number, companyId: number | null, from:
     if (events.has(r.id)) continue;
     const f = dateStr(r.dateFrom), t = dateStr(r.dateTo);
     if ((t && from && t < from) || (f && f > to)) continue; // не перетинається з періодом
-    if (r.fname) names.add(r.fname);
+    // офіційна назва клієнта (Налаштування → Дані для умов); внутрішня назва фабрики — лише поки її не заповнено
+    const client = r.legalName?.trim() || r.fname;
+    if (client) names.add(client);
   }
   if (names.size === 1) return `u klienta: ${[...names][0]}`;
   const [co] = companyId != null ? await db.select({ legalName: companiesTable.legalName, name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId)) : [];
   return names.size > 1 ? `w ${co?.legalName ?? co?.name ?? "firmie"} (różni klienci)` : "";
+}
+
+// Документи звільнення беруть офіційну назву клієнта й місце роботи (Налаштування → Дані для умов). Ланцюжок
+// звільнення через незаповнену фабрику не зупиняється — документ виходить з внутрішньою назвою, але задача
+// про це попереджає першим рядком, щоб його не надіслали людині як є.
+const CLIENT_KEYS = ["Miejsce pracy zaświadczenia", ...CONTRACT_GAP_PLACEHOLDERS.clientName];
+async function internalNameWarning(tpl: Tpl, factoryId: number | null): Promise<string | null> {
+  if (factoryId == null) return null;
+  const used = new Set(Object.values((tpl.body ?? {}) as Record<string, string>).flatMap(b => extractPlaceholderKeys(b ?? "")));
+  const [f] = await db.select({ legalName: factoriesTable.legalName, workplace: factoriesTable.contractWorkplace }).from(factoriesTable).where(eq(factoriesTable.id, factoryId));
+  const miss: string[] = [];
+  if (!f?.legalName?.trim() && CLIENT_KEYS.some(k => used.has(k))) miss.push("офіційну назву клієнта");
+  if (!f?.workplace?.trim() && CONTRACT_GAP_PLACEHOLDERS.workplace.some(k => used.has(k))) miss.push("місце виконання роботи");
+  return miss.length ? `⚠ У документі стоїть внутрішня назва фабрики: не заповнено ${miss.join(" і ")} (Налаштування → Дані для умов). Не надсилайте, поки не виправите.` : null;
 }
 
 // Сам документ (без задачі): пакет з шаблону виду, маркери авто-підпису фірми й умови-джерела,
@@ -181,11 +197,12 @@ export async function issueEventDocId(opts: {
   const tpl = await pickEventTemplate(opts.kind, c.factoryId, c.companyId ?? null);
   if (!tpl) return null;
   const assignee = await resolveAssignee({ factoryId: c.factoryId, ruleCode: "termination_doc", useScheduler: true });
+  const warn = await internalNameWarning(tpl, c.factoryId).catch(() => null);
   // СПЕРШУ задача (unique source_key = замок), потім документ; збій генерації → задачу прибираємо
   let task: { id: number };
   try {
     task = await createTask({
-      kind: "task", title: opts.title, priority: "normal", dueAt: addDaysStr(warsawToday(), 3), assigneeAdminId: assignee,
+      kind: "task", title: opts.title, description: warn, priority: "normal", dueAt: addDaysStr(warsawToday(), 3), assigneeAdminId: assignee,
       workerId: worker.id, factoryId: c.factoryId, source: "auto:termination_doc", sourceKey: key,
       autoParams: { workerName: worker.fullName, forContractId: c.id, dateFrom: dateStr(c.dateFrom), dateTo: opts.dateTo, signRequired: true, docKind: opts.kind },
       checklist: normalizeChecklist([{ id: "", text: opts.checklistFirst, done: false }, { id: "", text: "Надіслати працівнику на підпис", done: false, auto: "sent" }]),

@@ -15,7 +15,7 @@ import { db, factoriesTable, workersTable, workerFactoriesTable, svodniRowsTable
   workerDocumentsTable, workerBadaniaTable, workerBankAccountsTable, contractsTable,
   advanceRequestsTable, tasksTable, taskAssigneesTable, clothingItemsTable,
   scheduleEntriesTable, unplannedWorkersTable, workerFactoryCodesTable, hoursDisputesTable, absenceRequestsTable, workerShiftLogsTable,
-  svodniClearsTable, workerChangesTable, factoryPayoutRulesTable, emailTemplatesTable } from "@workspace/db";
+  svodniClearsTable, workerChangesTable, factoryPayoutRulesTable, emailTemplatesTable, documentTemplatesTable } from "@workspace/db";
 import { and, eq, isNull, or, sql, type SQL, type AnyColumn } from "drizzle-orm";
 import type { AuthedRequest } from "./auth";
 
@@ -188,6 +188,8 @@ type Check =
   | { kind: "svodniCity" }                            // body.city обовʼязковий і в скоупі
   | { kind: "svodniRowIds" }                          // body.rowIds — кожен рядок у скоупі
   | { kind: "ownEmailTemplate" }                      // m[1] = id шаблону листа: створений цим адміном і не стандартний
+  | { kind: "docTemplateNew" }                        // тіло нового шаблону документа: лише «обрані фабрики» зі скоупу, не стандартний
+  | { kind: "docTemplate" }                           // m[1] = id шаблону документа: свій (див. docTemplateManageable) і зміни привʼязки — лише на свої фабрики
   | { kind: "requireIds"; field: string };            // body[field] — непорожній масив (вибіркова дія; людей звіряє хендлер)
 
 type LookupTable = "doc" | "badania" | "bank" | "wf" | "contract" | "contractRead" | "advance" | "clothing" | "entry" | "unplanned" | "factoryCode" | "shiftLog" | "dispute" | "absenceReq" | "change" | "payoutRule";
@@ -201,6 +203,16 @@ const ANY = "GET,POST,PUT,PATCH,DELETE";
 const SCOPE_RULES: Rule[] = [
   // Довідники (без персональних даних) і списки з фільтрацією в хендлері
   R("GET", /^\/(companies|positions|document-types|document-templates|clothing\/stock|clothing\/types)$/, { kind: "free" }),
+  // бібліотека шаблонів документів для ролі зі сторінкою «Шаблони документів»: читати — усі (сам шаблон,
+  // довідник плейсхолдерів, прев'ю верстки; персональних даних там немає). Створювати й правити (#93,
+  // рішення власника 15.12.2026) — лише шаблони СВОЇХ фабрик: новий і клон привʼязуються тільки до фабрик
+  // скоупу; стандартні, «скрізь», «по фірмах» і шаблони чужих фабрик — лише перегляд і «взяти за основу».
+  R("GET", /^\/document-templates\/(?:placeholders|\d+)$/, { kind: "free" }, "/document-templates"),
+  R("POST", /^\/document-templates\/preview$/, { kind: "free" }, "/document-templates"),
+  R("POST", /^\/document-templates$/, { kind: "docTemplateNew" }, "/document-templates"),
+  R("POST", /^\/document-templates\/\d+\/clone$/, { kind: "free" }, "/document-templates"), // клон нікуди не привʼязаний, автор — цей адмін
+  R("PUT,DELETE", /^\/document-templates\/(\d+)$/, { kind: "docTemplate" }, "/document-templates"),
+  R("POST", /^\/document-templates\/(\d+)\/translate$/, { kind: "docTemplate" }, "/document-templates"),
   // дзвіночок: хендлер віддає скоуп-адміну порожній список
   R("GET", /^\/notifications$/, { kind: "free" }),
   // живі зміни на «Огляді»: хендлер віддає лише фабрики скоупу (до 12.2026 віджет мовчки отримував 403 кожні 30 с)
@@ -251,6 +263,13 @@ const SCOPE_RULES: Rule[] = [
   // довідник посад — лише ДОДАТИ нову (перейменування/видалення зачепили б інші міста — поза списком)
   R("GET", /^\/factories\/(\d+)\/positions$/, { kind: "factory" }, SETTINGS),
   R("PUT,DELETE", /^\/factories\/(\d+)\/positions\/\d+$/, { kind: "factory" }, SETTINGS),
+  // «Дані для умов» (routes/contractData.ts, cap editData | contractData): список фільтрує хендлер, правка й
+  // реєстр за NIP — фабрика зі скоупу; переклад — без даних людей
+  R("GET", /^\/contract-data$/, { kind: "free" }, SETTINGS),
+  R("PATCH", /^\/contract-data\/factories\/(\d+)$/, { kind: "factory" }, SETTINGS),
+  R("PUT", /^\/contract-data\/factories\/(\d+)\/positions\/\d+$/, { kind: "factory" }, SETTINGS),
+  R("GET", /^\/contract-data\/factories\/(\d+)\/registry$/, { kind: "factory" }, SETTINGS),
+  R("POST", /^\/contract-data\/translate$/, { kind: "free" }, SETTINGS),
   R("POST", /^\/positions$/, { kind: "free" }, SETTINGS),
   // Шаблони листа з графіком (Налаштування → Email-шаблони): читати всі (правило GET вище), створювати свої,
   // правити й видаляти лише СВОЇ не стандартні; «зробити стандартним» — поза списком
@@ -385,6 +404,27 @@ async function lookupAllowed(scope: AdminScope, table: LookupTable, id: number):
   return workerInScope(scope, r?.workerId ?? null);
 }
 
+/** Шаблон документа, який скоуп-адмін може правити: не стандартний, привʼязаний лише до фабрик його скоупу;
+ *  ще нікуди не привʼязаний (щойно створений або клон) — лише власний. Дзеркало — web `DocumentTemplates.tsx`. */
+export function docTemplateManageable(scope: AdminScope, adminId: number, tpl: { isBase: boolean; scope: string; scopeFactoryIds: unknown; createdBy: number | null }): boolean {
+  const ids = Array.isArray(tpl.scopeFactoryIds) ? (tpl.scopeFactoryIds as unknown[]).map(Number) : [];
+  if (tpl.isBase || tpl.scope !== "factory") return false;
+  return ids.length ? ids.every(f => factoryInScope(scope, f)) : tpl.createdBy === adminId;
+}
+/** Тіло створення/зміни шаблону від скоуп-адміна: привʼязка лише «обрані фабрики» зі скоупу, без «стандартний»
+ *  і без фірм. `full` — створення (поля привʼязки обовʼязкові); при зміні звіряється лише те, що прийшло. */
+function docTemplateBodyOk(scope: AdminScope, b: any, full: boolean): boolean {
+  if (b.isBase !== undefined && b.isBase !== false) return false; // обробник читає `!!isBase`: "true" і 1 теж зробили б шаблон стандартним
+  if (b.scopeCompanyIds !== undefined && !(Array.isArray(b.scopeCompanyIds) && b.scopeCompanyIds.length === 0)) return false;
+  if ((full || b.scope !== undefined) && b.scope !== "factory") return false;
+  if (full || b.scopeFactoryIds !== undefined) {
+    if (!Array.isArray(b.scopeFactoryIds)) return false;
+    const ids = (b.scopeFactoryIds as unknown[]).map(Number);
+    if (ids.some(f => !Number.isInteger(f) || !factoryInScope(scope, f))) return false;
+  }
+  return true;
+}
+
 const deny = (res: Response) => res.status(403).json({ error: "Немає доступу до даних цього міста/фабрики", code: "scope" });
 
 export async function scopeGate(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -446,6 +486,14 @@ export async function scopeGate(req: AuthedRequest, res: Response, next: NextFun
         if (!Number.isInteger(id)) return deny(res);
         const [tpl] = await db.select({ by: emailTemplatesTable.createdByAdminId, isDefault: emailTemplatesTable.isDefault }).from(emailTemplatesTable).where(eq(emailTemplatesTable.id, id));
         return tpl && tpl.by === req.admin!.adminId && !tpl.isDefault ? next() : deny(res);
+      }
+      case "docTemplateNew": return docTemplateBodyOk(scope, b, true) ? next() : deny(res);
+      case "docTemplate": {
+        if (!Number.isInteger(id)) return deny(res);
+        const [tpl] = await db.select({ isBase: documentTemplatesTable.isBase, scope: documentTemplatesTable.scope, scopeFactoryIds: documentTemplatesTable.scopeFactoryIds, createdBy: documentTemplatesTable.createdBy })
+          .from(documentTemplatesTable).where(eq(documentTemplatesTable.id, id));
+        if (!tpl || !docTemplateManageable(scope, req.admin!.adminId, tpl)) return deny(res);
+        return req.method !== "PUT" || docTemplateBodyOk(scope, b, false) ? next() : deny(res);
       }
       case "requireIds": {
         const arr = b[rule.check.field];

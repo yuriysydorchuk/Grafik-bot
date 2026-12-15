@@ -28,7 +28,7 @@ after(async () => { if (hasTestDb) { await closeBrowser(); await closeDb(); } })
 
 async function mkFactory(name = "Fabryka Testowa"): Promise<{ factoryId: number; companyId: number }> {
   const [co] = await db.insert(companiesTable).values({ name: "Euro Support", legalName: "Euro Support Sp. z o.o.", nip: "9462698100" }).returning({ id: companiesTable.id });
-  const [fa] = await db.insert(factoriesTable).values({ name, address: "Poznań", companyId: co!.id }).returning({ id: factoriesTable.id });
+  const [fa] = await db.insert(factoriesTable).values({ name, address: "Poznań", companyId: co!.id, legalName: "Klient Testowy S.A.", contractWorkplace: "ul. Testowa 1, 60-001 Poznań" }).returning({ id: factoriesTable.id });
   return { factoryId: fa!.id, companyId: co!.id };
 }
 

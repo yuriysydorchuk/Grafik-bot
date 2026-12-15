@@ -30,7 +30,7 @@ import { factoryInScope } from "../lib/scope";
 import { KSIEG_STD_BRUTTO } from "../services/svodni";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, sniffDocMime, compressUploadImage } from "../lib/uploads";
 import { processPassport, passportOcrConfigured, mrzNationalityToCatalog, trustedPassportDraft, type PassportDraft, type MrzResult } from "../services/docai";
-import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractDuties, sendContractForSignature, EVENT_KINDS, asLang } from "../services/contracts";
+import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractOfficial, officialGapsFor, extractPlaceholderKeys, CONTRACT_GAP_PLACEHOLDERS, sendContractForSignature, EVENT_KINDS, asLang } from "../services/contracts";
 import { ensureDocumentType } from "../services/workerDocuments";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
 import { randomInviteCode } from "../lib/invite";
@@ -68,8 +68,12 @@ router.get("/contracts", WD, async (req, res) => {
 router.get("/workers/:id/document-set", WD, async (req, res) => {
   const workerId = Number(req.params.id);
   const factoryId = req.query.factoryId ? Number(req.query.factoryId) : null;
+  // фірма й посада, обрані в модалці генерації (#92, 15.12.2026): без них чекліст підбирав шаблони за фірмою
+  // ПРОФІЛЮ — пакет на ES виходив з «Regulamin — KLINEX»
+  const companyId = req.query.companyId ? Number(req.query.companyId) : null;
+  const positionId = req.query.positionId ? Number(req.query.positionId) : null;
   try {
-    const templates = await resolveDocumentSet(workerId, factoryId);
+    const templates = await resolveDocumentSet(workerId, factoryId, Number.isInteger(companyId) && companyId! > 0 ? companyId : null, Number.isInteger(positionId) && positionId! > 0 ? positionId : null);
     ok(res, templates.map(t => ({ id: t.id, kind: t.kind, title: t.title })));
   } catch (e: any) {
     fail(res, 400, e?.message ?? "Не вдалося підібрати комплект");
@@ -318,14 +322,36 @@ router.post("/workers/:id/contracts", WD, async (req, res) => {
   if (facId != null) {
     const { contractPositionChoice, changeFactoryPosition } = await import("../services/workerPositions");
     const choice = await contractPositionChoice(workerId, facId);
-    if (posId != null) {
+    // та сама посада, що вже діє на ЦІЙ фабриці, — не зміна; а явний вибір, коли своєї посади тут немає (#80),
+    // зберігаємо завжди — навіть якщо він збігся з посадою з іншої фабрики
+    const changesPosition = posId != null && (posId !== choice.positionId || choice.needsChoice);
+    if (changesPosition) {
       const admin = (req as AuthedRequest).admin!;
       if (!["editData", "workerProfile"].some(c => hasCap(admin.role, admin.caps, c as any))) return fail(res, 403, "Посаду людини міняє роль із правом редагувати профіль");
       if (!(await db.select({ id: positionsTable.id }).from(positionsTable).where(eq(positionsTable.id, posId))).length) return fail(res, 404, "Посаду не знайдено");
-      await changeFactoryPosition(workerId, facId, posId, admin.adminId ?? null);
-    } else if (choice.needsChoice && !keepProfilePosition) {
+    } else if (posId == null && choice.needsChoice && !keepProfilePosition) {
       return res.status(400).json({ error: "Оберіть посаду людини на фабриці умови — зараз підставилась би посада з іншої фабрики", code: "positionRequired" });
     }
+    // Офіційні дані умови (#88, 15.12.2026): без назви клієнта / місця праці / розписаних обовʼязків умова вийшла б
+    // із внутрішніми назвами зі сводної — зупиняємо ДО зміни посади й генерації. Звіряємо лише плейсхолдери,
+    // які є в шаблонах цього пакета (Regulamin без «Nazwa Klienta» прогалиною не блокується).
+    {
+      const ids = Array.isArray(templateIds) ? templateIds.map(Number).filter(n => Number.isInteger(n) && n > 0) : [];
+      const tpls = ids.length
+        ? await db.select({ body: documentTemplatesTable.body }).from(documentTemplatesTable).where(inArray(documentTemplatesTable.id, ids))
+        : await resolveDocumentSet(workerId, facId, companyId ? Number(companyId) : null, posId);
+      const official = await resolveContractOfficial(facId, posId ?? choice.positionId);
+      const gaps = officialGapsFor(official, tpls.flatMap(tp => Object.values((tp.body ?? {}) as Record<string, string>)));
+      if (gaps.length) {
+        const [fac] = await db.select({ name: factoriesTable.name }).from(factoriesTable).where(eq(factoriesTable.id, facId));
+        const LABEL: Record<string, string> = { clientName: "офіційна назва клієнта", workplace: "місце виконання роботи", duties: "обовʼязки (Czynności) для посади" };
+        return res.status(400).json({
+          error: `Не заповнено дані для умови на фабриці «${fac?.name ?? facId}»: ${gaps.map(g => LABEL[g]).join(", ")}. Заповніть у Налаштування → Дані для умов — внутрішні назви зі сводної в умову не йдуть.`,
+          code: "officialDataMissing", gaps, factoryId: facId,
+        });
+      }
+    }
+    if (changesPosition) await changeFactoryPosition(workerId, facId, posId!, (req as AuthedRequest).admin!.adminId ?? null);
   }
   try {
     const contract = await generateContract({
@@ -690,10 +716,22 @@ router.get("/workers/:id/contract-duties", WD, async (req, res) => {
   if (!worker) return fail(res, 404, "Працівника не знайдено");
   const factoryId = req.query.factoryId ? Number(req.query.factoryId) : null;
   const { positionForFactory, contractPositionChoice } = await import("../services/workerPositions");
-  const duties = await resolveContractDuties(await positionForFactory(Number(req.params.id), worker.positionId, factoryId), factoryId); // посада на фабриці (#12)
+  // посада, обрана в модалці (ще не збережена), — превʼю показує, що піде в умову саме з нею (15.12.2026)
+  const picked = req.query.positionId ? Number(req.query.positionId) : null;
+  const posId = Number.isInteger(picked) && picked! > 0 ? picked : await positionForFactory(Number(req.params.id), worker.positionId, factoryId); // посада на фабриці (#12)
+  const official = await resolveContractOfficial(factoryId, posId);
   // яка посада піде в умову і чи треба її обрати (#80): фабрика не основна і своєї посади на ній немає
   const position = factoryId ? await contractPositionChoice(Number(req.params.id), factoryId) : null;
-  ok(res, { ...duties, position });
+  // прогалини, через які POST /workers/:id/contracts відмовить для ЦИХ шаблонів (та сама перевірка) — модалка
+  // показує їх до натискання «Згенерувати»
+  const ids = String(req.query.templateIds ?? "").split(",").map(Number).filter(n => Number.isInteger(n) && n > 0);
+  const tpls = ids.length ? await db.select({ body: documentTemplatesTable.body }).from(documentTemplatesTable).where(inArray(documentTemplatesTable.id, ids)) : [];
+  const bodies = tpls.flatMap(tp => Object.values((tp.body ?? {}) as Record<string, string>));
+  const blocking = officialGapsFor(official, bodies);
+  // які офіційні поля обрані шаблони взагалі містять: аутсорсингова умова клієнта не називає — модалка не лякає «не заповнено»
+  const used = new Set(bodies.flatMap(b => extractPlaceholderKeys(b ?? "")));
+  const uses = (Object.keys(CONTRACT_GAP_PLACEHOLDERS) as (keyof typeof CONTRACT_GAP_PLACEHOLDERS)[]).filter(g => CONTRACT_GAP_PLACEHOLDERS[g].some(k => used.has(k)));
+  ok(res, { ...official.duties, position, official, blocking, uses });
 });
 
 // Превʼю ставки {%Wynagrodzenie%} для модалки генерації (15.10.2026): та сама черга, що й у
@@ -702,11 +740,15 @@ router.get("/workers/:id/contract-duties", WD, async (req, res) => {
 router.get("/workers/:id/contract-rate", WD, async (req, res) => {
   const workerId = Number(req.params.id);
   const factoryId = req.query.factoryId ? Number(req.query.factoryId) : null;
-  const [factory] = factoryId ? await db.select({ rate: factoriesTable.contractRateBrutto }).from(factoriesTable).where(eq(factoriesTable.id, factoryId)) : [undefined];
+  // та сама черга, що й у buildContractData: ставка посади на фабриці «в умові» → фабрики → мінімальна року
+  const picked = req.query.positionId ? Number(req.query.positionId) : null;
+  const [w] = await db.select({ positionId: workersTable.positionId }).from(workersTable).where(eq(workersTable.id, workerId));
+  const posId = Number.isInteger(picked) && picked! > 0 ? picked : await (await import("../services/workerPositions")).positionForFactory(workerId, w?.positionId ?? null, factoryId);
+  const def = (await resolveContractOfficial(factoryId, posId)).rate;
   const [last] = factoryId ? await db.select({ rate: contractsTable.contractRateBrutto }).from(contractsTable)
     .where(and(eq(contractsTable.workerId, workerId), eq(contractsTable.factoryId, factoryId), sql`${contractsTable.contractRateBrutto} is not null`))
     .orderBy(desc(contractsTable.id)).limit(1) : [];
-  ok(res, { defaultRate: factory?.rate ?? KSIEG_STD_BRUTTO(), source: factory?.rate != null ? "factory" : "minimum", lastRate: last?.rate ?? null });
+  ok(res, { defaultRate: def.value, source: def.source, lastRate: last?.rate ?? null });
 });
 
 // Список умов працівника з назвами фабрики/фірми і файлами пакета — картка в

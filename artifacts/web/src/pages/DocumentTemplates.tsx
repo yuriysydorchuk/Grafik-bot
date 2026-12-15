@@ -8,6 +8,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Plus, Copy, Trash2, Languages, Star, Bold, Italic, Underline, Pilcrow, AlignCenter, Eye, Code2, Download, Upload, FileJson } from "lucide-react";
 import { get, post, put, del } from "../lib/api";
+import { useMe } from "../lib/hooks";
 import { Card, Spinner, Select, Empty, Badge, Label, Button, Input, Textarea, Modal } from "../components/ui";
 import { PdfPreview } from "../components/PdfPreview";
 import { PageHeader } from "../components/Layout";
@@ -29,7 +30,7 @@ const KIND_KEYS = Object.keys(KIND_LABEL);
 
 type Template = {
   id: number; kind: string; title: string; isBase: boolean; isActive: boolean;
-  scope: "all" | "company" | "factory"; scopeCompanyIds: number[]; scopeFactoryIds: number[];
+  scope: "all" | "company" | "factory"; scopeCompanyIds: number[]; scopeFactoryIds: number[]; createdBy?: number | null;
   positionId: number | null; body: Record<string, string>; langIsManual: Record<string, boolean>;
   placeholders: string[]; updatedAt: string;
 };
@@ -56,6 +57,14 @@ function scopeSummary(t: Template, companies: { id: number; name: string }[], fa
   return names.length ? `Фабрики: ${names.join(", ")}` : "Лише ручний вибір";
 }
 
+// Доступ по містах (#93): правити можна лише шаблони СВОЇХ фабрик — не стандартні, привʼязані тільки до фабрик
+// зі свого списку; ще нікуди не привʼязаний шаблон — лише власний. Дзеркало `docTemplateManageable` (lib/scope.ts).
+function canManage(tpl: Template, me: { id: number; scope?: unknown } | undefined, myFactories: { id: number }[]): boolean {
+  if (!me?.scope) return true;
+  if (tpl.isBase || tpl.scope !== "factory") return false;
+  return tpl.scopeFactoryIds.length ? tpl.scopeFactoryIds.every(id => myFactories.some(f => f.id === id)) : tpl.createdBy === me.id;
+}
+
 export default function DocumentTemplates() {
   const t = useT();
   const qc = useQueryClient();
@@ -64,6 +73,9 @@ export default function DocumentTemplates() {
   const [editingId, setEditingId] = useState<number | "new" | null>(null);
   const [newKind, setNewKind] = useState<string>("umowa");
   const [showImport, setShowImport] = useState(false);
+  // доступ по містах: читає всю бібліотеку, править лише шаблони своїх фабрик (canManage); імпорт файлом — ні
+  const me = useMe();
+  const scoped = !!me?.scope;
 
   const { data: rows = [], isLoading } = useQuery<Template[]>({
     queryKey: ["document-templates"], queryFn: () => get("/document-templates"),
@@ -90,7 +102,7 @@ export default function DocumentTemplates() {
       <PageHeader title={t("Шаблони документів")} subtitle={t("HTML-бібліотека з {%Плейсхолдерами%} — редагуй, прив'язуй до фабрик/компаній, керуй мовами")} />
       <Card className="mb-4 flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <div className="flex items-center gap-2">
-          <Button variant="secondary" onClick={() => setShowImport(true)}><Upload className="h-4 w-4" /> {t("Імпорт")}</Button>
+          {!scoped && <Button variant="secondary" onClick={() => setShowImport(true)}><Upload className="h-4 w-4" /> {t("Імпорт")}</Button>}
           <button
             onClick={() => downloadJson(rows.map(exportPayload), "document-templates-all.json")}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
@@ -98,13 +110,14 @@ export default function DocumentTemplates() {
             <Download className="h-4 w-4" /> {t("Експорт усіх")}
           </button>
         </div>
-        <div className="flex items-center gap-2">
+        {<div className="flex items-center gap-2">
           <Select value={newKind} onChange={e => setNewKind(e.target.value)} className="w-56">
             {KIND_KEYS.map(k => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
           </Select>
           <Button onClick={() => setEditingId("new")}><Plus className="h-4 w-4" /> {t("Новий шаблон")}</Button>
-        </div>
+        </div>}
       </Card>
+      {scoped && <p className="mb-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">{t("Ви правите шаблони фабрик свого міста. Спільні шаблони — лише перегляд: щоб змінити текст для своєї фабрики, натисніть «Клонувати», привʼяжіть копію до фабрики й правте її.")}</p>}
 
       <Card className="mb-4 px-2 py-2">
         <div className="flex flex-wrap items-center gap-1">
@@ -133,8 +146,8 @@ export default function DocumentTemplates() {
                 <span className="text-slate-500">{scopeSummary(tpl, companies, factories)}</span>
                 <span className="text-xs text-slate-400">{Object.keys(tpl.body).filter(l => tpl.body[l]?.trim()).join("/")}</span>
                 <div className="ml-auto flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50/60 p-0.5">
-                  <button onClick={() => setEditingId(tpl.id)} className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-red-600 hover:shadow-sm" title={t("Редагувати")}><Languages className="h-3.5 w-3.5" /></button>
-                  <button
+                  <button onClick={() => setEditingId(tpl.id)} className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-red-600 hover:shadow-sm" title={canManage(tpl, me, factories) ? t("Редагувати") : t("Переглянути")}><Languages className="h-3.5 w-3.5" /></button>
+                  {<button
                     onClick={async () => {
                       const title = prompt(t("Назва нового шаблону:"), `${tpl.title} (копія)`);
                       if (title === null) return;
@@ -142,12 +155,12 @@ export default function DocumentTemplates() {
                       qc.invalidateQueries({ queryKey: ["document-templates"] });
                       setEditingId(clone.id);
                     }}
-                    className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-red-600 hover:shadow-sm" title={t("Клонувати — взяти за основу")}><Copy className="h-3.5 w-3.5" /></button>
+                    className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-red-600 hover:shadow-sm" title={t("Клонувати — взяти за основу")}><Copy className="h-3.5 w-3.5" /></button>}
                   <button onClick={() => downloadJson(exportPayload(tpl), `${slug(tpl.title)}.json`)}
                     className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-red-600 hover:shadow-sm" title={t("Експорт у файл")}><Download className="h-3.5 w-3.5" /></button>
-                  <button
+                  {canManage(tpl, me, factories) && <button
                     onClick={async () => { if (await confirm({ title: t("Видалити шаблон?"), danger: true, confirmText: t("Видалити") })) del1.mutate(tpl.id); }}
-                    className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-rose-600 hover:shadow-sm" title={t("Видалити")}><Trash2 className="h-3.5 w-3.5" /></button>
+                    className="rounded-md p-1.5 text-slate-500 hover:bg-white hover:text-rose-600 hover:shadow-sm" title={t("Видалити")}><Trash2 className="h-3.5 w-3.5" /></button>}
                 </div>
               </div>
             ))}
@@ -277,15 +290,18 @@ function TemplateEditor({ id, initialKind, companies, factories, onClose }: {
 }) {
   const t = useT();
   const qc = useQueryClient();
+  const me = useMe();
+  const scoped = !!me?.scope; // доступ по містах: лише «обрані фабрики» зі свого списку, без «стандартний»
   const isNew = id === "new";
   const { data: tpl, isLoading } = useQuery<Template>({
     queryKey: ["document-templates", id], queryFn: () => get(`/document-templates/${id}`), enabled: !isNew,
   });
+  const viewOnly = scoped && !isNew && (!tpl || !canManage(tpl, me, factories)); // чужий/спільний шаблон — дивитись і прев'ю
   const { data: palette = [] } = useQuery<string[]>({ queryKey: ["document-templates", "placeholders"], queryFn: () => get("/document-templates/placeholders") });
 
   const [title, setTitle] = useState("");
   const [kind, setKind] = useState(initialKind);
-  const [scope, setScope] = useState<"all" | "company" | "factory">("all");
+  const [scope, setScope] = useState<"all" | "company" | "factory">(scoped ? "factory" : "all");
   const [scopeCompanyIds, setScopeCompanyIds] = useState<number[]>([]);
   const [scopeFactoryIds, setScopeFactoryIds] = useState<number[]>([]);
   const [isBase, setIsBase] = useState(false);
@@ -346,7 +362,8 @@ function TemplateEditor({ id, initialKind, companies, factories, onClose }: {
 
   const save = useMutation({
     mutationFn: async () => {
-      const payload = { title, kind, scope, scopeCompanyIds, scopeFactoryIds, isBase, body };
+      // скоуп-адмін шле лише привʼязку до фабрик (фірми й «стандартний» сервер від нього не приймає)
+      const payload = scoped ? { title, kind, scope: "factory", scopeFactoryIds, body } : { title, kind, scope, scopeCompanyIds, scopeFactoryIds, isBase, body };
       return isNew ? post<Template>("/document-templates", payload) : put<Template>(`/document-templates/${id}`, payload);
     },
     onSuccess: r => {
@@ -386,17 +403,18 @@ function TemplateEditor({ id, initialKind, companies, factories, onClose }: {
             <Label>{t("Де застосовується")}</Label>
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex rounded-lg border border-slate-300 bg-white p-0.5 text-xs font-semibold">
-                {([["all", "Скрізь"], ["company", "Обрані компанії"], ["factory", "Обрані фабрики"]] as const).map(([v, label]) => (
+                {([["all", "Скрізь"], ["company", "Обрані компанії"], ["factory", "Обрані фабрики"]] as const).filter(([v]) => !scoped || viewOnly || v === "factory").map(([v, label]) => (
                   <button key={v} onClick={() => setScope(v)} type="button"
                     className={`rounded-md px-2.5 py-1.5 transition ${scope === v ? "bg-red-600 text-white" : "text-slate-600 hover:bg-slate-50"}`}>
                     {t(label)}
                   </button>
                 ))}
               </div>
-              <label className="flex items-center gap-1.5 text-sm text-slate-600">
-                <input type="checkbox" checked={isBase} onChange={e => setIsBase(e.target.checked)} />
+              {(!scoped || viewOnly) && <label className="flex items-center gap-1.5 text-sm text-slate-600">
+                <input type="checkbox" checked={isBase} onChange={e => setIsBase(e.target.checked)} disabled={viewOnly} />
                 {t("стандартний (база для клонування)")}
-              </label>
+              </label>}
+              {scoped && !viewOnly && scopeFactoryIds.length === 0 && <span className="text-xs text-amber-700">{t("Оберіть фабрику — без неї шаблон ніде не діє")}</span>}
             </div>
             {scope === "company" && (
               <div className="mt-2 flex flex-wrap gap-1.5">
@@ -440,7 +458,7 @@ function TemplateEditor({ id, initialKind, companies, factories, onClose }: {
                   <Eye className="h-3.5 w-3.5" /> {t("Прев'ю")}
                 </button>
               </div>
-              {!isNew && (
+              {!isNew && !viewOnly && (
                 <Button variant="ghost" onClick={() => translate.mutate()} loading={translate.isPending}>
                   <Languages className="h-4 w-4" /> {t("Перекласти з PL")}
                 </Button>
@@ -494,7 +512,7 @@ function TemplateEditor({ id, initialKind, companies, factories, onClose }: {
 
           <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
             <Button variant="secondary" onClick={onClose}>{t("Закрити")}</Button>
-            <Button onClick={() => save.mutate()} loading={save.isPending}>{t("Зберегти")}</Button>
+            {!viewOnly && <Button onClick={() => save.mutate()} loading={save.isPending}>{t("Зберегти")}</Button>}
           </div>
         </div>
       )}

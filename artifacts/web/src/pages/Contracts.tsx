@@ -12,6 +12,7 @@ import { Card, Spinner, Select, Empty, Badge, Label } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { useConfirm } from "../components/confirm";
 import { useT } from "../lib/i18n";
+import { linkNotSentToast } from "../lib/clipboard";
 
 type ContractRow = {
   id: number; workerId: number; factoryId: number | null; status: string;
@@ -47,7 +48,7 @@ export default function Contracts() {
   const cancel = useMutation({ mutationFn: (id: number) => post(`/contracts/${id}/cancel`), onSuccess: () => { inv(); toast.success(t("Скасовано")); }, onError: (e: any) => toast.error(e.message) });
   const send = useMutation({
     mutationFn: (id: number) => post<{ notified: boolean; link: string | null }>(`/contracts/${id}/send`),
-    onSuccess: r => { inv(); toast.success(r.notified ? t("Надіслано працівнику в Telegram") : t("Токен створено, але Telegram не надіслано — скопіюй лінк вручну")); if (r.link && !r.notified) navigator.clipboard?.writeText(r.link).catch(() => {}); },
+    onSuccess: r => { inv(); if (r.notified) toast.success(t("Надіслано працівнику в Telegram")); else linkNotSentToast(r.link, t); },
     onError: (e: any) => toast.error(e.message),
   });
 

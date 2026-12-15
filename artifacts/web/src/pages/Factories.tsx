@@ -129,7 +129,10 @@ const initialShifts = (f: FactoryX | null): ShiftTime[] => {
   return DEFAULT_SHIFTS.slice(0, f?.shiftCount ?? 3);
 };
 
-type PosRow = { positionId: number; rate: string; rateNetto: string; invoiceRate: string; contractDuties: string };
+// Дані для умови (офіційна назва клієнта, місце праці, обовʼязки, ставка в умові) — окремий розділ
+// Налаштування → «Дані для умов» (15.12.2026, #88). Ця форма їх НЕ шле: раніше вона слала порожні обовʼязки
+// посад (GET /factories їх не віддавав) і кожне збереження фабрики стирало Czynności усіх її посад.
+type PosRow = { positionId: number; rate: string; rateNetto: string; invoiceRate: string };
 function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutEdit, onClose, onSaved }: { factory: FactoryX | null; canRates: boolean; canInvoice: boolean; canPayoutView: boolean; canPayoutEdit: boolean; onClose: () => void; onSaved: () => void }) {
   const t = useT();
   // адмін з доступом по містах: фабрика мусить лишатись у його місті — місто вибирається зі списку доступу
@@ -155,7 +158,6 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     city: factory?.city ?? "",
     addrPostalCode: factory?.addrPostalCode ?? "", addrWojewodztwo: factory?.addrWojewodztwo ?? "", addrPowiat: factory?.addrPowiat ?? "", addrGmina: factory?.addrGmina ?? "",
     addrMiejscowosc: factory?.addrMiejscowosc ?? "", addrStreet: factory?.addrStreet ?? "", addrHouseNo: factory?.addrHouseNo ?? "", addrAptNo: factory?.addrAptNo ?? "",
-    contractDuties: factory?.contractDuties ?? "",
     minDaysPerWeek: factory?.minDaysPerWeek != null ? String(factory.minDaysPerWeek) : "",
     availabilityMode: (factory?.availabilityMode ?? "off") as AvailabilityMode,
     availabilityExtra: factory?.availabilityExtra != null ? String(factory.availabilityExtra) : "0",
@@ -180,17 +182,16 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     rateBrutto: factory?.rateBrutto != null ? String(factory.rateBrutto) : "",
     rateNetto: factory?.rateNetto != null ? String(factory.rateNetto) : "",
     nightAddon: factory?.nightAddon != null ? String(factory.nightAddon) : "",
-    contractRateBrutto: factory?.contractRateBrutto != null ? String(factory.contractRateBrutto) : "",
     clientNip: factory?.clientNip ?? "",
     pnlLabel: factory?.pnlLabel ?? "",
   });
   const [posRows, setPosRows] = useState<PosRow[]>(
-    (factory?.positions ?? []).map(p => ({ positionId: p.positionId, rate: p.rate != null ? String(p.rate) : "", rateNetto: p.rateNetto != null ? String(p.rateNetto) : "", invoiceRate: p.invoiceRate != null ? String(p.invoiceRate) : "", contractDuties: p.contractDuties ?? "" }))
+    (factory?.positions ?? []).map(p => ({ positionId: p.positionId, rate: p.rate != null ? String(p.rate) : "", rateNetto: p.rateNetto != null ? String(p.rateNetto) : "", invoiceRate: p.invoiceRate != null ? String(p.invoiceRate) : "" }))
   );
   const addPosRow = () => {
     const used = new Set(posRows.map(r => r.positionId));
     const next = allPositions.find(p => !used.has(p.id));
-    if (next) setPosRows(rows => [...rows, { positionId: next.id, rate: "", rateNetto: "", invoiceRate: "", contractDuties: "" }]);
+    if (next) setPosRows(rows => [...rows, { positionId: next.id, rate: "", rateNetto: "", invoiceRate: "" }]);
   };
   const setPosRow = (i: number, patch: Partial<PosRow>) => setPosRows(rows => rows.map((r, j) => j === i ? { ...r, ...patch } : r));
   const removePosRow = (i: number) => setPosRows(rows => rows.filter((_, j) => j !== i));
@@ -213,7 +214,6 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     name: v.name.trim(), address: v.address, city: v.city.trim() || null,
     addrPostalCode: v.addrPostalCode.trim() || null, addrWojewodztwo: v.addrWojewodztwo.trim() || null, addrPowiat: v.addrPowiat.trim() || null, addrGmina: v.addrGmina.trim() || null,
     addrMiejscowosc: v.addrMiejscowosc.trim() || null, addrStreet: v.addrStreet.trim() || null, addrHouseNo: v.addrHouseNo.trim() || null, addrAptNo: v.addrAptNo.trim() || null,
-    contractDuties: v.contractDuties.trim() || null,
     minDaysPerWeek: v.minDaysPerWeek.trim() ? Number(v.minDaysPerWeek) : null,
     availabilityMode: v.availabilityMode, availabilityExtra: Math.max(0, Number(v.availabilityExtra) || 0),
     companyId: v.companyId ? Number(v.companyId) : null,
@@ -226,11 +226,11 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
     paidTransport: v.paidTransport, transportFeePerShift: num(v.transportFeePerShift), transportFeeMonthCap: num(v.transportFeeMonthCap),
     // поля, на які немає права, не шлемо — бекенд і так їх ігнорує і зберігає наявні значення
     positions: v.usesPositions ? posRows.map(r => ({
-      positionId: r.positionId, contractDuties: r.contractDuties.trim() || null,
+      positionId: r.positionId,
       ...(canRates ? { rate: num(r.rate), rateNetto: num(r.rateNetto), invoiceRate: num(r.invoiceRate) } : {}),
     })) : [],
     shifts, stops: stops.filter(s => s.name.trim()),
-    ...(canRates ? { invoiceRate: num(v.invoiceRate), rateBrutto: num(v.rateBrutto), rateNetto: num(v.rateNetto), nightAddon: num(v.nightAddon), contractRateBrutto: num(v.contractRateBrutto) } : {}),
+    ...(canRates ? { invoiceRate: num(v.invoiceRate), rateBrutto: num(v.rateBrutto), rateNetto: num(v.rateNetto), nightAddon: num(v.nightAddon) } : {}),
     ...(canInvoice ? { clientNip: v.clientNip.trim() || null } : {}),
     ...(canPnlLabel ? { pnlLabel: v.pnlLabel.trim() || null } : {}),
   });
@@ -395,9 +395,6 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
                     {canRates && <Input value={r.invoiceRate} onChange={e => setPosRow(i, { invoiceRate: e.target.value })} placeholder={t("zł/год")} inputMode="decimal" className="w-16 shrink-0 px-1 text-center" />}
                     <button type="button" onClick={() => removePosRow(i)} className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"><X className="h-4 w-4" /></button>
                   </div>
-                  {/* Обов'язки в умові (Czynności) для ЦІЄЇ посади на цій фабриці — рішення власника 05.09.2026 */}
-                  <Textarea value={r.contractDuties} onChange={e => setPosRow(i, { contractDuties: e.target.value })} rows={1}
-                    placeholder={t("Обов'язки в умові (Czynności) для цієї посади")} className="text-xs" />
                 </div>
               ))}
               {posRows.length < allPositions.length && (
@@ -536,18 +533,10 @@ function FactoryModal({ factory, canRates, canInvoice, canPayoutView, canPayoutE
           </div>
           <p className="mt-1 text-xs text-slate-400">{t("Кожен отримувач може мати власний шаблон листа (Налаштування → Email-шаблони). Лист надсилається всім одразу.")}</p>
         </div>
-        <div>
-          <Label>{t("Опис обов'язків для Umowa (Czynności)")}</Label>
-          <Textarea value={v.contractDuties} onChange={set("contractDuties")} rows={2} placeholder={t("напр. prace porządkowe i pomocnicze")} />
-          <p className="mt-1 text-xs text-slate-400">{t("Загальний текст для фабрики — підставляється в Umowa, якщо для посади працівника вище не розписано свій. Порожньо — візьметься назва посади.")}</p>
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          {t("Тут — внутрішні налаштування фабрики (назва для сводної й графіку, зміни, бот, ставки). Те, що йде в умову, — офіційна назва клієнта, місце роботи, обовʼязки й ставка в умові — заповнюється окремо:")}{" "}
+          <a href="/settings?tab=contractData" className="font-medium text-red-600 hover:underline">{t("Налаштування → Дані для умов")}</a>
         </div>
-        {canRates && (
-          <div>
-            <Label>{t("Ставка в умові працівника (zł/год брутто)")}</Label>
-            <Input value={v.contractRateBrutto} onChange={set("contractRateBrutto")} placeholder={t("порожньо = мінімальна крайова")} inputMode="decimal" />
-            <p className="mt-1 text-xs text-slate-400">{t("Wynagrodzenie в Umowa. Окрема від ставки сводної/фактури нижче. Порожньо — підставиться законодавча мінімальна ставка. Для окремого працівника можна змінити при генерації документів у його профілі.")}</p>
-          </div>
-        )}
         {canRates && (
           <div>
             <Label>{t("Ставка фактури (zł/год, нетто — для фінансів)")}</Label>

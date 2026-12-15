@@ -18,6 +18,7 @@ export function useKzis() {
 }
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ł/g, "l").replace(/Ł/g, "L").toLowerCase();
 const MAX = 40;
+const LIST_MAX_H = 288; // = max-h-72
 
 export function KzisInput({ value, onCommit, placeholder, className, showName = true }: {
   value: string | null | undefined;
@@ -31,7 +32,7 @@ export function KzisInput({ value, onCommit, placeholder, className, showName = 
   const [q, setQ] = useState(cur);
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
-  const [rect, setRect] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [rect, setRect] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => { setQ(cur); }, [cur]);
 
@@ -46,7 +47,16 @@ export function KzisInput({ value, onCommit, placeholder, className, showName = 
   }, [q, index]);
   useEffect(() => { setHi(0); }, [q]);
 
-  const place = () => { const r = ref.current?.getBoundingClientRect(); if (!r) return; const width = Math.max(r.width, 340); setRect({ left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), top: r.bottom + 2, width }); }; // не вилазити за правий край
+  // Не вилазити за правий край; біля низу екрана список відкривається ВГОРУ (поле в останніх рядках
+  // списку посад — список обрізався за краєм вікна, Anton 09.12.2026), висота — не більша за вільне місце.
+  const place = () => {
+    const r = ref.current?.getBoundingClientRect(); if (!r) return;
+    const width = Math.max(r.width, 340);
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+    const below = window.innerHeight - r.bottom - 10, above = r.top - 10;
+    if (below < LIST_MAX_H && above > below) setRect({ left, bottom: window.innerHeight - r.top + 2, width, maxHeight: Math.min(LIST_MAX_H, above) });
+    else setRect({ left, top: r.bottom + 2, width, maxHeight: Math.min(LIST_MAX_H, Math.max(below, 120)) });
+  };
   useEffect(() => {
     if (!open) return;
     place();
@@ -81,7 +91,7 @@ export function KzisInput({ value, onCommit, placeholder, className, showName = 
           unknown ? "border-amber-400 bg-amber-50" : "border-slate-200", className)} />
       {showName && (name || unknown) && <span className={cn("mt-0.5 truncate text-[11px]", unknown ? "font-medium text-amber-700" : "text-slate-500")}>{name ?? t("немає в KZiS {v}", { v: data!.version })}</span>}
       {open && rect && matches.length > 0 && createPortal(
-        <ul className="fixed z-[90] max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-xl" style={{ left: rect.left, top: rect.top, width: rect.width }}>
+        <ul className="fixed z-[90] overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-xl" style={{ left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width, maxHeight: rect.maxHeight }}>
           {matches.map((m, i) => (
             <li key={m.code}>
               {/* onMouseDown — раніше за blur поля, інакше вибір губиться */}

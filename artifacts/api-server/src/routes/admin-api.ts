@@ -2678,14 +2678,15 @@ router.get("/factories", async (req, res) => {
   const rates = canFactoryRates(req);
   // per-factory positions (with the catalogue name/colour); rates → viewFinance|factoryRates
   const fp = await db
-    .select({ factoryId: factoryPositionsTable.factoryId, positionId: factoryPositionsTable.positionId, rate: factoryPositionsTable.rate, rateNetto: factoryPositionsTable.rateNetto, invoiceRate: factoryPositionsTable.invoiceRate, sortOrder: factoryPositionsTable.sortOrder, contractDuties: factoryPositionsTable.contractDuties, name: positionsTable.name, color: positionsTable.color })
+    .select({ factoryId: factoryPositionsTable.factoryId, positionId: factoryPositionsTable.positionId, rate: factoryPositionsTable.rate, rateNetto: factoryPositionsTable.rateNetto, invoiceRate: factoryPositionsTable.invoiceRate, sortOrder: factoryPositionsTable.sortOrder, contractDuties: factoryPositionsTable.contractDuties, contractName: factoryPositionsTable.contractName, kzisCode: factoryPositionsTable.kzisCode, contractRateBrutto: factoryPositionsTable.contractRateBrutto, name: positionsTable.name, color: positionsTable.color })
     .from(factoryPositionsTable)
     .leftJoin(positionsTable, eq(factoryPositionsTable.positionId, positionsTable.id))
     .orderBy(factoryPositionsTable.sortOrder, factoryPositionsTable.id);
   const posByFactory = new Map<number, any[]>();
   for (const p of fp) {
-    const entry: any = { positionId: p.positionId, name: p.name, color: p.color ?? "slate" };
-    if (rates) { entry.rate = p.rate; entry.rateNetto = p.rateNetto; entry.invoiceRate = p.invoiceRate; }
+    // офіційна частина посади (назва й обовʼязки в умові, KZiS) — не фінансова: з неї «Дані для умов» рахує прогалини
+    const entry: any = { positionId: p.positionId, name: p.name, color: p.color ?? "slate", contractName: p.contractName, contractDuties: p.contractDuties, kzisCode: p.kzisCode };
+    if (rates) { entry.rate = p.rate; entry.rateNetto = p.rateNetto; entry.invoiceRate = p.invoiceRate; entry.contractRateBrutto = p.contractRateBrutto; }
     (posByFactory.get(p.factoryId) ?? posByFactory.set(p.factoryId, []).get(p.factoryId)!).push(entry);
   }
   // отримувачі графіку (email + шаблон); clientEmail лишається кешем «усі через кому»
@@ -2702,6 +2703,9 @@ router.get("/factories", async (req, res) => {
   if (rates) return ok(res, withCo.map(({ clientNip, pnlLabel, ...rest }) => rest));
   ok(res, withCo.map(({ invoiceRate, rateBrutto, rateNetto, nightAddon, contractRateBrutto, clientNip, pnlLabel, ...rest }) => rest));
 });
+
+// Дані клієнта для умови (#88, 15.12.2026): офіційна назва й місце виконання роботи — не фінансові, пише editData
+const FACTORY_CONTRACT_TEXT = ["legalName", "contractWorkplace"] as const;
 
 // Replace a factory's position rows from a [{positionId, rate}] payload.
 // Ставки (rate/rateNetto/invoiceRate) — фінансові: без viewFinance|factoryRates
@@ -2720,7 +2724,10 @@ async function setFactoryPositions(factoryId: number, positions: any, ratesAllow
       // обов'язки в умові (Czynności) — не фінансове поле, зберігаються з будь-яким правом
       const contractDuties = p?.contractDuties !== undefined ? (String(p.contractDuties ?? "").trim() || null) : (old?.contractDuties ?? null);
       // поля powiadomienia (Налаштування → praca.gov.pl) ведуться окремим API — тут лише зберігаємо наявні
-      const ua = { uaStanowisko: old?.uaStanowisko ?? null, kzisCode: old?.kzisCode ?? null };
+      // офіційна назва й ставка в умові — так само окремим API (Налаштування → Дані для умов)
+      // переклад обовʼязків зберігається, поки польський текст той самий; змінили текст — старий переклад знімається
+      const ua = { uaStanowisko: old?.uaStanowisko ?? null, kzisCode: old?.kzisCode ?? null, contractName: old?.contractName ?? null, contractRateBrutto: old?.contractRateBrutto ?? null,
+        contractDutiesI18n: contractDuties === (old?.contractDuties ?? null) ? old?.contractDutiesI18n ?? null : null };
       return ratesAllowed
         ? { positionId, rate: parseRate(p?.rate), rateNetto: parseRate(p?.rateNetto), invoiceRate: parseRate(p?.invoiceRate), sortOrder: i, contractDuties, ...ua }
         : { positionId, rate: old?.rate ?? null, rateNetto: old?.rateNetto ?? null, invoiceRate: old?.invoiceRate ?? null, sortOrder: i, contractDuties, ...ua };
@@ -2797,6 +2804,7 @@ router.post("/factories", RW, async (req, res) => {
   if (req.body?.transportFeePerShift !== undefined) values.transportFeePerShift = parseRate(req.body.transportFeePerShift);
   if (req.body?.transportFeeMonthCap !== undefined) values.transportFeeMonthCap = parseRate(req.body.transportFeeMonthCap);
   if (req.body?.contractDuties !== undefined) values.contractDuties = String(req.body.contractDuties ?? "").trim() || null;
+  for (const k of FACTORY_CONTRACT_TEXT) if (req.body?.[k] !== undefined) values[k] = String(req.body[k] ?? "").trim() || null;
   if (canFinance(req)) {
     if (req.body?.clientNip !== undefined) {
       const nip = String(req.body.clientNip ?? "").replace(/\D/g, "");
@@ -2830,6 +2838,7 @@ router.get("/factories/:id/positions", RW, async (req, res) => {
     positionId: factoryPositionsTable.positionId, name: positionsTable.name, color: positionsTable.color, isActive: positionsTable.isActive,
     rate: factoryPositionsTable.rate, rateNetto: factoryPositionsTable.rateNetto, invoiceRate: factoryPositionsTable.invoiceRate,
     contractDuties: factoryPositionsTable.contractDuties, uaStanowisko: factoryPositionsTable.uaStanowisko, kzisCode: factoryPositionsTable.kzisCode,
+    contractName: factoryPositionsTable.contractName, contractRateBrutto: factoryPositionsTable.contractRateBrutto,
     catalogKzis: positionsTable.kzisCode,
   }).from(factoryPositionsTable).leftJoin(positionsTable, eq(factoryPositionsTable.positionId, positionsTable.id))
     .where(eq(factoryPositionsTable.factoryId, fid)).orderBy(factoryPositionsTable.sortOrder, factoryPositionsTable.id);
@@ -2840,7 +2849,7 @@ router.get("/factories/:id/positions", RW, async (req, res) => {
       sql`exists (select 1 from worker_factories wf where wf.worker_id = ${workersTable.id} and wf.factory_id = ${fid} and (wf.valid_to is null or wf.valid_to >= current_date))`)));
   const byPos = new Map<number | null, number>();
   for (const p of people) byPos.set(p.positionId, (byPos.get(p.positionId) ?? 0) + 1);
-  ok(res, rows.map(({ rate, rateNetto, invoiceRate, ...r }) => ({ ...r, workers: byPos.get(r.positionId) ?? 0, ...(rates ? { rate, rateNetto, invoiceRate } : {}) })));
+  ok(res, rows.map(({ rate, rateNetto, invoiceRate, contractRateBrutto, ...r }) => ({ ...r, workers: byPos.get(r.positionId) ?? 0, ...(rates ? { rate, rateNetto, invoiceRate, contractRateBrutto } : {}) })));
 });
 // Додати посаду на фабрику / оновити поля одного рядка (без перезапису всіх посад фабрики, як PATCH /factories/:id)
 router.put("/factories/:id/positions/:positionId", RW, async (req, res) => {
@@ -2853,14 +2862,20 @@ router.put("/factories/:id/positions/:positionId", RW, async (req, res) => {
   const b = req.body ?? {};
   const patch: Record<string, unknown> = {};
   const txt = (v: unknown) => String(v ?? "").trim() || null;
-  if (b.contractDuties !== undefined) patch.contractDuties = txt(b.contractDuties);
+  if (b.contractDuties !== undefined) {
+    patch.contractDuties = txt(b.contractDuties);
+    // польський текст змінили цим (старим) шляхом — збережений переклад уже не про нього (в умову піде автопереклад)
+    const [cur] = await db.select({ d: factoryPositionsTable.contractDuties }).from(factoryPositionsTable).where(and(eq(factoryPositionsTable.factoryId, fid), eq(factoryPositionsTable.positionId, pid)));
+    if (cur && (cur.d ?? null) !== patch.contractDuties) patch.contractDutiesI18n = null;
+  }
   if (b.uaStanowisko !== undefined) patch.uaStanowisko = txt(b.uaStanowisko);
+  if (b.contractName !== undefined) patch.contractName = txt(b.contractName);
   if (b.kzisCode !== undefined) { // код з чинної класифікації (lib/kzis.ts); уже збережений можна лишити
     const [cur] = await db.select({ k: factoryPositionsTable.kzisCode }).from(factoryPositionsTable).where(and(eq(factoryPositionsTable.factoryId, fid), eq(factoryPositionsTable.positionId, pid)));
     try { patch.kzisCode = parseKzis(b.kzisCode, cur?.k); } catch (e: any) { return fail(res, 400, e.message); }
   }
   // ставки — фінансові: без права мовчки ігноруються (як у setFactoryPositions)
-  if (canFactoryRates(req)) for (const k of ["rate", "rateNetto", "invoiceRate"] as const) if (b[k] !== undefined) patch[k] = parseRate(b[k]);
+  if (canFactoryRates(req)) for (const k of ["rate", "rateNetto", "invoiceRate", "contractRateBrutto"] as const) if (b[k] !== undefined) patch[k] = parseRate(b[k]);
   const [existing] = await db.select({ id: factoryPositionsTable.id }).from(factoryPositionsTable)
     .where(and(eq(factoryPositionsTable.factoryId, fid), eq(factoryPositionsTable.positionId, pid)));
   if (existing) {
@@ -2906,7 +2921,12 @@ router.patch("/factories/:id", RW, async (req, res) => {
   if (req.body?.paidTransport !== undefined) patch.paidTransport = !!req.body.paidTransport;
   if (req.body?.transportFeePerShift !== undefined) patch.transportFeePerShift = parseRate(req.body.transportFeePerShift);
   if (req.body?.transportFeeMonthCap !== undefined) patch.transportFeeMonthCap = parseRate(req.body.transportFeeMonthCap);
-  if (req.body?.contractDuties !== undefined) patch.contractDuties = String(req.body.contractDuties ?? "").trim() || null;
+  if (req.body?.contractDuties !== undefined) {
+    patch.contractDuties = String(req.body.contractDuties ?? "").trim() || null;
+    const [cur] = await db.select({ d: factoriesTable.contractDuties }).from(factoriesTable).where(eq(factoriesTable.id, id));
+    if (cur && (cur.d ?? null) !== patch.contractDuties) patch.contractDutiesI18n = null; // переклад — лише до того самого польського тексту
+  }
+  for (const k of FACTORY_CONTRACT_TEXT) if (req.body?.[k] !== undefined) patch[k] = String(req.body[k] ?? "").trim() || null;
   // NIP/P&L-підпис — лише viewFinance; ставки (оплата + фактурна) — також factoryRates
   if (canFinance(req)) {
     // привʼязка клієнта для P&L: NIP (матчинг фактур KSeF) + канонічний підпис

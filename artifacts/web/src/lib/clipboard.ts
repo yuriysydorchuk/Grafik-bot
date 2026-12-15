@@ -20,3 +20,15 @@ export async function copyText(value: string, t: (s: string) => string): Promise
 
 // YYYY-MM-DD → DD.MM.YYYY (польські формуляри й офіс копіюють дати в цьому вигляді)
 export const dateForCopy = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v.slice(8, 10)}.${v.slice(5, 7)}.${v.slice(0, 4)}` : v;
+
+// Лінк створено, але в Telegram він не пішов (людина не в боті): раніше тост казав «скопіюй лінк вручну»,
+// а самого лінка ніде не було видно (#84). Тепер лінк одразу в буфері, а тост висить 20 с з кнопкою «Копіювати»
+// — на випадок, коли браузер не дав скопіювати без кліку або буфер уже перезаписали.
+export function linkNotSentToast(link: string | null | undefined, t: (s: string) => string, note = ""): void {
+  if (!link) { toast.warning(t("У Telegram не надіслано: людина не в боті або заблокувала його.") + note); return; }
+  void navigator.clipboard?.writeText(link).catch(() => { /* не дав без кліку — є кнопка в тості */ });
+  toast.warning(t("У Telegram не надіслано: людина не в боті або заблокувала його. Лінк скопійовано — вставте його людині в месенджер.") + note, {
+    id: "link-not-sent", duration: 20000, description: link.length > 70 ? link.slice(0, 70) + "…" : link,
+    action: { label: t("Копіювати"), onClick: () => { void copyText(link, t); } },
+  });
+}

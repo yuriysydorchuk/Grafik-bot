@@ -223,21 +223,98 @@ export async function resolveContractCompanyId(workerId: number, factoryId: numb
 // → назва посади. `source` — щоб модалка генерації показала, звідки текст,
 // і попередила, коли для посади нічого не розписано.
 export type ContractDutiesSource = "position" | "factory" | "position_name" | "none";
-export async function resolveContractDuties(positionId: number | null, factoryId: number | null): Promise<{ text: string; source: ContractDutiesSource }> {
+// `i18n` — збережений офісом переклад цього ж тексту ({%Czynności język:uk%}); порожня мова — автопереклад.
+export const DUTY_LANGS = ["uk", "ru", "en", "es"] as const;
+export type DutyLang = (typeof DUTY_LANGS)[number];
+export type DutiesI18n = Partial<Record<DutyLang, string>>;
+/** Переклади з тіла запиту / з бази → лише відомі мови з непорожнім текстом; нічого не лишилось — null. */
+export function cleanDutiesI18n(v: unknown): DutiesI18n | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const out: DutiesI18n = {};
+  for (const l of DUTY_LANGS) { const t = (v as Record<string, unknown>)[l]; if (typeof t === "string" && t.trim()) out[l] = t.trim().slice(0, 4000); }
+  return Object.keys(out).length ? out : null;
+}
+export async function resolveContractDuties(positionId: number | null, factoryId: number | null): Promise<{ text: string; source: ContractDutiesSource; i18n?: DutiesI18n | null }> {
   if (factoryId != null && positionId != null) {
-    const [fp] = await db.select({ d: factoryPositionsTable.contractDuties }).from(factoryPositionsTable)
+    const [fp] = await db.select({ d: factoryPositionsTable.contractDuties, i18n: factoryPositionsTable.contractDutiesI18n }).from(factoryPositionsTable)
       .where(and(eq(factoryPositionsTable.factoryId, factoryId), eq(factoryPositionsTable.positionId, positionId)));
-    if (fp?.d) return { text: fp.d, source: "position" };
+    if (fp?.d) return { text: fp.d, source: "position", i18n: cleanDutiesI18n(fp.i18n) };
   }
   if (factoryId != null) {
-    const [f] = await db.select({ d: factoriesTable.contractDuties }).from(factoriesTable).where(eq(factoriesTable.id, factoryId));
-    if (f?.d) return { text: f.d, source: "factory" };
+    const [f] = await db.select({ d: factoriesTable.contractDuties, i18n: factoriesTable.contractDutiesI18n }).from(factoriesTable).where(eq(factoriesTable.id, factoryId));
+    if (f?.d) return { text: f.d, source: "factory", i18n: cleanDutiesI18n(f.i18n) };
   }
   if (positionId != null) {
     const [p] = await db.select({ name: positionsTable.name }).from(positionsTable).where(eq(positionsTable.id, positionId));
     if (p?.name) return { text: p.name, source: "position_name" };
   }
   return { text: "", source: "none" };
+}
+
+// ── Офіційні дані умови (15.12.2026, зголошення #88, рішення власника) ────────────────────────────────
+// Назва фабрики й посади в системі — ВНУТРІШНІ (сводна, графік: «AGRAM MOTYCZ», «Pracownik produkcji»);
+// в умову йдуть окремі офіційні поля (Налаштування → Дані для умов):
+//   клієнт      — factories.legal_name            → {%Nazwa Klienta%}
+//   місце праці — factories.contract_workplace    → {%Miejsce … wykonywania pracy%}
+//   посада      — factory_positions.contract_name → {%Stanowisko%} (порожньо — назва з каталогу) і те саме
+//                 значення — у 3.2 «Stanowisko» powiadomienia (рішення власника 15.12.2026: «має бути таке саме»)
+//   обовʼязки   — resolveContractDuties           → {%Czynności%}
+//   ставка      — ручна → посади на фабриці → фабрики «в умові» → мінімальна року → {%Wynagrodzenie%}
+// `gaps` — чого бракує, щоб умова не вийшла з внутрішніми назвами. Ручна генерація з панелі на цьому
+// зупиняється (officialGapsFor у POST /workers/:id/contracts); автоматичні подієві документи (zaświadczenie,
+// wypowiedzenie, aneks) лишаються на фолбеку — ланцюжок звільнення не має падати через незаповнену фабрику.
+// Тип співпраці — за фірмою: агенція праці тимчасової (є номер KRAZ: ES Group) називає в умові клієнта
+// (pracodawca użytkownik), аутсорсинг (Klinex, ESO) — ні: там лише місце й обовʼязки. Що саме вимагає
+// умова, визначають плейсхолдери її шаблону (officialGapsFor), тип — для підказок і powiadomienia.
+export type CompanyKind = "agency" | "outsourcing";
+export const companyKindOf = (c: { kraz?: string | null } | null | undefined): CompanyKind => (c?.kraz?.trim() ? "agency" : "outsourcing");
+export type ContractGap = "clientName" | "workplace" | "duties";
+export const CONTRACT_GAP_PLACEHOLDERS: Record<ContractGap, string[]> = {
+  clientName: ["Nazwa Klienta"],
+  workplace: ["Miejsce wykonywania pracy z projektu", "Miejsce lub miejsca wykonywania pracy"],
+  duties: ["Czynności"],
+};
+export type ContractOfficial = {
+  positionId: number | null;
+  positionName: string | null; // внутрішня назва посади (каталог)
+  stanowisko: { text: string; source: "contract" | "position_name" | "factory_default" | "none" };
+  duties: { text: string; source: ContractDutiesSource; i18n?: DutiesI18n | null };
+  clientName: string | null;
+  workplace: string | null;
+  rate: { value: number; source: "position" | "factory" | "minimum" };
+  gaps: ContractGap[];
+};
+export async function resolveContractOfficial(factoryId: number | null, positionId: number | null): Promise<ContractOfficial> {
+  const [factory] = factoryId != null
+    ? await db.select({ legalName: factoriesTable.legalName, workplace: factoriesTable.contractWorkplace, rate: factoriesTable.contractRateBrutto, defaultStanowisko: factoriesTable.uaStanowisko }).from(factoriesTable).where(eq(factoriesTable.id, factoryId))
+    : [undefined];
+  const [position] = positionId != null ? await db.select({ name: positionsTable.name }).from(positionsTable).where(eq(positionsTable.id, positionId)) : [undefined];
+  const [fp] = factoryId != null && positionId != null
+    ? await db.select({ name: factoryPositionsTable.contractName, rate: factoryPositionsTable.contractRateBrutto }).from(factoryPositionsTable)
+        .where(and(eq(factoryPositionsTable.factoryId, factoryId), eq(factoryPositionsTable.positionId, positionId)))
+    : [undefined];
+  const duties = await resolveContractDuties(positionId, factoryId);
+  const clientName = factory?.legalName?.trim() || null, workplace = factory?.workplace?.trim() || null;
+  const gaps: ContractGap[] = [];
+  if (factoryId != null) {
+    if (!clientName) gaps.push("clientName");
+    if (!workplace) gaps.push("workplace");
+    if (duties.source !== "position" && duties.source !== "factory") gaps.push("duties"); // назва посади — не опис обовʼязків
+  }
+  return {
+    positionId, positionName: position?.name ?? null,
+    // людина без посади на фабриці — типова назва фабрики (factories.ua_stanowisko, вкладка praca.gov.pl)
+    stanowisko: fp?.name?.trim() ? { text: fp.name.trim(), source: "contract" } : position?.name ? { text: position.name, source: "position_name" }
+      : factory?.defaultStanowisko?.trim() ? { text: factory.defaultStanowisko.trim(), source: "factory_default" } : { text: "", source: "none" },
+    duties, clientName, workplace,
+    rate: fp?.rate != null ? { value: fp.rate, source: "position" } : factory?.rate != null ? { value: factory.rate, source: "factory" } : { value: KSIEG_STD_BRUTTO(), source: "minimum" },
+    gaps,
+  };
+}
+/** Прогалини офіційних даних, які справді потраплять у документи: плейсхолдер є хоч в одному з шаблонів пакета. */
+export function officialGapsFor(official: ContractOfficial, bodies: string[]): ContractGap[] {
+  const used = new Set(bodies.flatMap(b => extractPlaceholderKeys(b)));
+  return official.gaps.filter(g => CONTRACT_GAP_PLACEHOLDERS[g].some(k => used.has(k)));
 }
 
 export async function buildContractData(
@@ -252,15 +329,17 @@ export async function buildContractData(
   const worker = { ...workerRow, positionId: await positionForFactory(workerId, workerRow.positionId, factoryId) };
   const [factory] = factoryId ? await db.select().from(factoriesTable).where(eq(factoriesTable.id, factoryId)) : [undefined];
   const [questionnaire] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, workerId));
-  const [position] = worker.positionId ? await db.select().from(positionsTable).where(eq(positionsTable.id, worker.positionId)) : [undefined];
+  // офіційна частина: назва клієнта, місце праці, назва посади й ставка в умові (#88) — не внутрішні назви зі сводної
+  const official = await resolveContractOfficial(factoryId, worker.positionId);
 
   // Ставка для {%Wynagrodzenie%} — ОКРЕМА від payroll-ставок (не hourlyRate/
   // rateBrutto): пер-генераційний override (адмін вписав вручну для цієї
-  // людини) → ставка фабрики "в умові" (factories.contract_rate_brutto,
-  // Налаштування → Фабрики) → останній рубіж — законодавча мінімальна ставка
+  // людини) → ставка посади на фабриці «в умові» (factory_positions.contract_rate_brutto)
+  // → ставка фабрики "в умові" (factories.contract_rate_brutto,
+  // Налаштування → Дані для умов) → останній рубіж — законодавча мінімальна ставка
   // zlecenia (Налаштування → Фінанси/ставки → «Сводні: мінімальна ставка
   // року», той самий KSIEG_STD_BRUTTO) — Wynagrodzenie ніколи не лишається пустим.
-  const rate = rateOverride ?? factory?.contractRateBrutto ?? KSIEG_STD_BRUTTO();
+  const rate = rateOverride ?? official.rate.value;
 
   const companyId = await resolveContractCompanyId(workerId, factoryId, companyIdOverride);
   const [company] = companyId ? await db.select().from(companiesTable).where(eq(companiesTable.id, companyId)) : [undefined];
@@ -330,13 +409,18 @@ export async function buildContractData(
     "Zamieszkania ulica pracownika": questionnaire?.zamUlica ?? "",
     "Zamieszkania numer domu pracownika": questionnaire?.zamNumerDomu ?? "",
     "Zamieszkania kod pocztowy pracownika": questionnaire?.zamKodPocztowy ?? "",
-    "Stanowisko": position?.name ?? "",
-    "Czynności": (await resolveContractDuties(worker.positionId, factoryId)).text,
+    "Stanowisko": official.stanowisko.text,
+    "Czynności": official.duties.text,
+    // переклад обовʼязків, який офіс зберіг у «Дані для умов», — замість автоперекладу (addTranslatedValues
+    // не чіпає вже заповнений ключ); мови без збереженого перекладу перекладаються автоматично
+    ...Object.fromEntries(Object.entries(official.duties.i18n ?? {}).map(([l, v]) => [`Czynności język:${l}`, v])),
     "Wynagrodzenie": `${String(rate).replace(".", ",")} zł`,
     "Wynagrodzenie kwota i typ": `${String(rate).replace(".", ",")} zł brutto za godzinę`,
-    "Nazwa Klienta": factory?.name ?? "",
-    "Miejsce wykonywania pracy z projektu": factory?.name ?? "",
-    "Miejsce lub miejsca wykonywania pracy": factory?.name ?? "",
+    // фолбек на внутрішню назву — лише для автоматичних подієвих документів і старих фабрик; ручну генерацію
+    // з незаповненими офіційними полями зупиняє officialGapsFor
+    "Nazwa Klienta": official.clientName ?? factory?.name ?? "",
+    "Miejsce wykonywania pracy z projektu": official.workplace ?? factory?.name ?? "",
+    "Miejsce lub miejsca wykonywania pracy": official.workplace ?? factory?.name ?? "",
     "Nazwa firmy": company?.legalName ?? company?.name ?? "",
     "NIP firmy": company?.nip ?? "",
     "KRS firmy": company?.krs ?? "",
@@ -368,10 +452,10 @@ export function missingFields(data: Record<string, string>, keys: string[]): str
 }
 
 // ── Резолюція комплекту документів (§2.2 плану: factory > company > all) ─────
-export async function resolveDocumentSet(workerId: number, factoryId: number | null, companyIdOverride?: number | null): Promise<DocumentTemplate[]> {
+export async function resolveDocumentSet(workerId: number, factoryId: number | null, companyIdOverride?: number | null, positionIdOverride?: number | null): Promise<DocumentTemplate[]> {
   const [worker] = await db.select().from(workersTable).where(eq(workersTable.id, workerId));
   if (!worker) throw new Error("Працівника не знайдено");
-  const workerPos = await positionForFactory(workerId, worker.positionId, factoryId);
+  const workerPos = positionIdOverride ?? await positionForFactory(workerId, worker.positionId, factoryId); // посада, обрана в модалці генерації, ще не збережена
   const [questionnaire] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, workerId));
   const companyId = await resolveContractCompanyId(workerId, factoryId, companyIdOverride); // company-scope шаблони — за фірмою умови
 

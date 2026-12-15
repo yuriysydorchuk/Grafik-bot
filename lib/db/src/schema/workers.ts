@@ -93,6 +93,14 @@ export const factoryPositionsTable = pgTable("factory_positions", {
   // саме на цій фабриці; фолбек — factories.ua_stanowisko/ua_kzis_code, далі positions.kzis_code/назва
   uaStanowisko: text("ua_stanowisko"),
   kzisCode: text("kzis_code"),
+  // Офіційна частина посади для умови (15.12.2026, зголошення #88): назва в {%Stanowisko%} (порожньо — внутрішня
+  // назва з каталогу) і ставка в {%Wynagrodzenie%} саме на цій посаді (порожньо — ставка фабрики «в умові»).
+  // Внутрішня назва (каталог) і ставки сводної (rate/rateNetto) в умову не йдуть.
+  contractName: text("contract_name"),
+  contractRateBrutto: real("contract_rate_brutto"),
+  // Переклад обовʼязків для двомовної умови ({%Czynności język:uk%}): офіс бачить і править його в
+  // «Дані для умов»; порожня мова — автопереклад при генерації. Скидається, коли міняється польський текст.
+  contractDutiesI18n: jsonb("contract_duties_i18n").$type<Partial<Record<"uk" | "ru" | "en" | "es", string>>>(),
 });
 
 export const workersTable = pgTable("workers", {
@@ -518,6 +526,11 @@ export const factoriesTable = pgTable("factories", {
   rateNetto: real("rate_netto"),    // базова ставка нетто PLN/год
   nightAddon: real("night_addon"),  // доплата за нічну годину, нетто PLN (null = нічних нема)
   contractDuties: text("contract_duties"), // опис обов'язків для {%Czynności%} в Umowa (worker-docs-signing) — фолбек: назва посади працівника
+  // Дані клієнта для умови (15.12.2026, #88): `name` — внутрішня назва (сводна, графік), в умову НЕ йде.
+  // legal_name → {%Nazwa Klienta%}; contract_workplace → {%Miejsce … wykonywania pracy%} (місто/адреса, як має стояти в умові)
+  legalName: text("legal_name"),
+  contractWorkplace: text("contract_workplace"),
+  contractDutiesI18n: jsonb("contract_duties_i18n").$type<Partial<Record<"uk" | "ru" | "en" | "es", string>>>(), // переклад обовʼязків за замовчуванням (як у посади)
   contractRateBrutto: real("contract_rate_brutto"), // ставка для {%Wynagrodzenie%} в Umowa (worker-docs-signing) — окремо від rateBrutto (payroll); NULL → мінімальна крайова (KSIEG_STD_BRUTTO), override на рівні конкретної людини — при генерації документа
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });

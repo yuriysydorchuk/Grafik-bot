@@ -266,9 +266,12 @@ export interface QuotaCell { ordered: { any: number; male: number; female: numbe
 // Отримувач графіку фабрики; templateId null = стандартний шаблон
 export interface EmailRecipient { id: number; email: string; name: string | null; templateId: number | null }
 export interface EmailTemplate { id: number; name: string; subject: string; body: string; isDefault: boolean; mine?: boolean; editable?: boolean }
-export interface FactoryPositionConf { positionId: number; name?: string | null; color?: string | null; rate?: number | null; invoiceRate?: number | null; contractDuties?: string | null }
+// contractName/contractDuties/kzisCode — офіційна частина посади (Налаштування → Дані для умов); contractRateBrutto — лише з правом на ставки
+export interface FactoryPositionConf { positionId: number; name?: string | null; color?: string | null; rate?: number | null; invoiceRate?: number | null; contractDuties?: string | null; contractName?: string | null; kzisCode?: string | null; contractRateBrutto?: number | null }
 export interface Factory {
   id: number; name: string; address: string | null; city?: string | null;
+  // дані клієнта для умови (#88): name — внутрішня назва, в умову йдуть legalName і contractWorkplace
+  legalName?: string | null; contractWorkplace?: string | null; contractDuties?: string | null; contractRateBrutto?: number | null;
   // структурована адреса (TERYT) для форми PSZ-PPWPU 3.4 (робот praca.gov.pl)
   addrPostalCode?: string | null; addrWojewodztwo?: string | null; addrPowiat?: string | null; addrGmina?: string | null; addrMiejscowosc?: string | null; addrStreet?: string | null; addrHouseNo?: string | null; addrAptNo?: string | null;
   companyId?: number | null; companyName?: string | null;

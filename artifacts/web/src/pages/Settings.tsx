@@ -22,9 +22,10 @@ import { LegalRulesSettings } from "./LegalRulesSettings";
 import { TasksSettings } from "./TasksSettings";
 import { PracaGovSettings } from "./PracaGovSettings";
 import { FeedbackSettings } from "./FeedbackSettings";
+import ContractDataSettings from "./ContractDataSettings";
 import { canAccessPage } from "../lib/roles";
 
-type TabId = "general" | "companies" | "factories" | "positions" | "documents" | "legalRules" | "pracaGov" | "tasks" | "funnels" | "email" | "gratyfikant" | "feedback" | "users";
+type TabId = "general" | "companies" | "factories" | "positions" | "contractData" | "documents" | "legalRules" | "pracaGov" | "tasks" | "funnels" | "email" | "gratyfikant" | "feedback" | "users";
 // scoped — вкладка працює для адміна з доступом по містах/фабриках (lib/scope.ts SCOPE_RULES); решту такому
 // адміну не показуємо: їхні ендпойнти для скоупу закриті (403 на кожен запит)
 const TABS: { id: TabId; label: string; show: (me: Me) => boolean; scoped?: boolean }[] = [
@@ -32,6 +33,9 @@ const TABS: { id: TabId; label: string; show: (me: Me) => boolean; scoped?: bool
   { id: "companies", label: "Фірми", show: m => can(m, "editData") },
   { id: "factories", label: "Фабрики", show: m => can(m, "editData"), scoped: true },
   { id: "positions", label: "Посади", show: m => can(m, "editData"), scoped: true },
+  // офіційні дані для документів окремо від внутрішніх налаштувань (#88): editData або вузьке право contractData
+  // (офіс-менеджер своїх міст); скоуп-адмін — лише свої фабрики (SCOPE_RULES /contract-data), фірми — ні
+  { id: "contractData", label: "Дані для умов", show: m => can(m, "editData") || can(m, "contractData"), scoped: true },
   { id: "documents", label: "Документи", show: m => can(m, "editData") },
   { id: "legalRules", label: "Правила легальності", show: m => can(m, "legalization") },
   { id: "pracaGov", label: "praca.gov.pl", show: m => can(m, "legalization") },
@@ -73,6 +77,7 @@ export default function Settings() {
       {active === "companies" && <CompaniesSettings />}
       {active === "factories" && <Factories />}
       {active === "positions" && <PositionsSettings />}
+      {active === "contractData" && <ContractDataSettings />}
       {active === "documents" && <DocTypesSettings />}
       {active === "legalRules" && <LegalRulesSettings />}
       {active === "pracaGov" && <PracaGovSettings />}
@@ -299,7 +304,7 @@ function CompaniesSettings() {
   return (
     <Card className="p-5">
       <div className="mb-1 text-sm font-semibold text-slate-700">{t("Наші фірми")}</div>
-      <p className="mb-4 text-xs text-slate-400">{t("Фірми, від яких ваші працівники працюють у клієнтів (напр. ES, ESO, Klinex). До фірми прив'язуються фабрики та працівники.")}</p>
+      <p className="mb-4 text-xs text-slate-400">{t("Фірми, від яких ваші працівники працюють у клієнтів (напр. ES, ESO, Klinex). До фірми прив'язуються фабрики та працівники. Реквізити для умови (повна назва, NIP, адреса, представник) — у вкладці «Дані для умов».")}</p>
       <div className="mb-4 flex gap-2">
         <Input value={name} onChange={e => setName(e.target.value)} placeholder={t("Назва фірми")} onKeyDown={e => { if (e.key === "Enter" && name.trim()) create.mutate(); }} className="max-w-xs" />
         <Button onClick={() => create.mutate()} loading={create.isPending} disabled={!name.trim()}><Plus className="h-4 w-4" /> {t("Додати")}</Button>
@@ -326,23 +331,20 @@ function CompanyRow({ co, onRename, onDelete, onEmploys }: { co: Company; onRena
         <input type="checkbox" checked={co.employsWorkers !== false} onChange={e => onEmploys(e.target.checked)} /> {t("роботодавець")}
       </label>
       {name.trim() && name !== co.name && <Button variant="secondary" onClick={() => onRename(name.trim())}>{t("Зберегти")}</Button>}
-      <button onClick={() => setShowRegistry(true)} className="shrink-0 rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t("Реквізити (KRS/REGON/адреса) — для документів")}><Landmark className="h-4 w-4" /></button>
+      <button onClick={() => setShowRegistry(true)} className="shrink-0 rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t("Дані фірми для powiadomienia (PKD, KRAZ, контакти, чисельність)")}><Landmark className="h-4 w-4" /></button>
       <button onClick={onDelete} className="shrink-0 rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600" title={t("Видалити")}><Trash2 className="h-4 w-4" /></button>
       {showRegistry && <CompanyRegistryModal co={co} onClose={() => setShowRegistry(false)} />}
     </div>
   );
 }
 
-// Реквізити KRS — {%Nazwa firmy%}/{%NIP firmy%}/{%KRS firmy%}/{%REGON firmy%}/
-// адреса/{%Reprezentant firmy%} у шаблонах Umowa (worker-docs-signing). Дані
-// беруться з офіційного реєстру KRS, не вигадуються.
+// Дані фірми для powiadomienia (форма PSZ-PPWPU): PKD, контакти, KRAZ, чисельність. Реквізити, що йдуть в умову
+// ({%Nazwa firmy%}/NIP/KRS/REGON/адреса/{%Reprezentant firmy%}), — окремий розділ «Дані для умов»
+// (ContractDataSettings.tsx, 15.12.2026): ця форма їх не шле, тож і не затирає.
 function CompanyRegistryModal({ co, onClose }: { co: Company; onClose: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const [f, setF] = useState({
-    legalName: co.legalName ?? "", nip: co.nip ?? "", krs: co.krs ?? "", regon: co.regon ?? "",
-    street: co.street ?? "", houseNumber: co.houseNumber ?? "", postalCode: co.postalCode ?? "", city: co.city ?? "",
-    representative: co.representative ?? "",
     pkd: co.pkd ?? "",
     contactEmail: co.contactEmail ?? "", contactPhone: co.contactPhone ?? "",
     kraz: co.kraz ?? "", headcountEmployment: co.headcountEmployment != null ? String(co.headcountEmployment) : "", headcountCivil: co.headcountCivil != null ? String(co.headcountCivil) : "",
@@ -354,24 +356,12 @@ function CompanyRegistryModal({ co, onClose }: { co: Company; onClose: () => voi
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF(v => ({ ...v, [k]: e.target.value }));
   return (
-    <Modal open onClose={onClose} title={t("Реквізити — {name}", { name: co.name })}>
+    <Modal open onClose={onClose} title={t("Дані для powiadomienia — {name}", { name: co.name })}>
       <div className="space-y-3">
-        <p className="text-xs text-slate-400">{t("Підставляються в Umowa та інші документи (бібліотека шаблонів). Джерело — офіційний реєстр KRS.")}</p>
-        <div><Label>{t("Повна юридична назва")}</Label><Input value={f.legalName} onChange={set("legalName")} placeholder="Eurosupport Group Sp. z o.o." /></div>
-        <div className="grid grid-cols-3 gap-2">
-          <div><Label>NIP</Label><Input value={f.nip} onChange={set("nip")} /></div>
-          <div><Label>KRS</Label><Input value={f.krs} onChange={set("krs")} /></div>
-          <div><Label>REGON</Label><Input value={f.regon} onChange={set("regon")} /></div>
-        </div>
-        <div className="grid grid-cols-[2fr_1fr] gap-2">
-          <div><Label>{t("Вулиця")}</Label><Input value={f.street} onChange={set("street")} /></div>
-          <div><Label>{t("Номер")}</Label><Input value={f.houseNumber} onChange={set("houseNumber")} /></div>
-        </div>
-        <div className="grid grid-cols-[1fr_2fr] gap-2">
-          <div><Label>{t("Індекс")}</Label><Input value={f.postalCode} onChange={set("postalCode")} placeholder="20-076" /></div>
-          <div><Label>{t("Місто")}</Label><Input value={f.city} onChange={set("city")} /></div>
-        </div>
-        <div><Label>{t("Представник (ПІБ + посада)")}</Label><Input value={f.representative} onChange={set("representative")} placeholder="Alona Kovalchuk – Prezes Zarządu" /></div>
+        <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+          {t("Реквізити, що йдуть в умову (повна назва, NIP, KRS, REGON, адреса, представник), — окремий розділ:")}{" "}
+          <a href="/settings?tab=contractData" className="font-medium text-red-600 hover:underline">{t("Налаштування → Дані для умов")}</a>
+        </p>
         <div><Label>{t("PKD (переважна діяльність) — для powiadomienia UA")}</Label><Input value={f.pkd} onChange={set("pkd")} placeholder="78.10.Z" /></div>
         <div className="grid grid-cols-2 gap-2">
           <div><Label>{t("E-mail фірми (powiadomienie 1.2)")}</Label><Input type="email" value={f.contactEmail} onChange={set("contactEmail")} placeholder="biuro@…" /></div>
@@ -599,7 +589,7 @@ function FactoryPositionsCard({ positions }: { positions: Position[] }) {
   return (
     <Card className="p-5">
       <div className="mb-1 text-sm font-semibold text-slate-700">{t("Посади на фабриці")}</div>
-      <p className="mb-3 text-xs text-slate-400">{t("Які посади є на фабриці і що вони на ній означають: ставки, обовʼязки в умові, Stanowisko й kod KZiS для powiadomienia. Посада без фабрики не діє — тут вона «живе».")}</p>
+      <p className="mb-3 text-xs text-slate-400">{t("Які посади є на фабриці та їхні внутрішні ставки (сводна, фактура). Те, що йде в умову, — назва посади, обовʼязки, ставка в умові, kod KZiS — у вкладці «Дані для умов». Посада без фабрики не діє — тут вона «живе».")}</p>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Select value={factoryId} onChange={e => pick(e.target.value)} className="w-64">
           <option value="">{t("Оберіть фабрику")}</option>
@@ -632,11 +622,11 @@ function FactoryPositionRow({ r, canRates, onSave, onRemove }: { r: FacPosRow; c
   const t = useT();
   const confirm = useConfirm();
   const num = (v: number | null | undefined) => (v == null ? "" : String(v));
-  const orig = { rate: num(r.rate), rateNetto: num(r.rateNetto), invoiceRate: num(r.invoiceRate), contractDuties: r.contractDuties ?? "", uaStanowisko: r.uaStanowisko ?? "", kzisCode: r.kzisCode ?? "" };
+  const orig = { rate: num(r.rate), rateNetto: num(r.rateNetto), invoiceRate: num(r.invoiceRate) };
   const [f, setF] = useState(orig);
   // Поля зберігаються при виході з поля; явна кнопка й позначка — щоб було видно, що збережено (зголошення #81)
   const [saved, setSaved] = useState(false);
-  const dirty = (Object.keys(f) as (keyof typeof f)[]).filter(k => k !== "kzisCode" && f[k] !== orig[k]);
+  const dirty = (Object.keys(f) as (keyof typeof f)[]).filter(k => f[k] !== orig[k]);
   const commit = (patch: Record<string, unknown>) => onSave(patch).then(() => { setSaved(true); window.setTimeout(() => setSaved(false), 2500); }).catch(() => { /* тост — у мутації */ });
   const blur = (k: keyof typeof f, o: string) => () => { if (f[k] !== o) void commit({ [k]: f[k] }); };
   return (
@@ -656,10 +646,10 @@ function FactoryPositionRow({ r, canRates, onSave, onRemove }: { r: FacPosRow; c
         <button onClick={async () => { if (await confirm({ title: t("Прибрати посаду «{name}» з фабрики?", { name: r.name ?? "" }), danger: true, confirmText: t("Прибрати") })) onRemove(); }}
           className={`${canRates ? "" : "ml-auto "}shrink-0 rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600`} title={t("Прибрати з фабрики")}><Trash2 className="h-4 w-4" /></button>
       </div>
-      <div className="grid gap-2 sm:grid-cols-[1fr_1fr_8rem]">
-        <Input value={f.contractDuties} onChange={e => setF({ ...f, contractDuties: e.target.value })} onBlur={blur("contractDuties", r.contractDuties ?? "")} placeholder={t("Обов'язки в умові (Czynności) для цієї посади")} className="text-xs" />
-        <Input value={f.uaStanowisko} onChange={e => setF({ ...f, uaStanowisko: e.target.value })} onBlur={blur("uaStanowisko", r.uaStanowisko ?? "")} placeholder={t("Stanowisko для powiadomienia (порожньо — з обовʼязків/назви)")} className="text-xs" />
-        <KzisInput value={r.kzisCode ?? ""} onCommit={v => void commit({ kzisCode: v })} placeholder={r.catalogKzis ? `KZiS ${r.catalogKzis}` : t("код KZiS")} className="w-full text-xs" />
+      {/* офіційна частина посади (назва й обовʼязки в умові, ставка в умові, KZiS, Stanowisko) — «Дані для умов» */}
+      <div className="text-xs text-slate-500">
+        {r.contractDuties?.trim() ? <span className="text-slate-400">{t("В умові")}: {r.contractDuties}</span> : <span className="text-amber-600">{t("Обовʼязки в умові не розписано")}</span>}
+        {" · "}<a href="/settings?tab=contractData" className="text-blue-600 hover:underline">{t("Дані для умов")}</a>
       </div>
     </div>
   );
