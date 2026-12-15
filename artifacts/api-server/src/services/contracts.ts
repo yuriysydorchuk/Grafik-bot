@@ -741,9 +741,11 @@ export async function updateContractDates(contractId: number, dateFrom: string |
   const lang = contractLang(contract.data, worker?.language);
   // draft — повний перерахунок даних (профіль міг змінитись); після відправки/підпису —
   // ТІ САМІ дані, що бачив працівник (дата укладення, ставка, адреса), міняються лише дати
+  // чернетка — з тих самих дат, що йдуть у базу (`to`): сирий dateTo = null при зміні лише «від» чи дати укладення
+  // стирав кінець у тексті, а в базі він лишався (масова актуалізація 15.12.2026, умова 1367)
   // дата укладення: вписана офісом зберігається й у перерахованій чернетці; пізніша за новий початок — підтягується до нього (#80)
   const data: Record<string, string> = keepConcluded(contract.status === "draft"
-    ? { ...(await buildContractData(contract.workerId, contract.factoryId, { dateFrom: from, dateTo }, contract.contractRateBrutto, contract.companyId ?? null)), [DATA_LANG]: lang }
+    ? { ...(await buildContractData(contract.workerId, contract.factoryId, { dateFrom: from, dateTo: to }, contract.contractRateBrutto, contract.companyId ?? null)), [DATA_LANG]: lang }
     : keepDoc ? { ...(contract.data as Record<string, string>) }
     : { ...(contract.data as Record<string, string>), "Data rozpoczęcia pracy": from ?? "", "Data zakończenia pracy": to ?? "" }, concludedMarker, docFrom);
   const workerSigned = contract.status === "worker_signed" && !!contract.workerSignaturePath;

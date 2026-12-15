@@ -225,3 +225,13 @@ test("актуалізація прибирає кінцеву крапку в �
   const r = await refreshContractOfficialData(c.id);
   assert.deepEqual(r.changes.map(ch => [ch.key, ch.to]), [["Czynności język:en", "picking goods"]]);
 });
+
+test("чернетка: зміна лише дати укладення чи лише «від» не стирає кінця в тексті", opts, async () => {
+  const { c } = await seed();
+  await updateContractDates(c.id, null, null, "2025-12-15");
+  let d = await dataOf(c.id);
+  assert.equal(d["Data zawarcia umowy"], "2025-12-15"); assert.equal(d["Data zakończenia pracy"], "2026-04-30");
+  await updateContractDates(c.id, "2026-01-05");
+  d = await dataOf(c.id);
+  assert.equal(d["Data rozpoczęcia pracy"], "2026-01-05"); assert.equal(d["Data zakończenia pracy"], "2026-04-30");
+});
