@@ -802,7 +802,8 @@ async function refreshContractOfficialDataLocked(contractId: number, opts: { pos
   const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!c) throw new ContractRefreshError("Умову не знайдено", "notFound");
   if (REFRESH_DEAD.has(c.status)) throw new ContractRefreshError(`Умова в термінальному статусі (${c.status}) — дані не актуалізуються`, "dead");
-  if (c.status === "signed") throw new ContractRefreshError("Умова підписана обома сторонами — спершу «Зняти підпис фірми», потім актуалізація і підпис фірми знову", "signedByBoth");
+  // підписана обома: перегляд змін (dryRun) — можна, запис — лише після «Зняти підпис фірми» (#67)
+  if (c.status === "signed" && !opts.dryRun) throw new ContractRefreshError("Умова підписана обома сторонами — спершу «Зняти підпис фірми», потім актуалізація і підпис фірми знову", "signedByBoth");
   if (c.factoryId == null) throw new ContractRefreshError("Сталий пакет не має даних фабрики — актуалізувати нічого", "noFactory");
   const old = (c.data ?? {}) as Record<string, string>;
   const eventDoc = () => new ContractRefreshError("Подієвий документ (аннекс, zaświadczenie, wypowiedzenie) не актуалізується — згенеруйте його заново", "eventDoc");

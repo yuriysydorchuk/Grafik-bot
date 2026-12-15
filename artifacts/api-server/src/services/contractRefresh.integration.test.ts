@@ -129,6 +129,8 @@ test("актуалізація підписаної працівником: фа
   await assert.rejects(undoContractDataRefresh(c.id, null), code("changedSince"));
 
   await db.update(contractsTable).set({ status: "signed" }).where(eq(contractsTable.id, c.id));
+  const preview = await refreshContractOfficialData(c.id, { dryRun: true });
+  assert.equal(preview.applied, false, "підписана обома: перегляд змін можна, нічого не пишеться");
   await assert.rejects(refreshContractOfficialData(c.id), code("signedByBoth"), "підписана обома — лише через «Зняти підпис фірми»");
   await assert.rejects(undoContractDataRefresh(c.id, null), code("signedByBoth"));
 
