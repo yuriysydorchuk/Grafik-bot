@@ -693,7 +693,9 @@ export async function generateContract(opts: {
 //     подія signature_events `dates_filled` зі старим/новим sha256;
 //   • підписано обома (signed) — лише запис у БД, файл не чіпається (печатка + аудит).
 // dateFrom може бути null (лише «до», напр. закриття умови датою звільнення) — тоді «від» не чіпається.
-export async function updateContractDates(contractId: number, dateFrom: string | null, dateTo?: string | null): Promise<Contract> {
+/** concludedAt — нова «Data zawarcia umowy» (15.12.2026, рішення власника): до підпису фірми її можна змінити, але не пізніше
+ *  за початок праці й не в майбутньому; підписаний працівником файл перерендерюється з тим самим підписом, як і дати. */
+export async function updateContractDates(contractId: number, dateFrom: string | null, dateTo?: string | null, concludedAt?: string | null): Promise<Contract> {
   const [contract] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!contract) throw new Error("Пакет не знайдено");
   const DEAD = new Set(["declined", "cancelled", "superseded", "expired"]);
@@ -703,8 +705,18 @@ export async function updateContractDates(contractId: number, dateFrom: string |
   // одрук у даті (інцидент 26.10.2026: умова «закінчилась» раніше, ніж почалась) — не пропускати
   if (from && to && to < from) throw new Error(`Дата кінця (${to}) раніше за дату початку (${from})`);
 
-  const concludedMarker = typeof (contract.data as Record<string, unknown> | null)?.[DATA_CONCLUDED] === "string"
-    ? String((contract.data as Record<string, unknown>)[DATA_CONCLUDED]) : null;
+  if (concludedAt != null) {
+    const real = /^\d{4}-\d{2}-\d{2}$/.test(concludedAt) && new Date(`${concludedAt}T00:00:00Z`).toISOString().slice(0, 10) === concludedAt;
+    if (!real) throw new Error("Невірна дата укладення");
+    // підписана обома: дата укладення — частина підписаного тексту, лише через «Зняти підпис фірми» (#67)
+    if (contract.status === "signed" && concludedAt !== (contract.data as Record<string, string> | null)?.["Data zawarcia umowy"]) {
+      throw new Error("Умова підписана обома сторонами — дату укладення можна змінити лише після «Зняти підпис фірми»");
+    }
+    if (from && concludedAt > from) throw new Error(`Дата укладення (${concludedAt}) пізніша за дату початку праці (${from})`);
+    if (concludedAt > warsawDateStr()) throw new Error("Дата укладення не може бути в майбутньому");
+  }
+  const concludedMarker = concludedAt ?? (typeof (contract.data as Record<string, unknown> | null)?.[DATA_CONCLUDED] === "string"
+    ? String((contract.data as Record<string, unknown>)[DATA_CONCLUDED]) : null);
   if (contract.status === "signed") {
     const [updated] = await db.update(contractsTable).set({
       dateFrom: from, dateTo: to,

@@ -12,13 +12,13 @@ import {
 import { signatureEventsTable, workerFactoryPositionsTable } from "@workspace/db";
 import { ensureUploadDirs, UPLOADS_ROOT } from "../lib/uploads.ts";
 import {
-  closeBrowser, generateContract, applyWorkerSignature, refreshContractOfficialData, undoContractDataRefresh,
+  closeBrowser, generateContract, applyWorkerSignature, refreshContractOfficialData, undoContractDataRefresh, updateContractDates,
   ContractRefreshError, DATA_OFFICIAL_REFRESHED,
 } from "./contracts.ts";
 
 const opts = { skip: hasTestDb ? false : "set TEST_DATABASE_URL to run integration tests" };
 const PNG_SIG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-const BODY = "<p>Klient: {%Nazwa Klienta%}. Czynności: {%Czynności%}. Miejsce: {%Miejsce lub miejsca wykonywania pracy%}. Od {%Data rozpoczęcia pracy%}.</p><p>{%Podpis odręczny pracownika%}</p>";
+const BODY = "<p>Klient: {%Nazwa Klienta%}. Czynności: {%Czynności%}. Miejsce: {%Miejsce lub miejsca wykonywania pracy%}. Od {%Data rozpoczęcia pracy%}. Zawarta {%Data zawarcia umowy%}.</p><p>{%Podpis odręczny pracownika%}</p>";
 
 before(() => { if (hasTestDb) ensureUploadDirs(); });
 beforeEach(async () => { if (hasTestDb) await resetDb(); });
@@ -164,4 +164,29 @@ test("актуалізація: «чужу» посаду з іншої фабр
   const [prof] = await db.select({ positionId: workersTable.positionId }).from(workersTable).where(eq(workersTable.id, w!.id));
   assert.equal(prof!.positionId, skoczek!.id, "посада в профілі — та сама");
   assert.equal((await db.select().from(workerFactoryPositionsTable).where(eq(workerFactoryPositionsTable.workerId, w!.id))).length, 0, "посада людини на фабриці не записується");
+});
+
+test("дата укладення: до підпису фірми правиться, не пізніше за початок праці й не в майбутньому; підпис працівника лишається", opts, async () => {
+  const { c } = await seed();
+  assert.ok((await dataOf(c.id))["Data zawarcia umowy"]! > "2026-01-01", "умова до #80: укладена днем генерації, пізніше за початок");
+  await applyWorkerSignature(c.id, PNG_SIG);
+  const f0 = await fileOf(c.id);
+  await assert.rejects(updateContractDates(c.id, null, null, "2026-01-02"), /пізніша за дату початку/);
+  await assert.rejects(updateContractDates(c.id, null, null, "2099-01-01"), /пізніша за дату початку|майбутньому/);
+  await assert.rejects(updateContractDates(c.id, null, null, "01.01.2026"), /Невірна дата/);
+  await assert.rejects(updateContractDates(c.id, null, null, "2025-02-30"), /Невірна дата/);
+  const up = await updateContractDates(c.id, null, null, "2025-12-29");
+  assert.equal(up.status, "worker_signed", "новий підпис не потрібен");
+  const d = await dataOf(c.id);
+  assert.equal(d["Data zawarcia umowy"], "2025-12-29"); assert.equal(d["_concludedAt"], "2025-12-29");
+  assert.equal(d["Data rozpoczęcia pracy"], "2026-01-01", "дати праці не змінились");
+  assert.ok((await fileOf(c.id)).signedSha256 !== f0.signedSha256, "підписаний працівником файл перерендерено");
+  // пізніший початок праці дату укладення не зсуває; раніший — підтягує її до себе
+  await updateContractDates(c.id, "2025-12-20", null);
+  assert.equal((await dataOf(c.id))["Data zawarcia umowy"], "2025-12-20");
+  // підписана обома — дата укладення лише після «Зняти підпис фірми»; дати праці — як і раніше, у базу
+  await db.update(contractsTable).set({ status: "signed" }).where(eq(contractsTable.id, c.id));
+  await assert.rejects(updateContractDates(c.id, null, null, "2025-12-10"), /Зняти підпис фірми/);
+  await updateContractDates(c.id, null, "2026-05-31");
+  assert.equal((await dataOf(c.id))["Data zawarcia umowy"], "2025-12-20");
 });

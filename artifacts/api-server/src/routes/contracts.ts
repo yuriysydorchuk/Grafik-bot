@@ -706,10 +706,10 @@ router.delete("/contracts/:id/termination", LIFECYCLE, async (req: AuthedRequest
 // у draft перегенеровує PDF, після — лише дані в БД, підписаного файлу не чіпає).
 router.patch("/contracts/:id/dates", WD, async (req, res) => {
   const id = Number(req.params.id);
-  const { dateFrom, dateTo } = req.body ?? {};
-  if (!dateFrom && !dateTo) return fail(res, 400, "Вкажіть хоча б одну дату (від або до)");
+  const { dateFrom, dateTo, concludedAt } = req.body ?? {};
+  if (!dateFrom && !dateTo && !concludedAt) return fail(res, 400, "Вкажіть хоча б одну дату (від, до або дату укладення)");
   try {
-    const updated = await updateContractDates(id, dateFrom ? String(dateFrom) : null, dateTo ? String(dateTo) : null);
+    const updated = await updateContractDates(id, dateFrom ? String(dateFrom) : null, dateTo ? String(dateTo) : null, concludedAt ? String(concludedAt) : null);
     ok(res, updated);
   } catch (e: any) {
     fail(res, 400, e?.message ?? "Не вдалося оновити дати");

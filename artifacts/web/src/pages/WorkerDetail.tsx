@@ -1786,6 +1786,8 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
   // документи архіву (zaświadczenie, аннекс) не чіпаємо — їхня дата зашита в PDF.
   const isEvent = !!(c.data?._forContractId || c.data?._extendsContractId);
   const canEditDates = (!archived || (c.status === "signed" && !isEvent)) && !["cancelled", "superseded", "expired", "declined"].includes(c.status);
+  // дата укладення пізніша за початок праці (умови до 10.12.2026 брали день генерації) — правиться олівцем дат
+  const concludedLate = canEditDates && !isEvent && !!c.dateFrom && (c.data?.["Data zawarcia umowy"] ?? "") > c.dateFrom;
   const cancelMut = useMutation({ mutationFn: (id: number) => post(`/contracts/${id}/cancel`), onSuccess: () => { onSaved(); toast.success(t("Скасовано")); }, onError: (e: any) => toast.error(e.message) });
   const [annexOpen, setAnnexOpen] = useState(false);
   const [termOpen, setTermOpen] = useState(false); // виповідзення на умові
@@ -1837,9 +1839,10 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
         {/* в архіві одразу видно, ЩО це за документ (#68) — раніше лише після «файли» */}
         {archived && contractDocNames(c).length > 0 && <span className="text-xs font-medium text-slate-700">{contractDocNames(c).join(" + ")}</span>}
         {editDates ? (
-          <EditContractDates contractId={c.id} initialFrom={c.dateFrom} initialTo={c.dateTo} signed={c.status === "signed"} canUnsign={canUnsignCompany} onSaved={() => { setEditDates(false); onSaved(); }} onRefresh={onSaved} onCancel={() => setEditDates(false)} />
+          <EditContractDates contractId={c.id} initialFrom={c.dateFrom} initialTo={c.dateTo} initialConcluded={c.data?.["Data zawarcia umowy"] ?? null} signed={c.status === "signed"} canUnsign={canUnsignCompany} onSaved={() => { setEditDates(false); onSaved(); }} onRefresh={onSaved} onCancel={() => setEditDates(false)} />
         ) : period ? (
-          <span className="tabular-nums text-slate-700">{period}{canEditDates && <button type="button" onClick={() => setEditDates(true)} className="ml-1 text-xs text-slate-400 hover:text-red-600" title={t("Змінити дати")}><Pencil className="inline h-3 w-3" /></button>}</span>
+          <span className="tabular-nums text-slate-700">{period}{canEditDates && <button type="button" onClick={() => setEditDates(true)} className="ml-1 text-xs text-slate-400 hover:text-red-600" title={t("Змінити дати")}><Pencil className="inline h-3 w-3" /></button>}
+            {concludedLate && <span className="ml-1.5 text-xs text-rose-600">{t("укладено {d} — пізніше за початок праці", { d: fmtDocDate(c.data!["Data zawarcia umowy"]!) })}</span>}</span>
         ) : archived ? (
           <span className="text-xs text-slate-400">{t("без дат")}</span>
         ) : (
@@ -2110,15 +2113,25 @@ function AnnexModal({ contractId, current, onClose, onSaved }: { contractId: num
 
 // signed — умова підписана обома: сервер пише нові дати лише в базу, підписаний файл не змінюється (#67).
 // canUnsign — підписана в системі: пропонуємо зняти підпис фірми, тоді дати потраплять і у файл.
-function EditContractDates({ contractId, initialFrom, initialTo, signed, canUnsign, onSaved, onRefresh, onCancel }: { contractId: number; initialFrom?: string | null; initialTo?: string | null; signed?: boolean; canUnsign?: boolean; onSaved: () => void; onRefresh?: () => void; onCancel?: () => void }) {
+function EditContractDates({ contractId, initialFrom, initialTo, initialConcluded, signed, canUnsign, onSaved, onRefresh, onCancel }: { contractId: number; initialFrom?: string | null; initialTo?: string | null; initialConcluded?: string | null; signed?: boolean; canUnsign?: boolean; onSaved: () => void; onRefresh?: () => void; onCancel?: () => void }) {
   const t = useT();
   const confirm = useConfirm();
   const [dateFrom, setDateFrom] = useState(initialFrom ?? "");
   const [dateTo, setDateTo] = useState(initialTo ?? "");
+  // дата укладення (15.12.2026): не пізніша за початок праці й не в майбутньому; пізніша за новий початок — підтягуємо до нього
+  const [concludedAt, setConcludedAt] = useState(initialConcluded ?? "");
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  // порожнє «від» сервер не стирає (лишає старий початок) — межу рахуємо від нього ж
+  const effFrom = dateFrom || initialFrom || "";
+  const concludedMax = effFrom && effFrom < today ? effFrom : today;
+  // перевіряємо лише змінену руками: незмінену, пізнішу за новий початок, сервер підтягне до нього сам
+  const concludedChanged = !!concludedAt && concludedAt !== (initialConcluded ?? "");
+  const concludedBad = concludedChanged && concludedAt > concludedMax;
   const save = useMutation({
     // unsigned — підпис фірми щойно знято цим самим кроком (дати потрапляють і у файл)
     mutationFn: async (unsigned: boolean) => {
-      await patch(`/contracts/${contractId}/dates`, { dateFrom: dateFrom || null, dateTo: dateTo || null });
+      // підписана обома без зняття підпису — дата укладення лишається (вона в підписаному тексті)
+      await patch(`/contracts/${contractId}/dates`, { dateFrom: dateFrom || null, dateTo: dateTo || null, concludedAt: concludedChanged && (unsigned || !signed) ? concludedAt : null });
       return unsigned;
     },
     onSuccess: unsigned => {
@@ -2150,8 +2163,14 @@ function EditContractDates({ contractId, initialFrom, initialTo, signed, canUnsi
       <Input type="date" autoFocus value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="h-7 w-32 text-xs" />
       <span className="text-slate-400">→</span>
       <Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} className="h-7 w-32 text-xs" />
+      {initialConcluded != null && <>
+        <span className="text-xs text-slate-500">{t("укладено")}</span>
+        <Input type="date" value={concludedAt} max={concludedMax} onChange={e => setConcludedAt(e.target.value)} title={t("Дата укладення (Data zawarcia)")}
+          className={`h-7 w-32 text-xs ${concludedBad ? "border-rose-400 text-rose-600" : ""}`} />
+      </>}
       <button onClick={() => {
-        if (!dateFrom && !dateTo) { toast.error(t("Вкажіть хоча б одну дату")); return; }
+        if (!dateFrom && !dateTo && !concludedChanged) { toast.error(t("Вкажіть хоча б одну дату")); return; }
+        if (concludedBad) { toast.error(t("Дата укладення не може бути пізнішою за початок праці чи сьогоднішній день.")); return; }
         if (dateFrom && dateTo && dateTo < dateFrom) { toast.error(t("Дата кінця раніше за дату початку")); return; }
         void submit();
       }} disabled={save.isPending || unsigning}
