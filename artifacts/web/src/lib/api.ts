@@ -212,9 +212,11 @@ export interface LegalizationRow {
   pendingDocs: number;
   responsibleName: string | null; // відповідальний фабрики (модуль «Задачі», D7)
   task: { id: number; status: string; title: string; assigneeName: string | null; count: number } | null; // відкрита автозадача по працівнику
+  // «працює зараз» (#89): слід роботи за workingDays днів, зміна в графіку наперед або новий найм
+  work: { now: boolean; last: string | null; lastSource: string | null; lastExact: boolean; next: string | null; hired: string | null } | null;
 }
 export interface LegalizationDashboard {
-  today: string;
+  today: string; workingDays: number;
   summary: { total: number; legal: number; pending: number; expiring: number; illegal: number; unknown: number; notComputed: number; review: number; pendingDocs: number };
   rows: LegalizationRow[];
 }

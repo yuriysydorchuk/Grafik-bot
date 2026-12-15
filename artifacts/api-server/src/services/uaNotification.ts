@@ -477,8 +477,8 @@ export async function uaCard(workerId: number, companyId: number | null = null):
       { key: "contractType", label: "Rodzaj umowy", value: "umowa zlecenie", required: true },
       { key: "position", label: "Stanowisko / rodzaj pracy", value: official.stanowisko.text, required: true, source: "Дані для умов → назва посади в умові" },
       { key: "place", label: "Miejsce wykonywania pracy", value: official.workplace ?? (f ? f.address ?? f.city ?? "" : ""), required: true, source: "Дані для умов → місце виконання роботи" },
-      // клієнт — у powiadomieniu кожної фірми (і агенції, і аутсорсингу); без офіційної назви — внутрішня назва фабрики
-      { key: "client", label: "Podmiot, do którego kierowany (klient)", value: official.clientName ?? f?.name ?? "", source: official.clientName ? "Дані для умов → офіційна назва клієнта" : "назва фабрики (офіційну назву клієнта не вписано)" },
+      // клієнт — у powiadomieniu кожної фірми (і агенції, і аутсорсингу); внутрішня назва фабрики не підставляється — без офіційної «бракує»
+      { key: "client", label: "Podmiot, do którego kierowany (klient)", value: official.clientName ?? "", required: true, source: "Дані для умов → офіційна назва клієнта (внутрішня назва фабрики в powiadomienie не йде — впишіть офіційну)" },
       { key: "hours", label: "Liczba godzin pracy w miesiącu (umowa zlecenie)", value: f?.uaNotifyHours != null ? String(f.uaNotifyHours) : "", required: true, source: "налаштування фабрики (praca.gov.pl) → години" },
       { key: "rate", label: "Wynagrodzenie (brutto, zł/h)", value: rate ? String(rate) : "", required: true, source: "фабрика → ставка в умові" },
       { key: "start", label: "Data rozpoczęcia pracy", value: start, required: true, source: "профіль → перший робочий день" },

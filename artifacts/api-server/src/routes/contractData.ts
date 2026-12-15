@@ -108,7 +108,10 @@ router.get("/contract-data", async (req: AuthedRequest, res) => {
       companyId: f.companyId, companyName: co?.name ?? null, kind: co ? companyKindOf(co) : null, multiFirm: f.multiFirm,
       legalName: f.legalName, contractWorkplace: f.contractWorkplace, contractDuties: f.contractDuties, contractDutiesI18n: cleanDutiesI18n(f.contractDutiesI18n),
       uaStanowisko: f.uaStanowisko, uaKzisCode: f.uaKzisCode, // для людини без посади на фабриці: Stanowisko й KZiS powiadomienia
-      hasClientNip: !!cleanNip(f.clientNip), // сам NIP — фінансове поле фабрики, сюди не віддаємо
+      // NIP клієнта видно й можна виправити тут (рішення власника 15.12.2026: «щоб показувався і можна було міняти
+      // в випадку помилки»). Це той самий factories.client_nip, за яким звіряються фактури клієнта, — зміну пишемо в лог
+      // і повідомляємо тим, хто отримує фінансові сповіщення.
+      hasClientNip: !!cleanNip(f.clientNip), clientNip: f.clientNip ?? null,
       template: tpl ? { id: tpl.id, title: tpl.title } : null, needs, workers: countFactory.get(f.id) ?? 0,
       ...(rates ? { contractRateBrutto: f.contractRateBrutto } : {}),
       positions: fps.filter(p => p.factoryId === f.id).map(({ contractRateBrutto, factoryId: _f, contractDutiesI18n, ...p }) => ({
@@ -126,16 +129,25 @@ router.get("/contract-data", async (req: AuthedRequest, res) => {
   });
 });
 
-const FACTORY_FIELDS = new Set(["legalName", "contractWorkplace", "contractDuties", "contractDutiesI18n", "contractRateBrutto", "uaStanowisko", "uaKzisCode"]);
+const FACTORY_FIELDS = new Set(["legalName", "contractWorkplace", "contractDuties", "contractDutiesI18n", "contractRateBrutto", "uaStanowisko", "uaKzisCode", "clientNip"]);
 router.patch("/contract-data/factories/:id", async (req: AuthedRequest, res) => {
   const id = idOf(req.params.id); if (!id) return fail(res, 400, "Невірний id");
   const b = req.body ?? {};
   const extra = Object.keys(b).filter(k => !FACTORY_FIELDS.has(k));
   if (extra.length) return fail(res, 400, `Поле «${extra[0]}» тут не редагується`);
   if (b.contractRateBrutto !== undefined && !canRates(req)) return fail(res, 403, "Ставку в умові править лише роль з доступом до ставок");
-  const [cur] = await db.select({ duties: factoriesTable.contractDuties, i18n: factoriesTable.contractDutiesI18n, kzis: factoriesTable.uaKzisCode }).from(factoriesTable).where(eq(factoriesTable.id, id));
+  const [cur] = await db.select({ duties: factoriesTable.contractDuties, i18n: factoriesTable.contractDutiesI18n, kzis: factoriesTable.uaKzisCode, nip: factoriesTable.clientNip, name: factoriesTable.name }).from(factoriesTable).where(eq(factoriesTable.id, id));
   if (!cur) return fail(res, 404, "Фабрику не знайдено");
   const patch: Record<string, unknown> = {};
+  let nipChange: { from: string | null; to: string | null } | null = null;
+  if (b.clientNip !== undefined) {
+    const rawNip = String(b.clientNip ?? "").trim();
+    const digits = rawNip.replace(/\D/g, "");
+    // непорожнє без жодної цифри («abc») — помилка вводу, а не «прибрати NIP»: прибирає лише порожнє поле
+    if (rawNip && (!digits || !cleanNip(digits))) return fail(res, 400, "NIP клієнта — 10 цифр з правильною контрольною сумою; перевірте номер", { code: "badNip" });
+    const from = (cur.nip ?? "").replace(/\D/g, "") || null, to = digits || null;
+    if (from !== to) { patch.clientNip = to; nipChange = { from, to }; }
+  }
   if (b.legalName !== undefined) patch.legalName = txt(b.legalName, 300);
   if (b.contractWorkplace !== undefined) patch.contractWorkplace = txt(b.contractWorkplace, 500);
   if (b.uaStanowisko !== undefined) patch.uaStanowisko = txt(b.uaStanowisko, 300);
@@ -144,8 +156,21 @@ router.patch("/contract-data/factories/:id", async (req: AuthedRequest, res) => 
     if (b.uaKzisCode !== undefined) patch.uaKzisCode = parseKzis(b.uaKzisCode, cur.kzis);
   } catch (e: any) { return fail(res, 400, e.message); }
   Object.assign(patch, await dutiesPatch(b, cur));
-  if (!Object.keys(patch).length) return fail(res, 400, "Нема полів");
+  if (!Object.keys(patch).length) return b.clientNip !== undefined ? res.json({ ok: true }) : fail(res, 400, "Нема полів"); // той самий NIP — не помилка
   await db.update(factoriesTable).set(patch).where(eq(factoriesTable.id, id));
+  if (nipChange) {
+    // client_nip — ще й ключ звірки фактур клієнта (KSeF → P&L): зміна не з фінансової ролі не має пройти непоміченою
+    logger.info({ factoryId: id, adminId: req.admin!.adminId, from: nipChange.from, to: nipChange.to }, "contract-data: client NIP changed");
+    if (process.env.FINANCE_ALERTS_ENABLED !== "0" && process.env.FINANCE_ALERTS_ENABLED !== "false") {
+      void (async () => {
+        const [{ mainAdminId }, { notifyAdminById }] = await Promise.all([import("../services/tasks"), import("../bot/notify")]);
+        const mainId = await mainAdminId();
+        if (mainId && mainId !== req.admin!.adminId) {
+          await notifyAdminById(mainId, "finance_alerts", `ℹ️ NIP клієнта фабрики «${cur.name}» змінено у «Дані для умов»: ${nipChange!.from ?? "—"} → ${nipChange!.to ?? "—"} (${req.admin!.name ?? "адмін"}). За цим NIP звіряються фактури клієнта.`);
+        }
+      })().catch(err => logger.warn({ err }, "client NIP change notify failed"));
+    }
+  }
   res.json({ ok: true, contractDutiesI18n: patch.contractDutiesI18n });
 });
 
@@ -171,8 +196,8 @@ router.put("/contract-data/factories/:id/positions/:positionId", async (req: Aut
   res.json({ ok: true, contractDutiesI18n: patch.contractDutiesI18n });
 });
 
-// Назва клієнта з реєстру за NIP: або NIP, який уже стоїть у фабриці (його не показуємо — лише результат),
-// або вписаний зараз (?nip=; у фабрику не зберігається: client_nip — ключ звірки фактур, фінансове поле).
+// Назва клієнта з реєстру за NIP: або NIP, який уже стоїть у фабриці, або вписаний зараз (?nip=; сам пошук
+// у фабрику нічого не пише — NIP зберігається окремо, кнопкою «Зберегти», через PATCH вище).
 router.get("/contract-data/factories/:id/registry", async (req: AuthedRequest, res) => {
   const id = idOf(req.params.id); if (!id) return fail(res, 400, "Невірний id");
   const [f] = await db.select({ nip: factoriesTable.clientNip }).from(factoriesTable).where(eq(factoriesTable.id, id));

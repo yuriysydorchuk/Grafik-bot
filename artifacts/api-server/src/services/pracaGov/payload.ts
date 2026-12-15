@@ -84,6 +84,7 @@ export function missingOf(payload: UaFormPayload): string[] {
   need(p.praca.dataPodjecia, "дата початку роботи");
   if (p.praca.dataPodjecia && p.praca.dataPodjecia > new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" })) missing.push("дата початку роботи в майбутньому"); need(p.praca.pkd, "PKD роботи (фабрика → PKD, або PKD фірми)"); need(p.cudzoziemiec.tytulPobytu, "tytuł pobytu"); need(p.praca.stanowisko, "посада / обовʼязки"); need(p.praca.zawodKod, "код KZiS посади");
   need(p.praca.miejsce.wojewodztwo, "адреса фабрики: województwo"); need(p.praca.miejsce.powiat, "адреса фабрики: powiat"); need(p.praca.miejsce.gmina, "адреса фабрики: gmina");
+  need(p.praca.infoDodatkowe, "офіційна назва клієнта (Налаштування → Дані для умов → фабрика)");
   need(p.praca.godzinMiesiac, "години в повідомленні (Налаштування → praca.gov.pl → фабрика)"); need(p.praca.stawkaGodz, "ставка brutto"); need(p.praca.stawkaMies, "місячна сума за ставкою");
   need(p.liczby.umowaOPrace, "чисельність фірми: umowa o pracę"); need(p.liczby.cywilne, "чисельність фірми: umowy cywilnoprawne");
   if (p.passportScanNo && p.cudzoziemiec.seriaNr && normPassNo(p.passportScanNo) !== normPassNo(p.cudzoziemiec.seriaNr))
@@ -196,9 +197,10 @@ export async function buildUaFormPayload(workerId: number, companyId: number | n
       zawodKod: fp?.kzisCode || f?.uaKzisCode || pos?.kzisCode || "",
       miejsce: { kodPocztowy: f?.addrPostalCode ?? "", wojewodztwo: f?.addrWojewodztwo ?? "", powiat: f?.addrPowiat ?? "", gmina: f?.addrGmina ?? "", miejscowosc: f?.addrMiejscowosc ?? "", ulica: f?.addrStreet ?? "", nrDomu: f?.addrHouseNo ?? "", nrLokalu: f?.addrAptNo ?? "" },
       // «Informacje dodatkowe o miejscu»: клієнт і місце роботи — для КОЖНОЇ фірми, агенції й аутсорсингу
-      // (рішення власника 15.12.2026: «там же ж мало бути»). Офіційна назва клієнта з «Даних для умов»;
-      // поки її не вписали — внутрішня назва фабрики, як було до 15.12.
-      infoDodatkowe: f ? [official.clientName ?? f.name, official.workplace ?? f.address].filter(Boolean).join(" — ") : "",
+      // (рішення власника 15.12.2026: «там же ж мало бути»). Лише офіційна назва клієнта з «Даних для умов»:
+      // внутрішню назву фабрики сюди не підставляємо («якщо нема — прохання вписати») — порожнє поле блокує подачу
+      // через missingOf, людина вписує назву в налаштуваннях або прямо на екрані анкети.
+      infoDodatkowe: f && official.clientName ? [official.clientName, official.workplace ?? f.address].filter(Boolean).join(" — ") : "",
       rodzajUmowy: RODZAJ_UMOWY_ZLECENIE,
       // години — ЛИШЕ з налаштувань фабрики (рішення власника 15.10.2026; перед подачею правляться вручну)
       godzinMiesiac: f?.uaNotifyHours != null ? String(f.uaNotifyHours) : "",

@@ -22,7 +22,7 @@ import { warsawDateStr } from "../bot/time";
 import { taxOfficeAddressOf } from "../lib/taxOfficeAddresses";
 import { fmtIban } from "../lib/iban";
 import { countryNamePl, citizenshipZus } from "../lib/countries";
-import { positionForFactory } from "./workerPositions";
+import { positionForFactory, contractPositionChoice } from "./workerPositions";
 
 export type Lang = "pl" | "en" | "es" | "ru" | "uk";
 const LANGS: Lang[] = ["pl", "en", "es", "ru", "uk"];
@@ -317,16 +317,20 @@ export function officialGapsFor(official: ContractOfficial, bodies: string[]): C
   return official.gaps.filter(g => CONTRACT_GAP_PLACEHOLDERS[g].some(k => used.has(k)));
 }
 
+const trimEndDot = (v: string) => v.replace(/[\s.]+$/u, "");
+
 export async function buildContractData(
   workerId: number, factoryId: number | null,
   dates: { dateFrom?: string | null; dateTo?: string | null } = {},
   rateOverride?: number | null,
   companyIdOverride?: number | null,
+  /** Посада лише для ЦЬОГО документа (актуалізація даних умови): профіль і посада людини на фабриці не міняються */
+  positionIdOverride?: number | null,
 ): Promise<Record<string, string>> {
   const [workerRow] = await db.select().from(workersTable).where(eq(workersTable.id, workerId));
   if (!workerRow) throw new Error("Працівника не знайдено");
   // посада на ФАБРИЦІ умови (#12 03.11.2026): {%Stanowisko%}, {%Czynności%} — з неї, не з основної фабрики
-  const worker = { ...workerRow, positionId: await positionForFactory(workerId, workerRow.positionId, factoryId) };
+  const worker = { ...workerRow, positionId: positionIdOverride ?? await positionForFactory(workerId, workerRow.positionId, factoryId) };
   const [factory] = factoryId ? await db.select().from(factoriesTable).where(eq(factoriesTable.id, factoryId)) : [undefined];
   const [questionnaire] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, workerId));
   // офіційна частина: назва клієнта, місце праці, назва посади й ставка в умові (#88) — не внутрішні назви зі сводної
@@ -410,10 +414,11 @@ export async function buildContractData(
     "Zamieszkania numer domu pracownika": questionnaire?.zamNumerDomu ?? "",
     "Zamieszkania kod pocztowy pracownika": questionnaire?.zamKodPocztowy ?? "",
     "Stanowisko": official.stanowisko.text,
-    "Czynności": official.duties.text,
+    // крапку в кінці ставить шаблон («… czynności: {%Czynności%}.») — вписана в «Дані для умов» давала «magazynie..»
+    "Czynności": trimEndDot(official.duties.text),
     // переклад обовʼязків, який офіс зберіг у «Дані для умов», — замість автоперекладу (addTranslatedValues
     // не чіпає вже заповнений ключ); мови без збереженого перекладу перекладаються автоматично
-    ...Object.fromEntries(Object.entries(official.duties.i18n ?? {}).map(([l, v]) => [`Czynności język:${l}`, v])),
+    ...Object.fromEntries(Object.entries(official.duties.i18n ?? {}).map(([l, v]) => [`Czynności język:${l}`, trimEndDot(String(v ?? ""))])),
     "Wynagrodzenie": `${String(rate).replace(".", ",")} zł`,
     "Wynagrodzenie kwota i typ": `${String(rate).replace(".", ",")} zł brutto za godzinę`,
     // фолбек на внутрішню назву — лише для автоматичних подієвих документів і старих фабрик; ручну генерацію
@@ -755,6 +760,212 @@ export async function updateContractDates(contractId: number, dateFrom: string |
     .where(eq(contractsTable.id, contractId)).returning();
   logger.info({ contractId, dateFrom, dateTo, status: contract.status, workerSigned }, "contract dates updated, files regenerated");
   return updated!;
+}
+
+// ── Актуалізація офіційних даних умови ────────────────────────────────────────
+// Умови, згенеровані до вкладки «Дані для умов» (15.12.2026), несуть внутрішні назви: фабрика замість клієнта й
+// місця праці, назва посади зі сводної замість посади й обовʼязків. Рішення власника 15.12.2026: виправляємо
+// В НАЯВНІЙ умові, без нової умови й нового підпису. Міняються ЛИШЕ офіційні поля (OFFICIAL_DATA_KEYS і їх
+// переклади) — дати, ставка, дата укладення й персональні дані лишаються тими, що бачив працівник. Підписав
+// працівник — підписаний файл перерендерюється з тим самим PNG підпису (як дописані дати, updateContractDates).
+// Старі файли з диска НЕ зникають: їх шляхи й попередні значення лежать у події `data_refreshed`, і
+// undoContractDataRefresh повертає все назад. Підписана обома — лише через «Зняти підпис фірми» (правило #67);
+// скани й подієві документи — відмова. Посада для документа (opts.positionId) профіль людини не міняє.
+export const OFFICIAL_DATA_KEYS = ["Nazwa Klienta", "Miejsce wykonywania pracy z projektu", "Miejsce lub miejsca wykonywania pracy", "Stanowisko", "Czynności"] as const;
+export const DATA_OFFICIAL_REFRESHED = "_officialRefreshedAt";
+export type ContractDataChange = { key: string; from: string | null; to: string | null };
+export type ContractRefreshResult = { applied: boolean; status: string; positionId: number | null; changes: ContractDataChange[]; files: number };
+export class ContractRefreshError extends Error {
+  code: string; extra: Record<string, unknown>;
+  // без «parameter properties»: тести ганяють вихідний TS через Node зі зрізанням типів
+  constructor(message: string, code: string, extra: Record<string, unknown> = {}) { super(message); this.code = code; this.extra = extra; }
+}
+const isOfficialKey = (k: string) => OFFICIAL_DATA_KEYS.some(o => k === o || k.startsWith(`${o} język:`));
+const REFRESH_DEAD = new Set(["declined", "cancelled", "superseded", "expired"]);
+
+export function refreshContractOfficialData(contractId: number, opts: { positionId?: number | null; adminId?: number | null; dryRun?: boolean } = {}): Promise<ContractRefreshResult> {
+  return withCompanySignLock(contractId, () => refreshContractOfficialDataLocked(contractId, opts));
+}
+async function refreshContractOfficialDataLocked(contractId: number, opts: { positionId?: number | null; adminId?: number | null; dryRun?: boolean }): Promise<ContractRefreshResult> {
+  const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+  if (!c) throw new ContractRefreshError("Умову не знайдено", "notFound");
+  if (REFRESH_DEAD.has(c.status)) throw new ContractRefreshError(`Умова в термінальному статусі (${c.status}) — дані не актуалізуються`, "dead");
+  if (c.status === "signed") throw new ContractRefreshError("Умова підписана обома сторонами — спершу «Зняти підпис фірми», потім актуалізація і підпис фірми знову", "signedByBoth");
+  if (c.factoryId == null) throw new ContractRefreshError("Сталий пакет не має даних фабрики — актуалізувати нічого", "noFactory");
+  const old = (c.data ?? {}) as Record<string, string>;
+  const eventDoc = () => new ContractRefreshError("Подієвий документ (аннекс, zaświadczenie, wypowiedzenie) не актуалізується — згенеруйте його заново", "eventDoc");
+  if (old[DATA_SOURCE_CONTRACT] || old[DATA_EXTENDS_CONTRACT] || old[DATA_AUTO_FINALIZE]) throw eventDoc();
+  const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  const workerSigned = c.status === "worker_signed";
+  const sigPath = c.workerSignaturePath ? path.join(UPLOADS_ROOT, c.workerSignaturePath) : null;
+  if ((old as Record<string, unknown>).imported === true || !files.length || files.some(f => !f.templateId || !f.unsignedPath)
+    || (workerSigned && (!sigPath || !fs.existsSync(sigPath)))) {
+    throw new ContractRefreshError("Умова завантажена сканом або без шаблону — перерендерити нема з чого", "scan");
+  }
+  const tpls = await db.select().from(documentTemplatesTable).where(inArray(documentTemplatesTable.id, files.map(f => f.templateId!)));
+  if (tpls.some(t => EVENT_KINDS.has(t.kind))) throw eventDoc();
+  if (files.some(f => !tpls.some(t => t.id === f.templateId))) throw new ContractRefreshError("Шаблон документа видалено — перерендерити нема з чого", "scan");
+  const [worker] = await db.select({ language: workersTable.language }).from(workersTable).where(eq(workersTable.id, c.workerId));
+  const lang = contractLang(c.data, worker?.language);
+  const bodiesOf = (templateId: number) => (tpls.find(t => t.id === templateId)!.body ?? {}) as Record<string, string>;
+  const bodyOf = (templateId: number) => bodiesOf(templateId)[lang] || bodiesOf(templateId).pl || "";
+
+  // посада: явно обрана для документа → інакше посада людини на фабриці умови; «чужу» посаду з іншої фабрики
+  // мовчки не підставляємо — так само, як генерація (positionRequired)
+  const choice = await contractPositionChoice(c.workerId, c.factoryId);
+  // повторна актуалізація без явної посади бере ту, що обрали для документа минулого разу (а не посаду профілю)
+  const evs = await db.select({ event: signatureEventsTable.event, extra: signatureEventsTable.extra }).from(signatureEventsTable)
+    .where(and(eq(signatureEventsTable.contractId, contractId), inArray(signatureEventsTable.event, ["data_refreshed", "data_refresh_undone"])))
+    .orderBy(desc(signatureEventsTable.id));
+  type Ev = { batch?: string; positionId?: number | null } | null;
+  const undone = new Set(evs.filter(e => e.event === "data_refresh_undone").map(e => (e.extra as Ev)?.batch));
+  const lastEv = evs.find(e => e.event === "data_refreshed" && !undone.has((e.extra as Ev)?.batch));
+  const lastPositionId = (lastEv?.extra as Ev)?.positionId ?? null;
+  let positionId = opts.positionId ?? lastPositionId;
+  if (positionId != null) {
+    if (!(await db.select({ id: positionsTable.id }).from(positionsTable).where(eq(positionsTable.id, positionId))).length) throw new ContractRefreshError("Посаду не знайдено", "badPosition");
+  } else {
+    if (choice.needsChoice) throw new ContractRefreshError("Оберіть посаду людини на фабриці умови — зараз підставилась би посада з іншої фабрики", "positionRequired", { profilePositionId: choice.positionId, factoryId: c.factoryId });
+    positionId = choice.positionId;
+  }
+  const official = await resolveContractOfficial(c.factoryId, positionId);
+  const gaps = officialGapsFor(official, files.flatMap(f => Object.values(bodiesOf(f.templateId!))));
+  if (gaps.length) {
+    const LABEL: Record<ContractGap, string> = { clientName: "офіційна назва клієнта", workplace: "місце виконання роботи", duties: "обовʼязки (Czynności) для посади" };
+    throw new ContractRefreshError(`Не заповнено «Дані для умов»: ${gaps.map(g => LABEL[g]).join(", ")}`, "officialDataMissing", { gaps, factoryId: c.factoryId, positionId });
+  }
+
+  const fresh = await buildContractData(c.workerId, c.factoryId, { dateFrom: c.dateFrom ? String(c.dateFrom) : null, dateTo: c.dateTo ? String(c.dateTo) : null }, c.contractRateBrutto, c.companyId ?? null, positionId);
+  const next: Record<string, string> = { ...old };
+  for (const k of OFFICIAL_DATA_KEYS) {
+    if ((old[k] ?? "") === (fresh[k] ?? "")) continue;
+    next[k] = fresh[k] ?? "";
+    for (const t of Object.keys(next)) if (t.startsWith(`${k} język:`)) delete next[t]; // переклад старого значення
+  }
+  // переклад обовʼязків, збережений офісом у «Дані для умов», сильніший за автопереклад
+  for (const [k, v] of Object.entries(fresh)) if (k.startsWith("Czynności język:") && v) next[k] = v;
+  const bodies = files.map(f => bodyOf(f.templateId!));
+  const merged = await addTranslatedValues(next, bodies);
+  // переклад був, а новий не вийшов (збій перекладача) — не міняємо перекладений текст на польський мовчки
+  const { translateConfigured } = await import("./docTranslate");
+  const lostTr = Object.keys(old).filter(k => isOfficialKey(k) && k.includes(" język:") && old[k] && !merged[k]);
+  if (lostTr.length && translateConfigured()) throw new ContractRefreshError(`Не вдалося перекласти: ${lostTr.join(", ")} — спробуйте ще раз`, "translationFailed", { keys: lostTr });
+
+  const keys = [...new Set([...Object.keys(old), ...Object.keys(merged)])].filter(isOfficialKey).sort();
+  const changes: ContractDataChange[] = keys.filter(k => (old[k] ?? null) !== (merged[k] ?? null)).map(k => ({ key: k, from: old[k] ?? null, to: merged[k] ?? null }));
+  const result: ContractRefreshResult = { applied: false, status: c.status, positionId, changes, files: 0 };
+  if (!changes.length || opts.dryRun) return result;
+
+  const data: Record<string, string> = { ...merged, [DATA_OFFICIAL_REFRESHED]: warsawDateStr() };
+  const changedBase = new Set(changes.map(ch => ch.key.split(" język:")[0]!));
+  const workerSignatureDataUrl = workerSigned ? `data:image/png;base64,${(await fs.promises.readFile(sigPath!)).toString("base64")}` : undefined;
+  type Out = { file: (typeof files)[number]; unsignedName: string; unsigned: Uint8Array; unsignedSha: string; pageCount: number; signedName?: string; signed?: Uint8Array; signedSha?: string };
+  const outs: Out[] = [];
+  for (const file of files) {
+    const body = bodyOf(file.templateId!);
+    const used = extractPlaceholderKeys(body);
+    if (!used.some(k => changedBase.has(k))) continue; // документ пакета без цих полів (Regulamin) лишається тим самим файлом
+    const missing = missingFields(data, used);
+    if (missing.length) throw new ContractRefreshError(`Бракує даних для генерації: ${missing.join(", ")}`, "missingFields", { missing });
+    const unsigned = await renderHtmlToPdf(substitutePlaceholders(body, data));
+    const out: Out = {
+      file, unsigned, unsignedName: makeStoredName(`refreshed-${file.id}.pdf`),
+      unsignedSha: crypto.createHash("sha256").update(unsigned).digest("hex"), pageCount: (await PDFDocument.load(unsigned)).getPageCount(),
+    };
+    if (workerSigned) {
+      out.signed = await renderHtmlToPdf(substitutePlaceholders(body, data, { workerSignatureDataUrl }));
+      out.signedName = makeStoredName(`signed-${file.id}.pdf`);
+      out.signedSha = crypto.createHash("sha256").update(out.signed).digest("hex");
+    }
+    outs.push(out);
+  }
+
+  // нові файли — під новими іменами: попередні лишаються на диску, їх шляхи — в події (undoContractDataRefresh)
+  const written: string[] = [];
+  try {
+    for (const o of outs) {
+      await fs.promises.writeFile(path.join(CONTRACTS_DIR, o.unsignedName), o.unsigned); written.push(o.unsignedName);
+      if (o.signed) { await fs.promises.writeFile(path.join(CONTRACTS_DIR, o.signedName!), o.signed); written.push(o.signedName!); }
+    }
+    const batch = crypto.randomUUID();
+    await db.transaction(async tx => {
+      const [moved] = await tx.update(contractsTable).set({ data, updatedAt: new Date() })
+        .where(and(eq(contractsTable.id, contractId), eq(contractsTable.status, c.status))).returning({ id: contractsTable.id });
+      if (!moved) throw new ContractRefreshError("Умову щойно змінили — оновіть сторінку", "conflict");
+      const base = { batch, by: opts.adminId ?? null, positionId, changes, prevMarker: old[DATA_OFFICIAL_REFRESHED] ?? null, status: c.status };
+      for (const o of outs) {
+        await tx.update(contractFilesTable).set({
+          unsignedPath: path.join("contracts", o.unsignedName), unsignedSha256: o.unsignedSha, pageCount: o.pageCount,
+          ...(o.signed ? { signedPath: path.join("contracts", o.signedName!), signedSha256: o.signedSha! } : {}),
+        }).where(eq(contractFilesTable.id, o.file.id));
+        await tx.insert(signatureEventsTable).values({
+          contractId, event: "data_refreshed", docSha256: o.signedSha ?? o.unsignedSha,
+          extra: { ...base, fileId: o.file.id, previous: { unsignedPath: o.file.unsignedPath, unsignedSha256: o.file.unsignedSha256, signedPath: o.file.signedPath, signedSha256: o.file.signedSha256, pageCount: o.file.pageCount } },
+        });
+      }
+      if (!outs.length) await tx.insert(signatureEventsTable).values({ contractId, event: "data_refreshed", extra: { ...base, fileId: null } });
+    });
+  } catch (e) {
+    for (const name of written) await fs.promises.unlink(path.join(CONTRACTS_DIR, name)).catch(() => {});
+    throw e;
+  }
+  logger.info({ contractId, status: c.status, positionId, files: outs.length, keys: changes.map(ch => ch.key) }, "contract official data refreshed");
+  return { ...result, applied: true, files: outs.length };
+}
+
+/** Повернути умову до стану перед ОСТАННЬОЮ актуалізацією: попередні файли й попередні значення полів. */
+export function undoContractDataRefresh(contractId: number, adminId: number | null): Promise<{ restoredFiles: number; changes: ContractDataChange[] }> {
+  return withCompanySignLock(contractId, async () => {
+    const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+    if (!c) throw new ContractRefreshError("Умову не знайдено", "notFound");
+    if (REFRESH_DEAD.has(c.status)) throw new ContractRefreshError(`Умова в термінальному статусі (${c.status})`, "dead");
+    if (c.status === "signed") throw new ContractRefreshError("Умова вже підписана фірмою з новими даними — спершу «Зняти підпис фірми»", "signedByBoth");
+    const events = await db.select().from(signatureEventsTable)
+      .where(and(eq(signatureEventsTable.contractId, contractId), inArray(signatureEventsTable.event, ["data_refreshed", "data_refresh_undone"])))
+      .orderBy(desc(signatureEventsTable.id));
+    // відкат іде кроками: остання актуалізація, яку ще не скасували (події йдуть від нових до старих)
+    const undone = new Set(events.filter(e => e.event === "data_refresh_undone").map(e => (e.extra as { batch?: string } | null)?.batch));
+    const last = events.find(e => e.event === "data_refreshed" && !undone.has((e.extra as { batch?: string } | null)?.batch));
+    if (!last) throw new ContractRefreshError("Немає актуалізації, яку можна скасувати", "nothingToUndo");
+    type Extra = { batch: string; fileId: number | null; changes: ContractDataChange[]; prevMarker?: string | null; status?: string; previous?: { unsignedPath: string | null; unsignedSha256: string | null; signedPath: string | null; signedSha256: string | null; pageCount: number | null } };
+    const batch = (last.extra as Extra).batch;
+    const evs = events.filter(e => e.event === "data_refreshed" && (e.extra as Extra).batch === batch);
+    const changes = (last.extra as Extra).changes ?? [];
+    const cur = (c.data ?? {}) as Record<string, string>;
+    const changed = () => new ContractRefreshError("Після актуалізації умову міняли (дати, підпис) — автоматично повернути не можна", "changedSince");
+    // статус змінився (напр., працівник підписав після актуалізації) — підписаний текст уже з новими даними
+    if (changes.some(ch => (cur[ch.key] ?? null) !== ch.to) || ((last.extra as Extra).status ?? c.status) !== c.status) throw changed();
+    const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+    const restore: { id: number; previous: NonNullable<Extra["previous"]> }[] = [];
+    for (const ev of evs) {
+      const x = ev.extra as Extra;
+      if (x.fileId == null || !x.previous) continue;
+      const f = files.find(ff => ff.id === x.fileId);
+      if (!f || (f.signedSha256 ?? f.unsignedSha256) !== ev.docSha256) throw changed();
+      for (const pth of [x.previous.unsignedPath, x.previous.signedPath]) {
+        if (pth && !fs.existsSync(path.join(UPLOADS_ROOT, pth))) throw new ContractRefreshError("Попереднього файла вже немає на диску", "fileGone");
+      }
+      restore.push({ id: f.id, previous: x.previous });
+    }
+    const data: Record<string, string> = { ...cur };
+    for (const ch of changes) { if (ch.from == null) delete data[ch.key]; else data[ch.key] = ch.from; }
+    const prevMarker = (last.extra as Extra).prevMarker;
+    if (prevMarker) data[DATA_OFFICIAL_REFRESHED] = prevMarker; else delete data[DATA_OFFICIAL_REFRESHED];
+    await db.transaction(async tx => {
+      const [moved] = await tx.update(contractsTable).set({ data, updatedAt: new Date() })
+        .where(and(eq(contractsTable.id, contractId), eq(contractsTable.status, c.status))).returning({ id: contractsTable.id });
+      if (!moved) throw new ContractRefreshError("Умову щойно змінили — оновіть сторінку", "conflict");
+      for (const r of restore) {
+        await tx.update(contractFilesTable).set({
+          unsignedPath: r.previous.unsignedPath, unsignedSha256: r.previous.unsignedSha256, signedPath: r.previous.signedPath,
+          signedSha256: r.previous.signedSha256, pageCount: r.previous.pageCount,
+        }).where(eq(contractFilesTable.id, r.id));
+      }
+      await tx.insert(signatureEventsTable).values({ contractId, event: "data_refresh_undone", extra: { batch, by: adminId, changes } });
+    });
+    logger.info({ contractId, files: restore.length }, "contract official data refresh undone");
+    return { restoredFiles: restore.length, changes };
+  });
 }
 
 // ── Підпис працівника ─────────────────────────────────────────────────────────

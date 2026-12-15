@@ -48,7 +48,7 @@ test("GET /contract-data: скоуп — лише свої фабрики й б�
   assert.equal(f.kind, "agency");
   assert.deepEqual([...f.needs].sort(), ["clientName", "duties", "workplace"]);
   assert.equal(f.hasClientNip, true);
-  assert.equal("clientNip" in f, false, "NIP клієнта — фінансове поле, у вкладку не віддається");
+  assert.equal(typeof f.clientNip, "string", "NIP клієнта видно у вкладці (рішення власника 15.12.2026)");
   assert.equal("contractRateBrutto" in f, false);
   const all = await request(app).get("/api/contract-data").set("Cookie", main.cookie);
   assert.equal(all.body.companies.length, 2);
@@ -115,7 +115,7 @@ test("назва посади — одна на умову й powiadomienie; з�
   assert.equal(payload.factoryName, "POZ FAB");
 });
 
-test("powiadomienie аутсорсингової фірми теж називає клієнта; без офіційної назви — внутрішня назва фабрики", opts, async () => {
+test("powiadomienie аутсорсингової фірми теж називає клієнта; без офіційної назви — прохання вписати, внутрішня назва не йде", opts, async () => {
   const { main, lodz } = await world();
   await request(app).patch(`/api/contract-data/factories/${lodz.id}`).set("Cookie", main.cookie).set(H).send({ legalName: "NOWOPAK SP. Z O.O.", contractWorkplace: "ul. Armii Krajowej 1, 95-035 Ozorków" }).expect(200);
   const [w] = await db.insert(workersTable).values({ fullName: "Nowak Jan", factoryId: lodz.id }).returning();
@@ -124,7 +124,10 @@ test("powiadomienie аутсорсингової фірми теж назива�
   assert.equal(payload.praca.infoDodatkowe, "NOWOPAK SP. Z O.O. — ul. Armii Krajowej 1, 95-035 Ozorków");
   await request(app).patch(`/api/contract-data/factories/${lodz.id}`).set("Cookie", main.cookie).set(H).send({ legalName: "" }).expect(200);
   const bare = await buildUaFormPayload(w!.id, null);
-  assert.equal(bare.payload.praca.infoDodatkowe, `${lodz.name} — ul. Armii Krajowej 1, 95-035 Ozorków`);
+  assert.equal(bare.payload.praca.infoDodatkowe, "", "внутрішня назва фабрики в powiadomienie не підставляється");
+  assert.ok(bare.missing.some(m => m.includes("офіційна назва клієнта")));
+  const { uaCard } = await import("../services/uaNotification");
+  assert.ok((await uaCard(w!.id)).missing.some(m => m.includes("klient")), "картка для ручної подачі теж просить назву клієнта");
 });
 
 test("реєстр за NIP: без NIP у фабриці й без вписаного — 400 noNip; кривий NIP — 400 badNip; чужа фабрика — 403", opts, async () => {
@@ -157,4 +160,26 @@ test("збережений переклад обовʼязків пережив�
   await request(app).patch(`/api/factories/${poz.id}`).set("Cookie", main.cookie).set(H).send({ contractDuties: "prace porządkowe" }).expect(200);
   const [f] = await db.select().from(factoriesTable).where(eq(factoriesTable.id, poz.id));
   assert.equal(f!.contractDutiesI18n, null);
+});
+
+test("NIP клієнта у вкладці: видно, виправляється з перевіркою контрольної суми; чужа фабрика — ні", opts, async () => {
+  const { main, om, poz, lodz } = await world();
+  const H2 = { "X-Requested-With": "grafik" };
+  const patchNip = (who: { cookie: string }, fid: number, clientNip: unknown) =>
+    request(app).patch(`/api/contract-data/factories/${fid}`).set("Cookie", who.cookie).set(H2).send({ clientNip });
+  const nipOf = async (fid: number) => (await db.select({ n: factoriesTable.clientNip }).from(factoriesTable).where(eq(factoriesTable.id, fid)))[0]!.n;
+  const before = await nipOf(poz.id);
+  const bad = await patchNip(om, poz.id, "1234567890");
+  assert.equal(bad.status, 400); assert.equal(bad.body.code, "badNip");
+  assert.equal(await nipOf(poz.id), before, "невірний номер нічого не міняє");
+  assert.equal((await patchNip(om, poz.id, "abc")).body.code, "badNip", "непорожнє без цифр — помилка, а не «прибрати NIP»");
+  assert.equal(await nipOf(poz.id), before);
+  assert.equal((await patchNip(om, poz.id, "779-190-60-82")).status, 200);
+  assert.equal(await nipOf(poz.id), "7791906082", "зберігаються лише цифри");
+  assert.equal((await patchNip(om, poz.id, "7791906082")).status, 200, "той самий номер — не помилка");
+  assert.equal((await patchNip(om, lodz.id, "7791906082")).status, 403, "фабрика поза доступом");
+  assert.equal((await patchNip(main, poz.id, "")).status, 200);
+  assert.equal(await nipOf(poz.id), null, "порожньо — прибрати");
+  const list = await request(app).get("/api/contract-data").set("Cookie", main.cookie);
+  assert.equal(list.body.factories.find((x: any) => x.id === poz.id).clientNip, null);
 });

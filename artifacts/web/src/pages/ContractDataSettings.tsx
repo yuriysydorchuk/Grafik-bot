@@ -23,7 +23,7 @@ type CdPosition = { positionId: number; name: string | null; color: string | nul
 type CdFactory = {
   id: number; name: string; city: string | null; isOffice: boolean; address: string | null; companyId: number | null; companyName: string | null;
   kind: "agency" | "outsourcing" | null; multiFirm: boolean; legalName: string | null; contractWorkplace: string | null; contractDuties: string | null;
-  contractDutiesI18n: DutiesI18n | null; uaStanowisko: string | null; uaKzisCode: string | null; hasClientNip: boolean; template: { id: number; title: string } | null; needs: GapKey[]; workers: number;
+  contractDutiesI18n: DutiesI18n | null; uaStanowisko: string | null; uaKzisCode: string | null; clientNip: string | null; hasClientNip: boolean; template: { id: number; title: string } | null; needs: GapKey[]; workers: number;
   contractRateBrutto?: number | null; positions: CdPosition[];
 };
 // Як сервер збереже поле: текст без країв, ставка числом («31,50» → «31.5»). Після збереження поле форми
@@ -240,11 +240,13 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
   const qc = useQueryClient();
   const canRates = data.canRates;
   const rateStr = (n: number | null | undefined) => (n == null ? "" : String(n));
-  const orig = { legalName: f.legalName ?? "", contractWorkplace: f.contractWorkplace ?? "", contractDuties: f.contractDuties ?? "", contractRateBrutto: rateStr(f.contractRateBrutto) };
+  const nipDigits = (s: string) => s.replace(/\D/g, "");
+  const orig = { legalName: f.legalName ?? "", contractWorkplace: f.contractWorkplace ?? "", contractDuties: f.contractDuties ?? "", contractRateBrutto: rateStr(f.contractRateBrutto), clientNip: nipDigits(f.clientNip ?? "") };
   const [v, setV] = useState(orig);
-  const [nip, setNip] = useState("");
+  const nip = v.clientNip;
   const [registry, setRegistry] = useState<{ name: string; address: string | null } | null>(null);
-  const dirty = (Object.keys(v) as (keyof typeof v)[]).some(k => v[k] !== orig[k]);
+  // NIP порівнюємо цифрами: той самий номер з дефісами чи пробілами — не зміна (інакше «Зберегти» слало порожнє тіло)
+  const dirty = (Object.keys(v) as (keyof typeof v)[]).some(k => (k === "clientNip" ? nipDigits(v[k]) : v[k]) !== orig[k]);
   const refresh = () => qc.invalidateQueries({ queryKey: KEY });
   const save = useMutation({
     mutationFn: () => {
@@ -255,10 +257,11 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
       if (v.contractWorkplace !== orig.contractWorkplace) body.contractWorkplace = v.contractWorkplace;
       if (v.contractDuties !== orig.contractDuties) body.contractDuties = v.contractDuties;
       if (canRates && v.contractRateBrutto !== orig.contractRateBrutto) body.contractRateBrutto = rate;
+      if (nipDigits(v.clientNip) !== orig.clientNip) body.clientNip = nipDigits(v.clientNip);
       return patch(`/contract-data/factories/${f.id}`, body);
     },
     onSuccess: () => {
-      setV(c => ({ legalName: normText(c.legalName), contractWorkplace: normText(c.contractWorkplace), contractDuties: normText(c.contractDuties), contractRateBrutto: normRate(c.contractRateBrutto) }));
+      setV(c => ({ legalName: normText(c.legalName), contractWorkplace: normText(c.contractWorkplace), contractDuties: normText(c.contractDuties), contractRateBrutto: normRate(c.contractRateBrutto), clientNip: nipDigits(c.clientNip) }));
       refresh(); toast.success(t("Збережено"));
     },
     onError: (e: any) => toast.error(e.message),
@@ -267,9 +270,9 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
     mutationFn: (i18n: DutiesI18n) => patch(`/contract-data/factories/${f.id}`, { contractDutiesI18n: i18n }),
     onSuccess: refresh, onError: (e: any) => toast.error(e.message),
   });
-  // назва клієнта з реєстру платників VAT: за NIP фабрики (сам номер сюди не віддається) або вписаним зараз
+  // назва клієнта з реєстру платників VAT за NIP з поля (ще не збережений — теж можна перевірити)
   const lookup = useMutation({
-    mutationFn: () => get<{ name: string; address: string | null }>(`/contract-data/factories/${f.id}/registry${nip.trim() ? `?nip=${encodeURIComponent(nip.trim())}` : ""}`),
+    mutationFn: () => get<{ name: string; address: string | null }>(`/contract-data/factories/${f.id}/registry?nip=${encodeURIComponent(nipDigits(nip))}`),
     onSuccess: r => { setRegistry(r); setV(x => ({ ...x, legalName: r.name })); },
     onError: (e: any) => toast.error(e.message),
   });
@@ -287,11 +290,13 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
           <Label>{t("Офіційна назва клієнта (Nazwa Klienta)")}{!clientNeeded && <span className="ml-1 font-normal text-slate-400">· {t("необовʼязково")}</span>}</Label>
           <Input value={v.legalName} onChange={e => setV({ ...v, legalName: e.target.value })} placeholder="np. AGRAM SPÓŁKA AKCYJNA" />
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            {!f.hasClientNip && <Input value={nip} onChange={e => setNip(e.target.value)} placeholder={t("NIP клієнта")} inputMode="numeric" className="w-36 text-xs" />}
-            <Button variant="secondary" className="px-2 py-1 text-xs" loading={lookup.isPending} disabled={!f.hasClientNip && !nip.trim()} onClick={() => lookup.mutate()}>
-              <Search className="mr-1 h-3.5 w-3.5" />{f.hasClientNip ? t("Взяти з реєстру за NIP фабрики") : t("Знайти в реєстрі")}
+            <span className="text-xs text-slate-500">{t("NIP клієнта")}</span>
+            <Input value={nip} onChange={e => setV({ ...v, clientNip: e.target.value })} placeholder="0000000000" inputMode="numeric" maxLength={13} className="w-36 text-xs" />
+            <Button variant="secondary" className="px-2 py-1 text-xs" loading={lookup.isPending} disabled={nipDigits(nip).length !== 10} onClick={() => lookup.mutate()}>
+              <Search className="mr-1 h-3.5 w-3.5" />{t("Знайти в реєстрі")}
             </Button>
           </div>
+          {nipDigits(nip) !== orig.clientNip && <p className="mt-1 text-xs text-amber-700">{t("NIP змінено — збережеться кнопкою «Зберегти». За цим NIP звіряються й фактури клієнта: міняйте, лише коли номер помилковий.")}</p>}
           {registry && <p className="mt-1 text-xs text-emerald-700">{t("Реєстр: {name}", { name: registry.name })}{registry.address ? ` · ${t("сідзіба: {a}", { a: registry.address })}` : ""}</p>}
           <p className="mt-1 text-xs text-slate-400">{clientNeeded
             ? t("Як у реєстрі. Кілька внутрішніх фабрик одного клієнта (AGRAM LUBLIN, AGRAM MOTYCZ) мають ту саму офіційну назву.")

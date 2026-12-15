@@ -15,7 +15,7 @@ const base = (): UaFormPayload => ({
   praca: {
     dataPodjecia: "2026-10-20", pkdVersion: "PKD_2025", pkd: "7820Z", stanowisko: "Pracownik produkcji", zawodKod: "932101",
     miejsce: { kodPocztowy: "90-001", wojewodztwo: "łódzkie", powiat: "Łódź", gmina: "Łódź", miejscowosc: "Łódź", ulica: "", nrDomu: "", nrLokalu: "" },
-    infoDodatkowe: "", rodzajUmowy: "Umowa zlecenie", godzinMiesiac: "160", stawkaGodz: "31,40", stawkaMies: "5024,00",
+    infoDodatkowe: "AUNDE POLAND SP. Z O.O. — ul. Testowa 1, Łódź", rodzajUmowy: "Umowa zlecenie", godzinMiesiac: "160", stawkaGodz: "31,40", stawkaMies: "5024,00",
   },
   liczby: { umowaOPrace: "1", cywilne: "10" },
   warnings: [], podpis: { funkcja: "Prezes", pelnomocnik: false }, zalaczniki: [],
@@ -31,4 +31,10 @@ test("missingOf: номер паспорта у формі ≠ вкладени�
   assert.deepEqual(missingOf(fixed), []);
   // скану без номера немає з чим звіряти — не блокує
   assert.deepEqual(missingOf({ ...bad, passportScanNo: null }), []);
+});
+
+test("missingOf: без офіційної назви клієнта (Informacje dodatkowe порожнє) подача блокується проханням вписати", () => {
+  const p = base(); p.praca = { ...p.praca, infoDodatkowe: "" };
+  assert.ok(missingOf(p).some(m => m.includes("офіційна назва клієнта")));
+  assert.deepEqual(missingOf(applyOverrides(p, { praca: { infoDodatkowe: "AUNDE POLAND SP. Z O.O." } })), [], "вписане на екрані анкети знімає блок");
 });

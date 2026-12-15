@@ -356,8 +356,15 @@ router.get("/attention", async (req, res) => {
 
   // легалізація (кеш worker_legality, лише активні): без підстави/даних, строки в червоній зоні (defaults.lead_days.urgentDays), аплоуди з бота на перевірці
   const leadDays = await (await import("../services/legalityRecompute")).loadLeadDays();
+  // «без підстави / без даних» — як на сторінці «Легалізація» (#89): перебування або праця, і лише ті, хто працює зараз;
+  // вісь «умова» сюди не входить (вона на вкладці «Умови й документи»)
+  const noBasisIds = (await db.select({ id: workerLegalityTable.workerId }).from(workerLegalityTable)
+    .innerJoin(workersTable, eq(workerLegalityTable.workerId, workersTable.id))
+    .where(and(eq(workersTable.isActive, true), wScope(workerLegalityTable.workerId),
+      or(inArray(workerLegalityTable.stay, ["illegal", "unknown"]), inArray(workerLegalityTable.work, ["illegal", "unknown"]))))).map(r => r.id);
+  const workNow = await (await import("../services/workingNow")).loadWorkNow(noBasisIds, today);
   const [legalityIllegal, legalityExpiring, pendingDocUploads] = await Promise.all([
-    count(db.select({ n: sql<number>`count(*)::int` }).from(workerLegalityTable).where(and(inArray(workerLegalityTable.overall, ["illegal", "unknown"]), wScope(workerLegalityTable.workerId)))),
+    Promise.resolve(noBasisIds.filter(id => workNow.get(id)?.now).length),
     count(db.select({ n: sql<number>`count(*)::int` }).from(workerLegalityTable)
       .where(and(gte(workerLegalityTable.nextExpiryAt, today), lte(workerLegalityTable.nextExpiryAt, addDaysStr(today, leadDays.urgent)), wScope(workerLegalityTable.workerId)))),
     count(db.select({ n: sql<number>`count(*)::int` }).from(workerDocumentsTable).innerJoin(workersTable, eq(workerDocumentsTable.workerId, workersTable.id))

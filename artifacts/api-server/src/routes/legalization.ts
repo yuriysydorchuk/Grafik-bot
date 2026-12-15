@@ -23,6 +23,7 @@ import { nameCaps } from "../services/drive";
 import { logger } from "../lib/logger";
 import { applyNotificationHours, notifyFactoryOfDocument, revokeNotificationHours } from "../services/notifyHours";
 import { workerInScopeSql } from "../lib/scope";
+import { loadWorkNow, WORKING_NOW_DAYS } from "../services/workingNow";
 
 const router: IRouter = Router();
 router.use(authRequired);
@@ -321,6 +322,9 @@ router.get("/legalization", LG, async (req: AuthedRequest, res) => {
     rows = rows.filter(r => allowed.has(r.id));
   }
   const today = warsawToday();
+  // #89: активний профіль ≠ працює зараз — сторінка типово показує лише тих, хто працює (services/workingNow.ts)
+  const work = await loadWorkNow(rows.map(r => r.id), today);
+  const withWork = rows.map(r => ({ ...r, work: work.get(r.id) ?? null }));
   const summary = { total: rows.length, legal: 0, pending: 0, expiring: 0, illegal: 0, unknown: 0, notComputed: 0, review: 0, pendingDocs: 0 };
   for (const r of rows) {
     if (!r.legality) { summary.notComputed++; continue; }
@@ -328,7 +332,7 @@ router.get("/legalization", LG, async (req: AuthedRequest, res) => {
     if (r.legality.reviewRequired) summary.review++;
     summary.pendingDocs += r.pendingDocs;
   }
-  ok(res, { today, summary, rows });
+  ok(res, { today, summary, workingDays: WORKING_NOW_DAYS, rows: withWork });
 });
 router.post("/legalization/recompute-all", LG, async (_req, res) => {
   ok(res, await recomputeAllActiveLegality());

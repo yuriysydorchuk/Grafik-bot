@@ -844,6 +844,36 @@ router.post("/contracts/:id/company-unsign", WD, async (req: AuthedRequest, res)
   }
 });
 
+// Актуалізувати офіційні дані НАЯВНОЇ умови за «Даними для умов» (15.12.2026, рішення власника): клієнт, місце
+// праці, посада, обовʼязки — без нової умови й нового підпису; підписаний працівником файл перерендерюється з тим
+// самим підписом. { positionId? } — посада для документа (профіль не міняє), { dryRun: true } — лише показати зміни.
+// Підписана обома — 400 signedByBoth (спершу «Зняти підпис фірми»). Назад — /refresh-data/undo.
+router.post("/contracts/:id/refresh-data", WD, async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return fail(res, 404, "Умову не знайдено");
+  const b = req.body ?? {};
+  const positionId = b.positionId != null && b.positionId !== "" ? Number(b.positionId) : null;
+  if (positionId != null && (!Number.isInteger(positionId) || positionId <= 0)) return fail(res, 400, "Невідома посада");
+  const { refreshContractOfficialData, ContractRefreshError } = await import("../services/contracts");
+  try {
+    ok(res, await refreshContractOfficialData(id, { positionId, dryRun: b.dryRun === true, adminId: req.admin?.adminId ?? null }));
+  } catch (e: any) {
+    if (e instanceof ContractRefreshError) return void res.status(e.code === "notFound" ? 404 : e.code === "conflict" ? 409 : 400).json({ error: e.message, code: e.code, ...e.extra });
+    fail(res, 400, e?.message ?? "Не вдалося актуалізувати дані умови");
+  }
+});
+router.post("/contracts/:id/refresh-data/undo", WD, async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return fail(res, 404, "Умову не знайдено");
+  const { undoContractDataRefresh, ContractRefreshError } = await import("../services/contracts");
+  try {
+    ok(res, await undoContractDataRefresh(id, req.admin?.adminId ?? null));
+  } catch (e: any) {
+    if (e instanceof ContractRefreshError) return void res.status(e.code === "notFound" ? 404 : e.code === "conflict" ? 409 : 400).json({ error: e.message, code: e.code, ...e.extra });
+    fail(res, 400, e?.message ?? "Не вдалося повернути попередні дані умови");
+  }
+});
+
 // Будь-який нетермінальний статус → cancelled (з опційною причиною).
 router.post("/contracts/:id/cancel", WD, async (req, res) => {
   const id = Number(req.params.id);

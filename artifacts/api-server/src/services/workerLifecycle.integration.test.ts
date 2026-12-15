@@ -130,7 +130,7 @@ test("powiadomienie UA: ступінь 1 на 3-й день графіковій
   await db.update(taskAutoRulesTable).set({ params: { stage1Days: 3, stage2AdminId: vladaId } }).where(eq(taskAutoRulesTable.code, "ua_notification"));
   const [es] = await db.insert(companiesTable).values({ name: "ES", nip: "1111111111", regon: "222", pkd: "78.10.Z", street: "Lipowa 1", postalCode: "20-000", city: "Lublin" }).returning();
   // години в картці — з налаштувань фабрики (praca.gov.pl → години, 15.10.2026), не з профілю
-  const [f] = await db.insert(factoriesTable).values({ name: "AGRAM", shiftCount: 2, schedulerAdminId: schedulerId, companyId: es!.id, address: "Motycz 1", contractDuties: "pakowanie owoców", uaStanowisko: "Pakowacz", uaNotifyHours: 160 }).returning(); // людина без посади: Stanowisko — типова назва фабрики («Дані для умов», 15.12.2026), не текст обовʼязків
+  const [f] = await db.insert(factoriesTable).values({ name: "AGRAM", shiftCount: 2, schedulerAdminId: schedulerId, companyId: es!.id, address: "Motycz 1", contractDuties: "pakowanie owoców", legalName: "AGRAM SPÓŁKA AKCYJNA", uaStanowisko: "Pakowacz", uaNotifyHours: 160 }).returning(); // людина без посади: Stanowisko — типова назва фабрики («Дані для умов», 15.12.2026), не текст обовʼязків
   const start = addDaysStr(today, -2); // сьогодні — 3-й день роботи
   const [w] = await db.insert(workersTable).values({ fullName: "Shevchenko Taras", nationality: "ukraine", companyId: es!.id, factoryId: f!.id, isActive: true, firstWorkDate: start, gender: "male", birthDate: "1990-05-05", notifyHours: 160 }).returning();
   const [late] = await db.insert(workersTable).values({ fullName: "Melnyk Oksana", nationality: "ukraine", companyId: es!.id, factoryId: f!.id, isActive: true, firstWorkDate: today }).returning(); // 1-й день — ще рано
@@ -197,7 +197,7 @@ test("powiadomienie UA: графікова подає сама з задачі �
   const { adminId: vladaId } = await seedAdmin({ name: "Vlada", isMain: true });
   await db.update(taskAutoRulesTable).set({ params: { stage1Days: 1, stage2AdminId: vladaId } }).where(eq(taskAutoRulesTable.code, "ua_notification"));
   const [es] = await db.insert(companiesTable).values({ name: "ES", nip: "1111111111", regon: "222", pkd: "78.10.Z", street: "Lipowa 1", postalCode: "20-000", city: "Lublin" }).returning();
-  const [f] = await db.insert(factoriesTable).values({ name: "AGRAM", shiftCount: 2, schedulerAdminId: schedulerId, companyId: es!.id, address: "Motycz 1", contractDuties: "pakowanie owoców", uaStanowisko: "Pakowacz" }).returning();
+  const [f] = await db.insert(factoriesTable).values({ name: "AGRAM", shiftCount: 2, schedulerAdminId: schedulerId, companyId: es!.id, address: "Motycz 1", contractDuties: "pakowanie owoców", legalName: "AGRAM SPÓŁKA AKCYJNA", uaStanowisko: "Pakowacz" }).returning();
   const [w] = await db.insert(workersTable).values({ fullName: "Bondar Ivan", nationality: "ukraine", companyId: es!.id, factoryId: f!.id, isActive: true, firstWorkDate: addDaysStr(today, -1), gender: "male", birthDate: "1991-03-03", notifyHours: 160 }).returning();
   await db.insert(workerDocumentsTable).values({ workerId: w!.id, docTypeId: (await ensureDocumentType("status_ukr")).id, title: "UKR", status: "present" });
   await db.insert(workerQuestionnairesTable).values({ workerId: w!.id, status: "verified", passportNumber: "FE654321", citizenship: "UKR" });

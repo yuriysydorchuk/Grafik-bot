@@ -26,6 +26,11 @@ export const LEGALITY_ROW: Record<LegalityStatus, string> = {
   legal: "", pending: "bg-blue-50", expiring: "bg-yellow-50", illegal: "bg-rose-50", unknown: "bg-amber-50",
 };
 
+// Статус «перебування + праця» без осі «умова» (#89): сторінка «Легалізація» показує умови окремою вкладкою.
+// Порядок тяжкості — як у движку (services/legality.ts SEVERITY_RANK).
+const SEVERITY: Record<LegalityStatus, number> = { legal: 0, expiring: 1, pending: 2, unknown: 3, illegal: 4 };
+export const stayWorkStatus = (lg: { stay: LegalityStatus; work: LegalityStatus }): LegalityStatus => (SEVERITY[lg.stay] >= SEVERITY[lg.work] ? lg.stay : lg.work);
+
 export const AXIS_LABEL = { stay: "Перебування", work: "Праця", contract: "Умова", overall: "Загалом" } as const;
 
 // Зрозумілі ярлики статусу ПО ОСЯХ (рішення власника 10.09.2026): червоне — не «без підстави»,
