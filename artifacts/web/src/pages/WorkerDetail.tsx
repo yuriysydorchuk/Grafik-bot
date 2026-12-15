@@ -1177,7 +1177,7 @@ type ContractFileRow = { id: number; title: string; sortOrder: number; unsignedS
 type DocSetItem = { id: number; kind: string; title: string };
 const KIND_LABEL: Record<string, string> = {
   umowa: "Umowa", regulamin: "Regulamin", zus: "ZUS", tax: "Podatkowe", ppk: "PPK", bhp: "BHP",
-  wniosek_konto: "Wniosek — konto", wniosek_reka: "Wniosek — do rąk", wniosek_zaliczki: "Wniosek — zaliczki", wniosek_chorobowe: "Wniosek — chorobowe", zaswiadczenie: "Zaświadczenie o zatrudnieniu", wypowiedzenie: "Wypowiedzenie umowy", wypowiedzenie_firma: "Wypowiedzenie umowy (od firmy)", aneks: "Aneks — przedłużenie", zcna: "ZUS ZCNA (rodzina)",
+  wniosek_konto: "Wniosek — konto", wniosek_reka: "Wniosek — do rąk", wniosek_zaliczki: "Wniosek — zaliczki", wniosek_chorobowe: "Wniosek — chorobowe", zaswiadczenie: "Zaświadczenie o zatrudnieniu", wypowiedzenie: "Wypowiedzenie umowy", wypowiedzenie_firma: "Wypowiedzenie umowy (od firmy)", aneks: "Aneks — przedłużenie", aneks_stawka: "Aneks — przedłużenie i stawka", zcna: "ZUS ZCNA (rodzina)",
   andros_extra: "Andros — додатковий", sprzatanie_umowa: "Sprzątanie", custom: "Інше",
 };
 
@@ -1604,7 +1604,7 @@ function ImportStandardPackageModal({ workerId, companies, defaultCompanyId, onC
     queryKey: ["document-set", workerId, "standard"], queryFn: () => get(`/workers/${workerId}/document-set`),
   });
   // умова й подієві документи — не частина пакета (бекенд їх і так відхилить)
-  const notPackage = new Set(["umowa", "regulamin", "andros_extra", "sprzatanie_umowa", "swiadectwo", "zaswiadczenie", "wypowiedzenie", "aneks", "zcna"]);
+  const notPackage = new Set(["umowa", "regulamin", "andros_extra", "sprzatanie_umowa", "swiadectwo", "zaswiadczenie", "wypowiedzenie", "aneks", "aneks_stawka", "zcna"]);
   const autoIds = new Set(autoSet.map(x => x.id));
   const candidates = allTemplates.filter(tp => tp.isActive && !notPackage.has(tp.kind))
     .sort((a, b) => (autoIds.has(b.id) ? 1 : 0) - (autoIds.has(a.id) ? 1 : 0) || a.title.localeCompare(b.title, "pl"));

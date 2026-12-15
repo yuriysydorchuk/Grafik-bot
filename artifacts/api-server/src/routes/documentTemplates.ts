@@ -22,7 +22,7 @@ const KINDS = [
   "swiadectwo", // документ при звільненні (świadectwo pracy / zaświadczenie) — ланцюжок звільнення, без підпису працівника
   // подієві документи (EVENT_KINDS у services/contracts.ts) і wniosek chorobowe —
   // без них PUT існуючого шаблону цих типів падав 400 «kind має бути одним з…»
-  "wniosek_chorobowe", "zaswiadczenie", "wypowiedzenie", "wypowiedzenie_firma", "aneks", "zcna",
+  "wniosek_chorobowe", "zaswiadczenie", "wypowiedzenie", "wypowiedzenie_firma", "aneks", "aneks_stawka", "zcna",
   "custom",
 ] as const;
 const SCOPES = ["all", "company", "factory"] as const;

@@ -215,6 +215,21 @@ export interface LegalizationRow {
   // «працює зараз» (#89): слід роботи за workingDays днів, зміна в графіку наперед або новий найм
   work: { now: boolean; last: string | null; lastSource: string | null; lastExact: boolean; next: string | null; hired: string | null } | null;
 }
+// Кампанія продовження умов (#91): GET /contract-renewal, POST /contract-renewal/run, GET /contract-renewal/job
+export type RenewalAction = "annex" | "companySignThenAnnex" | "newContract" | "waitSignature";
+export interface RenewalRow {
+  contractId: number; workerId: number; workerName: string; workerCode: string | null;
+  factoryId: number; factoryName: string; companyId: number | null; companyName: string | null;
+  dateFrom: string | null; dateTo: string; status: string; scan: boolean; telegram: boolean; workingNow: boolean;
+  currentRate: number | null; action: RenewalAction;
+  renewal: { id: number; kind: "annex" | "newContract"; status: string } | null;
+  laterContractId: number | null;
+  siblingOf: number | null;
+}
+export interface RenewalResult { contractId: number; ok: boolean; docId?: number; action?: RenewalAction; notified?: boolean; link?: string | null; error?: string; code?: string }
+export interface RenewalJob { id: string; startedAt: string; adminId: number | null; total: number; done: number; results: RenewalResult[]; finishedAt: string | null }
+export interface RenewalList { endBy: string; defaults: { endBy: string; dateTo: string; rateFrom: string; rate: number | null }; rows: RenewalRow[]; job: RenewalJob | null }
+
 export interface LegalizationDashboard {
   today: string; workingDays: number;
   summary: { total: number; legal: number; pending: number; expiring: number; illegal: number; unknown: number; notComputed: number; review: number; pendingDocs: number };

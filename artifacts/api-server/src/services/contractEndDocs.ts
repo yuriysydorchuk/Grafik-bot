@@ -22,6 +22,7 @@ export const ZASW_KIND = "zaswiadczenie";
 export const WYPOW_KIND = "wypowiedzenie";
 export const WYPOW_FIRMA_KIND = "wypowiedzenie_firma"; // від фірми (виповідзення на умові з ініціатором company, 29.10.2026)
 export const ANEKS_KIND = "aneks";
+export const ANEKS_RATE_KIND = "aneks_stawka"; // продовження + нова ставка (кампанія #91)
 export const DATA_ENDED_AT_FACTORY = "_endedAtFactory"; // умову закрито виповідзенням по фабриці (workerFire.endWorkerAtFactory) — кінець вирішено
 const LOOKBACK_DAYS = 30; // умови, що закінчились давніше, не бекфілимо (модуль запустився 08.09.2026)
 
@@ -245,7 +246,9 @@ export async function issueTerminationDocs(worker: { id: number; fullName: strin
 
 // ── Аннекс на продовження умови: документ на підпис одразу; після підпису date_to оригіналу
 //    подовжується (finalizeContractSignature за DATA_EXTENDS_CONTRACT) ─────────────────────
-export async function createContractAnnex(contractId: number, newDateTo: string, adminId: number | null): Promise<typeof contractsTable.$inferSelect & { link: string | null; notified: boolean }> {
+/** rate — кампанія продовження (#91): аннекс шаблону kind=aneks_stawka з новою ставкою з дати rate.from. */
+export async function createContractAnnex(contractId: number, newDateTo: string, adminId: number | null,
+  rate?: { value: number; from: string }): Promise<typeof contractsTable.$inferSelect & { link: string | null; notified: boolean }> {
   const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!c) throw new Error("Умову не знайдено");
   if (c.status !== "signed" || c.factoryId == null) throw new Error("Аннекс можна зробити лише до підписаної умови на фабрику");
@@ -258,16 +261,21 @@ export async function createContractAnnex(contractId: number, newDateTo: string,
     eq(contractsTable.workerId, c.workerId), sql`${contractsTable.data}->>${DATA_EXTENDS_CONTRACT} = ${String(c.id)}`,
     inArray(contractsTable.status, ["draft", "pending_approval", "approved", "sent", "viewed", "worker_signed"]))).limit(1);
   if (pending) throw new Error("Аннекс до цієї умови вже надіслано на підпис — дочекайтесь підпису або скасуйте його");
-  const tpl = await pickEventTemplate(ANEKS_KIND, c.factoryId, c.companyId ?? null);
-  if (!tpl) throw new Error("Немає активного шаблону «Aneks» у бібліотеці");
+  const tpl = await pickEventTemplate(rate ? ANEKS_RATE_KIND : ANEKS_KIND, c.factoryId, c.companyId ?? null);
+  if (!tpl) throw new Error(rate ? "Немає активного шаблону «Aneks — przedłużenie i stawka» у бібліотеці" : "Немає активного шаблону «Aneks» у бібліотеці");
   const doc = await generateContract({
     workerId: c.workerId, factoryId: c.factoryId, companyId: c.companyId ?? null, templateIds: [tpl.id],
     dateFrom: dateStr(c.dateFrom), dateTo: newDateTo, allowUnverified: true,
-    extraData: { "Data zawarcia umowy": dateStr(c.dateFrom) ?? "", "Poprzednia data zakończenia": curTo ?? "" },
+    extraData: {
+      // «aneks do umowy zawartej dnia …» — дата укладення з самої умови (виправлена офісом), інакше початок праці
+      "Data zawarcia umowy": ((c.data ?? {}) as Record<string, string>)["Data zawarcia umowy"] || (dateStr(c.dateFrom) ?? ""),
+      "Poprzednia data zakończenia": curTo ?? "",
+      ...(rate ? { "Nowa stawka": `${rate.value.toFixed(2).replace(".", ",")} zł`, "Data nowej stawki": rate.from } : {}),
+      // маркери — тим самим INSERT, що й документ: збій між генерацією й окремим UPDATE лишав би аннекс без
+      // привʼязки, і повторний запуск кампанії зробив би другий
+      [DATA_AUTO_FINALIZE]: "1", [DATA_EXTENDS_CONTRACT]: String(c.id),
+    },
   });
-  await db.update(contractsTable).set({
-    data: sql`${contractsTable.data} || ${JSON.stringify({ [DATA_AUTO_FINALIZE]: "1", [DATA_EXTENDS_CONTRACT]: String(c.id) })}::jsonb`, updatedAt: new Date(),
-  }).where(eq(contractsTable.id, doc.id));
   await stampDraftWithCompany(doc.id, adminId); // печатка фірми одразу (як zaświadczenie) → approved
   const r = await sendContractForSignature(doc.id, adminId, { bundle: false });
   const [fresh] = await db.select().from(contractsTable).where(eq(contractsTable.id, doc.id));

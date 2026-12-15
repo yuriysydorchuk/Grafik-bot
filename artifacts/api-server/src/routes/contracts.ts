@@ -681,6 +681,38 @@ router.post("/contracts/:id/annex", WD, async (req: AuthedRequest, res) => {
   }
 });
 
+// ── Продовження умов кампанією (#91, рішення власника 15.12.2026): усі умови, що закінчуються до дати, одним
+// списком; вибрані — аннекс (згенеровані) або нова умова (скани), на підпис одразу (services/contractRenewal.ts).
+// Прогін фоновий (PDF рендериться секундами), стан — GET …/job.
+const ISO_DATE = (v: unknown): string | null => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+  const t = Date.parse(`${v}T00:00:00Z`); // 2027-13-01 → NaN (toISOString на Invalid Date кидав би → 500)
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v ? v : null;
+};
+router.get("/contract-renewal", WD, async (req: AuthedRequest, res) => {
+  const { loadRenewalCandidates, renewalJob, renewalDefaults } = await import("../services/contractRenewal");
+  const endBy = ISO_DATE(req.query.endBy) ?? renewalDefaults().endBy;
+  ok(res, { endBy, defaults: renewalDefaults(endBy), rows: await loadRenewalCandidates(endBy), job: renewalJob() });
+});
+router.get("/contract-renewal/job", WD, async (_req, res) => {
+  const { renewalJob } = await import("../services/contractRenewal");
+  ok(res, renewalJob());
+});
+router.post("/contract-renewal/run", WD, async (req: AuthedRequest, res) => {
+  const b = req.body ?? {};
+  const ids = Array.isArray(b.contractIds) ? b.contractIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0) : [];
+  const dateTo = ISO_DATE(b.dateTo), rateFrom = ISO_DATE(b.rateFrom), rate = Number(b.rate);
+  if (!ids.length) return fail(res, 400, "Не вибрано жодної умови");
+  if (ids.length > 1000) return fail(res, 400, "Забагато умов за раз");
+  if (!dateTo || !rateFrom) return fail(res, 400, "Дати: очікується YYYY-MM-DD");
+  if (rateFrom > dateTo) return fail(res, 400, "Нова ставка не може діяти з дати після кінця умови");
+  if (!Number.isFinite(rate) || rate < 10 || rate > 200) return fail(res, 400, "Ставка: число брутто за годину");
+  try {
+    const { startRenewalJob } = await import("../services/contractRenewal");
+    ok(res, startRenewalJob(ids, { dateTo, rate: Math.round(rate * 100) / 100, rateFrom }, req.admin?.adminId ?? null));
+  } catch (e: any) { fail(res, 409, e?.message ?? "Не вдалося запустити"); }
+});
+
 // ── Виповідзення на умові (29.10.2026): останній робочий день + ініціатор → wypowiedzenie цієї умови на
 // підпис одразу; остання жива умова на фабриці → профільне виповідзення по фабриці (services/contractTermination.ts)
 const LIFECYCLE = requireAnyCap("editData", "workerLifecycle");

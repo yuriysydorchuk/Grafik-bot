@@ -58,11 +58,13 @@ const MODIFIER_RE = /^(data:|format:|język:)/;
 const COMPANY_SIG_RE = /podpis.*pracodawc|piecz[eę]ć/i;
 // Подієві документи: генеруються ланцюжками (звільнення — świadectwo/wypowiedzenie, кінець
 // умови — zaświadczenie), НЕ входять в автонабір «Згенерувати документи».
-export const EVENT_KINDS = new Set(["swiadectwo", "zaswiadczenie", "wypowiedzenie", "wypowiedzenie_firma", "aneks", "zcna"]);
+// aneks_stawka — аннекс продовження з новою ставкою (кампанія продовження умов, #91, 15.12.2026)
+export const EVENT_KINDS = new Set(["swiadectwo", "zaswiadczenie", "wypowiedzenie", "wypowiedzenie_firma", "aneks", "aneks_stawka", "zcna"]);
 // Маркери в contracts.data (снапшот плейсхолдерів): підкреслення = службові, не для шаблонів.
 export const DATA_AUTO_FINALIZE = "_autoFinalize"; // "1" → після підпису працівника компанія підписує автоматично
 export const DATA_SOURCE_CONTRACT = "_forContractId"; // id умови, до якої згенеровано подієвий документ
 export const DATA_EXTENDS_CONTRACT = "_extendsContractId"; // аннекс: id умови, чий date_to подовжується після підпису
+export const DATA_RENEWS_CONTRACT = "_renewsContractId"; // нова умова з кампанії продовження (#91): id умови-скана, яку вона продовжує
 const WORKER_SIG_RE = /podpis.*pracownik/i;
 // Підпис керівника в «Karta szkolenia BHP» (клітинка «podpis kierownika komórki organizacyjnej», зголошення
 // #30/#8, рішення власника 04.12.2026 — лише в BHP): одне зображення на всі фірми,
@@ -1307,8 +1309,9 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
   await contractLegalityChanged(contract.workerId);
   // підписано обома сторонами → задача виконавцю ZUS «зголосити» (services/hireRegistration.ts,
   // рішення власника 28.10.2026: не після підпису працівника, а коли умова повністю підписана); best-effort
-  // повторний підпис після «Зняти підпис фірми» (#67) — той самий найм, задачу зголошення вдруге не ставимо
-  if (!Array.isArray((data as Record<string, unknown>)[DATA_COMPANY_UNSIGNED])) {
+  // повторний підпис після «Зняти підпис фірми» (#67) — той самий найм, задачу зголошення вдруге не ставимо;
+  // так само нова умова з кампанії продовження (#91): людина вже працює й зголошена за попередньою умовою
+  if (!Array.isArray((data as Record<string, unknown>)[DATA_COMPANY_UNSIGNED]) && !(data as Record<string, unknown>)[DATA_RENEWS_CONTRACT]) {
     import("./hireRegistration").then(m => m.startHireRegistrationFlow([contractId], adminId))
       .catch(err => logger.warn({ err: String(err), contractId }, "hire registration flow failed"));
   }

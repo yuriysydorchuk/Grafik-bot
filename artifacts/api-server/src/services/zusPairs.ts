@@ -84,7 +84,7 @@ export async function zusDocLabels(workerId: number, workerActive: boolean): Pro
     .where(and(eq(contractsTable.workerId, workerId), eq(contractsTable.status, "signed")));
   const eventIds = contracts.length ? new Set((await db.select({ contractId: contractFilesTable.contractId }).from(contractFilesTable)
     .innerJoin(documentTemplatesTable, eq(contractFilesTable.templateId, documentTemplatesTable.id))
-    .where(and(inArray(contractFilesTable.contractId, contracts.map(c => c.id)), inArray(documentTemplatesTable.kind, ["swiadectwo", "zaswiadczenie", "wypowiedzenie", "wypowiedzenie_firma", "aneks", "zcna"])))).map(r => r.contractId)) : new Set<number>();
+    .where(and(inArray(contractFilesTable.contractId, contracts.map(c => c.id)), inArray(documentTemplatesTable.kind, ["swiadectwo", "zaswiadczenie", "wypowiedzenie", "wypowiedzenie_firma", "aneks", "aneks_stawka", "zcna"])))).map(r => r.contractId)) : new Set<number>();
   const umowy = contracts.filter(c => !eventIds.has(c.id));
   for (const r of rows) {
     if (r.state.kind === "reg" && r.state.status === "open") {
