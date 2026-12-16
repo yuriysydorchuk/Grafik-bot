@@ -51,6 +51,18 @@ export function FeedbackWidget({ me }: { me: Me }) {
   const [loc] = useLocation();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"new" | "mine" | "page">("new");
+  // лінк «🔗 Відкрити в панелі» з бота веде на /?feedback=N: відкрити «Мої» й показати це зголошення
+  // (16.12.2026: параметр ніхто не читав — лінк відкривав головну, і відповісти з нього не виходило)
+  const [focusId, setFocusId] = useState<number | null>(null);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const id = Number(p.get("feedback"));
+    if (!Number.isInteger(id) || id <= 0) return;
+    setOpen(true); setTab("mine"); setFocusId(id);
+    p.delete("feedback");
+    const qs = p.toString();
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+  }, []);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [kind, setKind] = useState<FeedbackKind>("bug");
   const [severity, setSeverity] = useState<FeedbackSeverity>("hinders");
@@ -371,7 +383,7 @@ export function FeedbackWidget({ me }: { me: Me }) {
               </>
             )}
 
-            {tab === "mine" && <MineList reports={mine?.reports ?? []} t={t} onChanged={() => qc.invalidateQueries({ queryKey: ["feedback-mine"] })} />}
+            {tab === "mine" && <MineList reports={mine?.reports ?? []} t={t} focusId={focusId} onChanged={() => qc.invalidateQueries({ queryKey: ["feedback-mine"] })} />}
 
             {tab === "page" && (
               <div className="space-y-1.5">
@@ -417,8 +429,11 @@ function ContextPreview({ me, t }: { me: Me; t: TFn }) {
   );
 }
 
-function MineList({ reports, t, onChanged }: { reports: MyReport[]; t: TFn; onChanged: () => void }) {
+function MineList({ reports, t, onChanged, focusId }: { reports: MyReport[]; t: TFn; onChanged: () => void; focusId?: number | null }) {
   const [replyFor, setReplyFor] = useState<number | null>(null);
+  const focusRef = useRef<HTMLDivElement | null>(null);
+  const hasFocus = !!focusId && reports.some(r => r.id === focusId);
+  useEffect(() => { if (hasFocus) focusRef.current?.scrollIntoView({ block: "center" }); }, [hasFocus]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const send = async (id: number, kind: "comment" | "no") => {
@@ -432,13 +447,13 @@ function MineList({ reports, t, onChanged }: { reports: MyReport[]; t: TFn; onCh
   return (
     <div className="space-y-1.5">
       {reports.map(r => (
-        <div key={r.id} className={cn("rounded-lg border border-slate-200 border-l-[3px] px-2.5 py-1.5 text-xs", TONE_BORDER[toneOf(r.kind, r.severity)], r.unread && "bg-sky-50/50")}>
+        <div key={r.id} ref={r.id === focusId ? focusRef : undefined} className={cn("rounded-lg border border-slate-200 border-l-[3px] px-2.5 py-1.5 text-xs", TONE_BORDER[toneOf(r.kind, r.severity)], r.unread && "bg-sky-50/50", r.id === focusId && "ring-2 ring-sky-400")}>
           <div className="flex items-start gap-1.5"><span className="font-semibold text-slate-700">#{r.id}</span><span className="min-w-0 flex-1 text-slate-800">{r.title}</span>{r.unread && <span className="rounded-full bg-sky-600 px-1.5 text-[10px] text-white">{t("нове")}</span>}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-slate-400"><Badge color={STATUS_BADGE[r.status]}>{t(STATUS_LABEL[r.status])}</Badge>{r.pageLabel && <span>· {t(r.pageLabel)}</span>}<span>· {fmtDT(r.createdAt)}</span>{r.votes > 0 && <span>· 👍 {r.votes}</span>}{r.duplicateOfId && <span>· → #{r.duplicateOfId}</span>}</div>
-          {r.status === "clarify" && r.lastQuestion && <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-amber-800">❔ {r.lastQuestion}</div>}
-          {r.reply && r.status !== "clarify" && <div className="mt-1 rounded bg-slate-50 px-2 py-1 text-slate-600">💬 {r.reply}</div>}
+          {r.status === "clarify" && (r.lastQuestion || r.reply) && <div className="mt-1 whitespace-pre-line break-words rounded bg-amber-50 px-2 py-1 text-amber-800">❔ {r.lastQuestion || r.reply}</div>}
+          {r.reply && r.status !== "clarify" && <div className="mt-1 whitespace-pre-line break-words rounded bg-slate-50 px-2 py-1 text-slate-600">💬 {r.reply}</div>}
           {r.status === "fixed" && replyFor !== r.id && <div className="mt-1.5 flex gap-1.5"><button onClick={() => ok(r.id)} className="rounded-md bg-emerald-600 px-2 py-1 font-medium text-white hover:bg-emerald-700">✔ {t("Працює")}</button><button onClick={() => { setReplyFor(r.id); setText(""); }} className="rounded-md bg-white px-2 py-1 font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">✖ {t("Досі ні")}</button></div>}
-          {(r.status === "clarify" || ["review", "new", "planned", "in_progress"].includes(r.status)) && replyFor !== r.id && <button onClick={() => { setReplyFor(r.id); setText(""); }} className="mt-1 text-slate-500 underline-offset-2 hover:underline">{r.status === "clarify" ? t("Відповісти") : t("Дописати")}</button>}
+          {r.status !== "fixed" && replyFor !== r.id && <button onClick={() => { setReplyFor(r.id); setText(""); }} className="mt-1 text-slate-500 underline-offset-2 hover:underline">{r.status === "clarify" ? t("Відповісти") : t("Дописати")}</button>}
           {replyFor === r.id && (
             <div className="mt-1.5">
               <Textarea value={text} onChange={e => setText(e.target.value)} rows={2} autoFocus className="text-xs" />

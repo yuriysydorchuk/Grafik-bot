@@ -33,10 +33,14 @@ const pageAllowed = (req: AuthedRequest, p: string | null) => !p || isMain(req) 
 const MIME_OK = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 6 } });
 
-const votesSql = sql<number>`(select count(*)::int from feedback_votes v where v.report_id = ${feedbackReportsTable.id})`;
-const votedSql = (adminId: number) => sql<boolean>`exists (select 1 from feedback_votes v where v.report_id = ${feedbackReportsTable.id} and v.admin_id = ${adminId})`;
-const attCountSql = sql<number>`(select count(*)::int from feedback_attachments a where a.report_id = ${feedbackReportsTable.id})`;
-const commentsCountSql = sql<number>`(select count(*)::int from feedback_comments c where c.report_id = ${feedbackReportsTable.id} and c.kind <> 'system')`;
+// У select з однієї таблиці drizzle пише колонку без назви таблиці ("id") — у підзапиті це id ДОЧІРНЬОЇ таблиці
+// (v.id / a.id / c.id), і кореляція мовчки ламалась (16.12.2026: віджет не показував автору запитання «уточнити»).
+// Тому в підзапитах — явне feedback_reports.id.
+const FR_ID = sql.raw("feedback_reports.id");
+const votesSql = sql<number>`(select count(*)::int from feedback_votes v where v.report_id = ${FR_ID})`;
+const votedSql = (adminId: number) => sql<boolean>`exists (select 1 from feedback_votes v where v.report_id = ${FR_ID} and v.admin_id = ${adminId})`;
+const attCountSql = sql<number>`(select count(*)::int from feedback_attachments a where a.report_id = ${FR_ID})`;
+const commentsCountSql = sql<number>`(select count(*)::int from feedback_comments c where c.report_id = ${FR_ID} and c.kind <> 'system')`;
 
 // ── для всіх ролей ──────────────────────────────────────────────────────────
 router.get("/feedback/mine", async (req: AuthedRequest, res) => {
@@ -45,7 +49,7 @@ router.get("/feedback/mine", async (req: AuthedRequest, res) => {
     title: feedbackReportsTable.title, pagePath: feedbackReportsTable.pagePath, pageLabel: feedbackReportsTable.pageLabel,
     reply: feedbackReportsTable.reply, createdAt: feedbackReportsTable.createdAt, updatedAt: feedbackReportsTable.updatedAt,
     duplicateOfId: feedbackReportsTable.duplicateOfId, unread: unreadSql, votes: votesSql,
-    lastQuestion: sql<string | null>`(select body from feedback_comments c where c.report_id = ${feedbackReportsTable.id} and c.kind = 'question' order by c.id desc limit 1)`,
+    lastQuestion: sql<string | null>`(select body from feedback_comments c where c.report_id = ${FR_ID} and c.kind = 'question' order by c.id desc limit 1)`,
   }).from(feedbackReportsTable).where(eq(feedbackReportsTable.authorAdminId, me(req))).orderBy(desc(feedbackReportsTable.id)).limit(100);
   const s = await loadFeedbackSettings();
   ok(res, { reports: rows, unread: rows.filter(r => r.unread).length, widgetOff: !isMain(req) && s.widgetOffRoles.includes(req.admin!.role) });

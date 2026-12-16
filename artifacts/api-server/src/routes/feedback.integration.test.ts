@@ -112,3 +112,22 @@ test("feedback: головний міняє статуси, автор підт�
   const z = await request(app).get("/api/feedback/admin/pack.zip?status=all").set("Cookie", main.cookie).buffer(true).parse((res, cb) => { const chunks: Buffer[] = []; res.on("data", c => chunks.push(c)); res.on("end", () => cb(null, Buffer.concat(chunks))); });
   assert.equal(z.status, 200); assert.equal(z.headers["content-type"], "application/zip"); assert.ok((z.body as Buffer).length > 100);
 });
+
+test("feedback/mine: запитання «уточнити» й голоси саме цього зголошення (кореляція підзапитів по feedback_reports.id)", opts, async () => {
+  await seedRole("scheduler", ["editData"], ["/", "/schedule"], []);
+  const a = await seedAdmin({ role: "scheduler", name: "Marta" });
+  const b = await seedAdmin({ role: "scheduler", name: "Oksana" });
+  const main = await seedAdmin({ role: "owner", isMain: true, name: "Yuriy" });
+  // кілька зголошень і системних коментарів, щоб id коментарів не збігались з id зголошень
+  const ids: number[] = [];
+  for (let i = 0; i < 3; i++) ids.push((await request(app).post("/api/feedback").set("Cookie", a.cookie).set(H).send(body({ description: `Опис зголошення номер ${i} для тесту` }))).body.id);
+  const q = await request(app).post(`/api/feedback/${ids[1]}/comments`).set("Cookie", main.cookie).set(H).send({ body: "Яка саме фабрика?", kind: "question" });
+  assert.equal(q.status, 200, q.text);
+  assert.equal((await request(app).post(`/api/feedback/${ids[2]}/vote`).set("Cookie", b.cookie).set(H)).status, 200);
+  const mine = (await request(app).get("/api/feedback/mine").set("Cookie", a.cookie)).body.reports as { id: number; status: string; lastQuestion: string | null; votes: number }[];
+  const by = new Map(mine.map(r => [r.id, r]));
+  assert.equal(by.get(ids[1]!)!.status, "clarify");
+  assert.equal(by.get(ids[1]!)!.lastQuestion, "Яка саме фабрика?");
+  assert.equal(by.get(ids[0]!)!.lastQuestion, null);
+  assert.equal(by.get(ids[2]!)!.votes, 1); assert.equal(by.get(ids[0]!)!.votes, 0);
+});

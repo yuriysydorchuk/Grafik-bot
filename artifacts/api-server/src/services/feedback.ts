@@ -343,7 +343,7 @@ export async function similar(pagePath: string | null, q: string, excludeAdmin: 
   const rows = await db.select({
     id: feedbackReportsTable.id, kind: feedbackReportsTable.kind, status: feedbackReportsTable.status, title: feedbackReportsTable.title,
     pagePath: feedbackReportsTable.pagePath, pageLabel: feedbackReportsTable.pageLabel, authorAdminId: feedbackReportsTable.authorAdminId,
-    votes: sql<number>`(select count(*)::int from feedback_votes v where v.report_id = ${feedbackReportsTable.id})`,
+    votes: sql<number>`(select count(*)::int from feedback_votes v where v.report_id = feedback_reports.id)`, // не ${col}: без назви таблиці "id" = v.id
     score, samePage,
   }).from(feedbackReportsTable).where(and(openSql, sql`${score} >= ${Math.min(2, tokens.length)}`))
     .orderBy(sql`${samePage} desc, ${score} desc, ${feedbackReportsTable.id} desc`).limit(limit * 4);
