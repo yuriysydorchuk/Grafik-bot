@@ -13,7 +13,7 @@
 import type { Response, NextFunction } from "express";
 import { db, factoriesTable, workersTable, workerFactoriesTable, svodniRowsTable,
   workerDocumentsTable, workerBadaniaTable, workerBankAccountsTable, contractsTable,
-  advanceRequestsTable, tasksTable, taskAssigneesTable, clothingItemsTable,
+  advanceRequestsTable, cashPayoutsTable, tasksTable, taskAssigneesTable, clothingItemsTable,
   scheduleEntriesTable, unplannedWorkersTable, workerFactoryCodesTable, hoursDisputesTable, absenceRequestsTable, workerShiftLogsTable,
   svodniClearsTable, workerChangesTable, factoryPayoutRulesTable, emailTemplatesTable, documentTemplatesTable } from "@workspace/db";
 import { and, eq, isNull, or, sql, type SQL, type AnyColumn } from "drizzle-orm";
@@ -192,7 +192,7 @@ type Check =
   | { kind: "docTemplate" }                           // m[1] = id шаблону документа: свій (див. docTemplateManageable) і зміни привʼязки — лише на свої фабрики
   | { kind: "requireIds"; field: string };            // body[field] — непорожній масив (вибіркова дія; людей звіряє хендлер)
 
-type LookupTable = "doc" | "badania" | "bank" | "wf" | "contract" | "contractRead" | "advance" | "clothing" | "entry" | "unplanned" | "factoryCode" | "shiftLog" | "dispute" | "absenceReq" | "change" | "payoutRule";
+type LookupTable = "doc" | "badania" | "bank" | "wf" | "contract" | "contractRead" | "advance" | "clothing" | "entry" | "unplanned" | "factoryCode" | "shiftLog" | "dispute" | "absenceReq" | "change" | "payoutRule" | "cashPayout";
 // page — правило діє лише для ролі з цією сторінкою панелі (Налаштування зі скоупом — не кожному скоуп-адміну
 // з editData: графікова своїх фабрик без сторінки /settings фабрик і шаблонів не править)
 type Rule = { methods: string[]; re: RegExp; check: Check; page?: string };
@@ -286,7 +286,10 @@ const SCOPE_RULES: Rule[] = [
   R(ANY, /^\/signup-links\/(\d+)\/(?:rotate|workers|qr\.png)$/, { kind: "free" }),
   // Залічки (08.10.2026, cap advances): список фільтрує хендлер, нова — workerId у тілі (гейт тіла), рядок — його працівник
   R("GET,POST", /^\/advances$/, { kind: "free" }),
-  R(ANY, /^\/advances\/(\d+)(?:\/(?:balance|approve|reject|paid))?$/, { kind: "lookup", table: "advance" }),
+  R(ANY, /^\/advances\/(\d+)(?:\/(?:balance|approve|reject|paid|cash-payout))?$/, { kind: "lookup", table: "advance" }),
+  // Dowód wypłaty (#87): видача — за залічкою (її фабрика) або людиною; друк пачкою звіряє кожен id хендлер (cashPayoutAllowed)
+  R(ANY, /^\/cash-payouts\/(\d+)(?:\/(?:file|signed|cancel))?$/, { kind: "lookup", table: "cashPayout" }),
+  R("GET", /^\/cash-payouts\/print\.pdf$/, { kind: "free" }),
   // Задачі (routes/tasks.ts): списки/календар/«мій день» фільтрує хендлер (scopeTaskCond), нова — workerId/factoryId
   // у тілі (гейт тіла), картка й дії — учасник або задача про людину/фабрику зі скоупу; шаблони — лише читати
   R("GET", /^\/tasks(?:\/(?:company-counts|ical-link|export\.xlsx|my-day|counters|calendar|admins))?$/, { kind: "free" }),
@@ -395,6 +398,11 @@ async function lookupAllowed(scope: AdminScope, table: LookupTable, id: number):
     const [r] = await db.select({ factoryId: factoryPayoutRulesTable.factoryId }).from(factoryPayoutRulesTable).where(eq(factoryPayoutRulesTable.id, id));
     return !!r && factoryInScope(scope, r.factoryId);
   }
+  if (table === "cashPayout") {
+    const [r] = await db.select({ workerId: cashPayoutsTable.workerId, advanceId: cashPayoutsTable.advanceId }).from(cashPayoutsTable).where(eq(cashPayoutsTable.id, id));
+    if (!r) return false;
+    return r.advanceId != null ? lookupAllowed(scope, "advance", r.advanceId) : workerInScope(scope, r.workerId);
+  }
   if (table === "advance") {
     // залічка — ще й по фабриці запиту (без неї — поточна фабрика профілю, як у списку /advances):
     // людина з двох міст — її залічку чужої фабрики не читати й не правити
@@ -406,6 +414,11 @@ async function lookupAllowed(scope: AdminScope, table: LookupTable, id: number):
   const t = { doc: workerDocumentsTable, badania: workerBadaniaTable, bank: workerBankAccountsTable, clothing: clothingItemsTable }[table];
   const [r] = await db.select({ workerId: t.workerId }).from(t).where(eq(t.id, id));
   return workerInScope(scope, r?.workerId ?? null);
+}
+
+/** Видача готівки (Dowód wypłaty) у скоупі — для друку пачкою, де id приходять у query. */
+export async function cashPayoutAllowed(scope: AdminScope | null | undefined, id: number): Promise<boolean> {
+  return !scope || lookupAllowed(scope, "cashPayout", id);
 }
 
 /** Шаблон документа, який скоуп-адмін може правити: не стандартний, привʼязаний лише до фабрик його скоупу;

@@ -12,6 +12,7 @@ export const STACK_RULES: Record<string, { by: "company" | "factory"; label: str
   "auto:hire_zus": { by: "company", label: "Зголосити до ZUS" },
   "auto:termination_doc": { by: "factory", label: "Документи звільнення" },
   "auto:permit_end": { by: "company", label: "Анулювати дозвіл на працю" },
+  "auto:cash_payout_scan": { by: "company", label: "Скани Dowodów wypłaty" },
 };
 // менше — показуємо поодинці: дві-три задачі зручніше бачити одразу
 export const STACK_MIN = 3;

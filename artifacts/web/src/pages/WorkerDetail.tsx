@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { WorkerPayCard } from "../components/WorkerPayCard";
+import { CashPayoutsCard } from "../components/CashPayoutsCard";
 import { ZoomImage } from "../components/ZoomImage";
 import { InstallmentPicker, defaultPlan } from "../components/InstallmentPicker";
 import { fmtMonthShort } from "../lib/installments";
@@ -559,6 +560,8 @@ export default function WorkerDetail() {
         <div className="min-w-0 space-y-5">
           {/* Зарплата по фабриках — першою: офіс відповідає на «чому стільки» (svodni | workerPay) */}
           {(canSvodni || can(me, "workerPay")) && <WorkerPayCard workerId={w.id} />}
+          {/* Видачі готівки з Dowodem wypłaty (#87) — «високі посади й ті, хто бачить готівку» */}
+          {(can(me, "viewFinance") || can(me, "svodniSensitive")) && <CashPayoutsCard workerId={w.id} canEdit={can(me, "editData") || can(me, "advances")} />}
           {/* Employment history per factory (transfers / re-hires keep old factories visible) */}
           {(w.factoryHistory?.length ?? 0) > 0 && (
             <Section icon={FactoryIcon} title={t("Історія по фабриках")} summary={t("{n} фабрик", { n: w.factoryHistory.length })}>

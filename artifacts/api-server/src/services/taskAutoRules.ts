@@ -57,6 +57,8 @@ export const AUTO_RULE_DEFS: AutoRuleDef[] = [
   { code: "termination_zus", label: "Виреєструвати з ZUS (ZWUA)", description: "Після звільнення — 7 днів на ZWUA; закривається, коли документ ZUS ZWUA внесено в профіль", leadDays: 7, enabledByDefault: true },
   // після звільнення: анулювати дозвіл на працю в уряді (services/permitEnd.ts, 08.12.2026)
   { code: "permit_end", label: "Анулювати oświadczenie / zezwolenie після звільнення", description: "У звільненого (або того, хто пішов з фірми) є чинне oświadczenie o powierzeniu pracy чи zezwolenie na pracę typ A — задача на кожен такий документ у день звільнення; закривається вручну після подачі в уряд", leadDays: null, enabledByDefault: true },
+  // Dowód wypłaty (services/cashPayouts.ts, #87): скан підписаного необовʼязковий, але без нього за N днів — тому, хто видав
+  { code: "cash_payout_scan", label: "Скан підписаного Dowodu wypłaty", description: "Готівку видано з документом Dowód wypłaty, а скан/фото підписаного не завантажено — через N днів після видачі задача тому, хто видав (сторінка «Аванси» → «Скан»); закривається сама, коли скан додано або видачу скасовано", leadDays: 7, enabledByDefault: true },
   // SMS-кампанії (services/sms/automation.ts): групова задача на кампанію — подзвонити тим, хто відкрив сторінку, але в бот не зайшов
   { code: "sms_no_bot", label: "SMS: відкрили сторінку, не зайшли в бот", description: "Отримувачі SMS-кампанії відкрили персональну сторінку N+ днів тому і не зайшли в бот — список на обдзвон рекрутеру кампанії (вікно 7 днів)", leadDays: 2, enabledByDefault: true },
 ];
@@ -169,6 +171,15 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
     const { openPermitEndTasksStillPending } = await import("./permitEnd");
     for (const t of await openPermitEndTasksStillPending()) {
       out.push({ sourceKey: t.sourceKey!, rule: "permit_end", title: t.title, priority: diffDays(dateStr(t.dueAt) ?? today, today) < 0 ? "urgent" : (t.priority as TaskPriority), dueAt: dateStr(t.dueAt), workerId: t.workerId, factoryId: t.factoryId, documentId: t.documentId, autoParams: (t.autoParams ?? {}) as Record<string, unknown>, assign: { factoryId: null } });
+    }
+  }
+  // 12b. Dowód wypłaty без скана підписаного понад N днів — тому, хто видав (без нього — фолбек правила)
+  if (on("cash_payout_scan")) {
+    const { unsignedOlderThan } = await import("./cashPayouts");
+    for (const p of await unsignedOlderThan(lead("cash_payout_scan") ?? 7, today)) {
+      out.push({ sourceKey: `cashpay:${p.id}`, rule: "cash_payout_scan", title: `Скан підписаного ${p.number} — ${p.workerName ?? ""}`.trim(), priority: "normal", dueAt: today,
+        description: `Готівка ${p.amount.toFixed(2).replace(".", ",")} zł видана ${String(p.payoutDate).split("-").reverse().join(".")}. Завантажте скан або фото підписаного документа: «Аванси» → рядок → «Скан».`,
+        workerId: p.workerId, factoryId: p.factoryId, autoParams: { cashPayoutId: p.id, advanceId: p.advanceId, companyId: p.companyId }, assign: { factoryId: null, prefer: p.issuedBy } });
     }
   }
   // 12. Документ звільнення: задача живе, поки пакет не надіслано/підписано (інакше auto_resolved)

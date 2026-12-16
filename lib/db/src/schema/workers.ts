@@ -986,6 +986,39 @@ export const advanceRequestsTable = pgTable("advance_requests", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
+// Видачі готівки людині з документом «Dowód wypłaty» (#87, рішення власника 15.12.2026; services/cashPayouts.ts).
+// Етап 1 — аванс, позначений виплаченим готівкою (source=advance). Номер DW/<фірма>/<рік>/<номер> — наскрізний
+// по фірмі-платнику за рік (seq під замком у транзакції + унікальність). Файл — наш PDF (дві копії на аркуш), скан
+// підписаного необовʼязковий: видача без скана понад 7 днів — задача тому, хто видав (правило cash_payout_scan).
+// Скасована видача (cancelled_at) номер не звільняє — у книзі каси номери без дірок не переписуються.
+export const cashPayoutsTable = pgTable("cash_payouts", {
+  id: serial("id").primaryKey(),
+  companyId: integer("company_id").notNull().references(() => companiesTable.id),
+  year: integer("year").notNull(),
+  seq: integer("seq").notNull(),
+  number: text("number").notNull(),                 // DW/ES/2026/0001
+  workerId: integer("worker_id").notNull().references(() => workersTable.id),
+  source: text("source").notNull(),                 // advance (етап 1) | svodni | cash (наступні етапи)
+  advanceId: integer("advance_id").references(() => advanceRequestsTable.id),
+  amount: real("amount").notNull(),
+  title: text("title").notNull(),                   // «Za co» польською
+  payoutDate: date("payout_date").notNull(),
+  issuedBy: integer("issued_by").references(() => adminsTable.id),   // хто видав (позначив виплату)
+  filePath: text("file_path"),                      // uploads/cash-payouts/… — наш PDF
+  signedPath: text("signed_path"),                  // скан/фото підписаного (склеєно в один PDF)
+  signedAt: timestamp("signed_at"),
+  signedBy: integer("signed_by").references(() => adminsTable.id),
+  cancelledAt: timestamp("cancelled_at"),
+  cancelledBy: integer("cancelled_by").references(() => adminsTable.id),
+  cancelReason: text("cancel_reason"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("cash_payouts_company_year_seq_uniq").on(t.companyId, t.year, t.seq),
+  uniqueIndex("cash_payouts_advance_live_uniq").on(t.advanceId).where(sql`advance_id is not null and cancelled_at is null`),
+  index("cash_payouts_worker_idx").on(t.workerId),
+]);
+export type CashPayout = typeof cashPayoutsTable.$inferSelect;
+
 // Monthly worker report: the worker submits a photo of their report AND types their
 // total hours for the month (1–400). One record per worker+month+factory (a worker
 // transferred mid-month files one report per factory; re-submit for the same factory upserts).

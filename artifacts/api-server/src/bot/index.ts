@@ -1,4 +1,5 @@
 import { Markup, type Context } from "telegraf";
+import path from "node:path";
 import { db } from "@workspace/db";
 import {
   workersTable, driversTable, factoriesTable, factoryOrdersTable,
@@ -1147,17 +1148,45 @@ bot.action(/^adv_(approve|reject|paid)_(\d+)$/, async (ctx) => {
   }
   const target = action === "approve" ? "approved" : "paid";
   if (target === "paid" && r.status !== "approved") { await ctx.answerCbQuery("Спершу затвердіть"); return; }
+  // виплачено → спершу спосіб (як на сайті): готівка дає Dowód wypłaty (#87, рішення власника 15.12.2026, п. 5)
+  if (target === "paid") {
+    await ctx.answerCbQuery();
+    const al = olang(await getAdmin(tid));
+    await ctx.reply(tb(al, "💸 Як виплачено?"), { reply_markup: { inline_keyboard: [[
+      { text: tb(al, "💵 Готівкою"), callback_data: `adv_pm_cash_${id}` }, { text: tb(al, "🏦 Переказом"), callback_data: `adv_pm_transfer_${id}` },
+    ]] } });
+    return;
+  }
   const admin = await getAdmin(tid);
-  const patch: any = { status: target };
-  // paid_by = хто вручну позначив виплату (питання «хто натиснув» без цього не відповідалось)
-  if (target === "paid") { patch.paidAt = new Date(); patch.paidBy = admin?.id ?? null; }
   // затвердження = «передано до виплати»: група 15-го/30-го за датою рішення (lib/advancePayout.ts)
-  else { patch.decidedBy = admin?.id ?? null; patch.decidedAt = new Date(); Object.assign(patch, payoutFor(warsawDateStr())); }
+  const patch: any = { status: target, decidedBy: admin?.id ?? null, decidedAt: new Date(), ...payoutFor(warsawDateStr()) };
   await db.update(advanceRequestsTable).set(patch).where(eq(advanceRequestsTable.id, id));
   await ctx.answerCbQuery("✅");
-  const label = target === "approved" ? "✅ Передано до виплати" : "💸 Виплачено";
-  try { await ctx.editMessageText(`${(ctx.callbackQuery.message as any)?.text ?? ""}\n\n— ${label}`); } catch { /* ignore */ }
+  try { await ctx.editMessageText(`${(ctx.callbackQuery.message as any)?.text ?? ""}\n\n— ✅ Передано до виплати`); } catch { /* ignore */ }
   notifyWorkerAdvance(r.workerId, target, r.amount).catch(() => {});
+});
+
+// «Виплачено» зі способом: paid_by = хто вручну позначив виплату; позначка лише з «передано до виплати» (повторне натискання — нічого)
+bot.action(/^adv_pm_(cash|transfer)_(\d+)$/, async (ctx) => {
+  const tid = String(ctx.from.id);
+  if (!(await isAdmin(tid))) { await ctx.answerCbQuery("Лише для адміністрації"); return; }
+  const method = (ctx as any).match[1] as "cash" | "transfer";
+  const id = Number((ctx as any).match[2]);
+  const admin = await getAdmin(tid);
+  const al = olang(admin);
+  const [r] = await db.update(advanceRequestsTable).set({ status: "paid", paidAt: new Date(), paidBy: admin?.id ?? null, paidMethod: method })
+    .where(and(eq(advanceRequestsTable.id, id), eq(advanceRequestsTable.status, "approved"))).returning();
+  if (!r) { await ctx.answerCbQuery(tb(al, "Аванс уже виплачено або не передано до виплати")); return; }
+  await ctx.answerCbQuery("✅");
+  try { await ctx.editMessageText(tb(al, method === "cash" ? "💸 Виплачено готівкою" : "💸 Виплачено переказом")); } catch { /* ignore */ }
+  notifyWorkerAdvance(r.workerId, "paid", r.amount).catch(() => {});
+  if (method !== "cash") return;
+  const { issueAdvanceCashPayoutSafe } = await import("../services/cashPayouts");
+  const p = await issueAdvanceCashPayoutSafe(id, admin?.id ?? null);
+  if (!p?.filePath) { await ctx.reply(tb(al, "⚠️ Dowód wypłaty не сформовано — відкрийте «Аванси» в панелі й натисніть «Dowód».")); return; }
+  const { UPLOADS_ROOT } = await import("../lib/uploads");
+  await ctx.replyWithDocument({ source: path.join(UPLOADS_ROOT, p.filePath), filename: `${p.number.replace(/\//g, "-")}.pdf` },
+    { caption: tb(al, "🧾 {number}: роздрукуйте (2 копії на аркуші), дайте підписати й завантажте скан у панелі («Аванси» → «Скан»).", { number: p.number }) }).catch(() => {});
 });
 
 bot.hears(trAll("menu.factoryInfo"), async (ctx) => {

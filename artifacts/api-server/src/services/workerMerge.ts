@@ -6,7 +6,7 @@
 import { db } from "@workspace/db";
 import {
   workersTable, scheduleEntriesTable, monthlyReportsTable, svodniRowsTable,
-  availabilityTable, absenceRequestsTable, advanceRequestsTable, candidatesTable,
+  availabilityTable, absenceRequestsTable, advanceRequestsTable, cashPayoutsTable, candidatesTable,
   workerDocumentsTable, unplannedWorkersTable, hoursDisputesTable,
 } from "@workspace/db";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -74,6 +74,7 @@ export async function mergeWorkers(keepId: number, dropId: number, opts: { admin
     await tx.update(absenceRequestsTable).set({ workerId: keepId }).where(eq(absenceRequestsTable.workerId, dropId));
     await tx.update(absenceRequestsTable).set({ substituteWorkerId: keepId }).where(eq(absenceRequestsTable.substituteWorkerId, dropId));
     await tx.update(advanceRequestsTable).set({ workerId: keepId }).where(eq(advanceRequestsTable.workerId, dropId));
+    await tx.update(cashPayoutsTable).set({ workerId: keepId }).where(eq(cashPayoutsTable.workerId, dropId));
     await tx.update(candidatesTable).set({ workerId: keepId }).where(eq(candidatesTable.workerId, dropId));
     await tx.update(candidatesTable).set({ referrerWorkerId: keepId }).where(eq(candidatesTable.referrerWorkerId, dropId));
     await tx.update(hoursDisputesTable).set({ workerId: keepId }).where(eq(hoursDisputesTable.workerId, dropId));

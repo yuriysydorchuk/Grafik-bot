@@ -7,9 +7,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, X, Banknote, Landmark, Plus, Copy, ArrowLeftRight, Building2, CalendarClock, Stethoscope, Download, FileSpreadsheet } from "lucide-react";
+import { Check, X, Banknote, Landmark, Plus, Copy, ArrowLeftRight, Building2, CalendarClock, Stethoscope, Download, FileSpreadsheet, FileText, Printer, Upload } from "lucide-react";
 import { toast } from "sonner";
-import { get, post, patch, type AdvanceRequest } from "../lib/api";
+import { get, post, patch, upload, type AdvanceRequest } from "../lib/api";
 import { Card, Spinner, Select, Empty, Badge, Modal, Button, Input, Label } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { useConfirm } from "../components/confirm";
@@ -66,12 +66,37 @@ export default function Advances() {
     pending: t("На розгляді"), approved: t("Передано до виплати"), rejected: t("Відхилено"), paid: t("Виплачено"),
   };
   const inv = () => qc.invalidateQueries({ queryKey: ["advances"] });
+  // PDF відкривається після відповіді сервера — браузер може заблокувати вікно; тоді кнопка в повідомленні
+  const openDowod = (id: number) => {
+    const url = `/api/cash-payouts/${id}/file`;
+    if (!window.open(url, "_blank")) toast.success(t("Dowód wypłaty готовий"), { action: { label: t("Відкрити"), onClick: () => window.open(url, "_blank") } });
+  };
   const act = useMutation({
     mutationFn: (v: { id: number; action: "approve" | "reject" | "paid"; note?: string; method?: "transfer" | "cash" }) =>
       post(`/advances/${v.id}/${v.action}`, v.note != null ? { note: v.note } : v.method != null ? { method: v.method } : undefined),
-    onSuccess: (_d, v) => { inv(); toast.success(v.action === "approve" ? t("Передано до виплати") : v.action === "reject" ? t("Відхилено") : t("Позначено виплаченим")); },
+    onSuccess: (d: any, v) => {
+      inv(); toast.success(v.action === "approve" ? t("Передано до виплати") : v.action === "reject" ? t("Відхилено") : t("Позначено виплаченим"));
+      // готівка → Dowód wypłaty одразу відкривається для друку (#87)
+      if (v.method === "cash") {
+        if (d?.cashPayout?.id) openDowod(d.cashPayout.id);
+        else toast.error(t("Dowód wypłaty не сформовано — натисніть «Dowód» у рядку"));
+      }
+    },
     onError: (e: any) => toast.error(e.message),
   });
+  // Dowód для давнішої виплати готівкою / якщо генерація не вдалась
+  const makeDowod = useMutation({
+    mutationFn: (id: number) => post<{ id: number }>(`/advances/${id}/cash-payout`),
+    onSuccess: (d) => { inv(); openDowod(d.id); },
+    onError: (e: any) => toast.error(e.message),
+  });
+  const uploadScan = async (payoutId: number, files: FileList | null) => {
+    if (!files?.length) return;
+    const fd = new FormData();
+    for (const f of Array.from(files)) fd.append("files", f);
+    try { await upload(`/cash-payouts/${payoutId}/signed`, fd); inv(); toast.success(t("Скан додано")); }
+    catch (e: any) { toast.error(e.message); }
+  };
   const confirmReject = () => {
     if (!rejecting) return;
     act.mutate({ id: rejecting.id, action: "reject", note: reason.trim() });
@@ -121,6 +146,7 @@ export default function Advances() {
     return byGroup;
   }, [rows, t]);
   const rejected = rows.filter(r => r.status === "rejected");
+  const dowodIds = rows.flatMap(r => r.cashPayout ? [r.cashPayout.id] : []).slice(0, 200);
   const groupOrder = ["15", "30", "—"].filter(g => groups.has(g));
   const flatOf = (cities: Map<string, FirmMap>) => [...cities.values()].flatMap(f => [...f.values()].flatMap(m => [...m.values()].flat()));
 
@@ -147,6 +173,23 @@ export default function Advances() {
               : r.paidMethod === "transfer" ? <span> · {t("переказ")}</span> : null}
             {r.paidTxnId == null && (
               <span className="text-slate-400" title={t("хто позначив виплату")}> · {r.paidByName ?? t("вручну (не зафіксовано ким)")}</span>
+            )}
+          </div>
+        )}
+        {r.status === "paid" && r.paidMethod === "cash" && (
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+            {r.cashPayout ? <>
+              <a href={`/api/cash-payouts/${r.cashPayout.id}/file`} target="_blank" rel="noreferrer" title={t("Dowód wypłaty — 2 копії на аркуші")}
+                className="inline-flex items-center gap-1 rounded px-1 py-0.5 font-medium text-slate-600 hover:bg-slate-100"><FileText className="h-3 w-3" /> {r.cashPayout.number}</a>
+              {r.cashPayout.signed
+                ? <a href={`/api/cash-payouts/${r.cashPayout.id}/signed`} target="_blank" rel="noreferrer" className="rounded px-1 py-0.5 text-emerald-600 hover:bg-emerald-50">✓ {t("скан")}</a>
+                : <label className="inline-flex cursor-pointer items-center gap-1 rounded px-1 py-0.5 text-amber-600 hover:bg-amber-50" title={t("Скан або фото підписаного (кілька фото склеяться в один PDF)")}>
+                    <Upload className="h-3 w-3" /> {t("Скан")}
+                    <input type="file" multiple accept="image/*,application/pdf" className="hidden" onChange={e => { void uploadScan(r.cashPayout!.id, e.target.files); e.target.value = ""; }} />
+                  </label>}
+            </> : (
+              <button onClick={() => makeDowod.mutate(r.id)} disabled={makeDowod.isPending}
+                className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><FileText className="h-3 w-3" /> Dowód</button>
             )}
           </div>
         )}
@@ -221,6 +264,12 @@ export default function Advances() {
         {canGrat && (
           <Button variant="secondary" onClick={() => setGratOpen(true)} title={t("Файл для імпорту naliczeń у Gratyfikant nexo")}>
             <FileSpreadsheet className="h-4 w-4" /> Gratyfikant
+          </Button>
+        )}
+        {dowodIds.length > 0 && (
+          <Button variant="secondary" onClick={() => window.open(`/api/cash-payouts/print.pdf?ids=${dowodIds.join(",")}`, "_blank")}
+            title={t("Усі Dowody wypłaty вибраного місяця й фільтрів одним PDF")}>
+            <Printer className="h-4 w-4" /> {t("Друк dowodów")} ({dowodIds.length})
           </Button>
         )}
         <div className="ml-auto flex gap-2">

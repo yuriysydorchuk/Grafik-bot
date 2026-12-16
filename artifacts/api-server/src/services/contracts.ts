@@ -598,6 +598,19 @@ async function renderHtmlToPdf(innerHtml: string): Promise<Buffer> {
   }
 }
 
+/** Готовий HTML-документ (зі своїм @page і шрифтами) → PDF без полів — для документів поза шаблонами умов
+ *  (Dowód wypłaty, services/cashPayouts.ts). Той самий Chromium, що й умови. */
+export async function renderDocumentPdf(fullHtml: string): Promise<Buffer> {
+  const browser = await getBrowser();
+  const page = await browser.newPage();
+  try {
+    await page.setContent(fullHtml, { waitUntil: "load" });
+    return Buffer.from(await page.pdf({ format: "A4", printBackground: true, preferCSSPageSize: true, margin: { top: "0", bottom: "0", left: "0", right: "0" } }));
+  } finally {
+    await page.close();
+  }
+}
+
 async function writeContractFile(contractId: number, tpl: DocumentTemplate, sortOrder: number, bytes: Buffer): Promise<void> {
   const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
   const storedName = makeStoredName(`${tpl.kind}-${tpl.id}.pdf`);

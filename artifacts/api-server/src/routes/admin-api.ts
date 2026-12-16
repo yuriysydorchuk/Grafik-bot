@@ -6145,10 +6145,12 @@ router.get("/advances", ADV, async (req, res) => {
     if (!cur || score > cur.score || (score === cur.score && a.id > cur.id))
       bestIban.set(a.workerId, { score, id: a.id, iban: a.iban });
   }
+  const { cashPayoutsByAdvance } = await import("../services/cashPayouts");
+  const dw = await cashPayoutsByAdvance(rows.filter(r => r.paidMethod === "cash").map(r => r.id));
   ok(res, rows.map(({ reqFactoryId, profileFactoryId, paidBy, ...r }) => {
     const factoryId = reqFactoryId ?? profileFactoryId;
     return {
-      ...r,
+      ...r, cashPayout: dw.get(r.id) ?? null,
       factoryId, factory: factoryId != null ? facNameById.get(factoryId) ?? null : null,
       factoryFromRequest: reqFactoryId != null,
       city: (factoryId != null ? cityByFactory.get(factoryId) : null) ?? "Без міста",
@@ -6374,6 +6376,12 @@ async function decideAdvance(req: any, res: any, target: "approved" | "rejected"
   }
   await db.update(advanceRequestsTable).set(patch).where(eq(advanceRequestsTable.id, id));
   import("../bot/notify").then(m => m.notifyWorkerAdvance(r.workerId, target, r.amount, patch.adminNote ?? null)).catch(err => logger.error({ err }, "notifyWorkerAdvance failed"));
+  // виплачено готівкою → Dowód wypłaty (#87); збій документа не скасовує позначку виплати
+  if (target === "paid" && patch.paidMethod === "cash") {
+    const { issueAdvanceCashPayoutSafe } = await import("../services/cashPayouts");
+    const p = await issueAdvanceCashPayoutSafe(id, patch.paidBy);
+    return ok(res, { ok: true, cashPayout: p ? { id: p.id, number: p.number, signed: false } : null });
+  }
   ok(res, { ok: true });
 }
 router.post("/advances/:id/approve", ADV, (req, res) => decideAdvance(req, res, "approved"));

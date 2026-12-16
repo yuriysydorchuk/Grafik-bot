@@ -537,6 +537,14 @@ const BOT_EN: Record<string, string> = {
   "Відхилено": "Rejected",
   // ── advances (admin) ──
   "Аванс відхилено": "Advance rejected",
+  "💸 Як виплачено?": "💸 How was it paid?",
+  "💵 Готівкою": "💵 Cash",
+  "🏦 Переказом": "🏦 Bank transfer",
+  "Аванс уже виплачено або не передано до виплати": "Advance already paid or not passed for payout",
+  "💸 Виплачено готівкою": "💸 Paid in cash",
+  "💸 Виплачено переказом": "💸 Paid by bank transfer",
+  "⚠️ Dowód wypłaty не сформовано — відкрийте «Аванси» в панелі й натисніть «Dowód».": "⚠️ Dowód wypłaty was not generated — open «Advances» in the panel and press «Dowód».",
+  "🧾 {number}: роздрукуйте (2 копії на аркуші), дайте підписати й завантажте скан у панелі («Аванси» → «Скан»).": "🧾 {number}: print it (2 copies per sheet), have it signed and upload the scan in the panel («Advances» → «Scan»).",
   "Запит не знайдено.": "Request not found.",
   "⚠️ Схожий працівник уже є: *{name}* (код {code}{fired}). Якщо це та сама людина — «✖️ Скасувати».":
     "⚠️ A similar worker already exists: *{name}* (code {code}{fired}). If it's the same person — press “✖️ Cancel”.",

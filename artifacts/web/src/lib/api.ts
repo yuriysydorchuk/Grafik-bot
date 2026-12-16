@@ -104,7 +104,13 @@ export interface AdvanceRequest {
   paidAt: string | null; paidMethod: "transfer" | "cash" | null; paidTxnId: number | null;
   paidByName: string | null; // хто вручну позначив «виплачено» (сайт; бот-кнопка теж пише)
   svodniMonth: string | null; // YYYY-MM сводної, куди перенесено (вкладка «У сводну»)
+  cashPayout: { id: number; number: string; signed: boolean } | null; // Dowód wypłaty (#87) — лише для виплати готівкою
   createdAt: string;
+}
+// Видача готівки з документом Dowód wypłaty (#87) — секція в профілі
+export interface CashPayoutRow {
+  id: number; number: string; source: string; advanceId: number | null; amount: number; title: string; payoutDate: string;
+  issuedByName: string | null; hasFile: boolean; signedAt: string | null; cancelledAt: string | null; cancelReason: string | null; company: string | null;
 }
 export interface Company {
   id: number; name: string; workerCount?: number;
