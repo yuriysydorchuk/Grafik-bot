@@ -123,6 +123,7 @@ import { registerSmsCampaign, handleSmsStart } from "./handlers/smsCampaign";
 import { loadSelfTransport, isSelfOn } from "../services/selfTransport";
 import { worksAtFactorySql } from "../lib/factoryPeople";
 import { entryDateStr } from "../lib/dates";
+import { aptGuard, APT_BLOCK_TEXT } from "../services/aptLimit";
 
 // Журнал подій бота (services/botActivity.ts) — першим, щоб міряти повний час обробки апдейта.
 bot.use(botActivityMiddleware);
@@ -3173,7 +3174,8 @@ bot.on("document", async (ctx) => {
         weekId = nw!.id;
       }
 
-      let assigned = 0, skipped = 0;
+      let assigned = 0, skipped = 0, aptSkipped = 0;
+      const aptBlocked = await aptGuard(allWorkers.map(w => w.id)); // ліміт 18 з 36 місяців (#90)
       const dataRows = rows.slice(headerIdx + 1).filter(r => r[0] && String(r[0]).trim().length > 2);
 
       for (const row of dataRows) {
@@ -3191,6 +3193,7 @@ bot.on("document", async (ctx) => {
           const factoryName = String(cell).trim();
           const factory = allFactories.find(f => f.name === factoryName) ?? allFactories.find(f => factoryName.includes(f.name));
           if (!factory) continue;
+          if (aptBlocked(worker.id, factory.id, entryDateStr(weekStart, day))) { aptSkipped++; continue; }
           await db.insert(scheduleEntriesTable).values({
             weekId, workerId: worker.id, factoryId: factory.id,
             dayOfWeek: day, shift, status: "scheduled",
@@ -3200,7 +3203,7 @@ bot.on("document", async (ctx) => {
       }
 
       return ctx.reply(
-        `✅ Імпорт завершено!\n\nТиждень: ${weekStart}\n📋 Призначено: ${assigned} змін\n⚠️ Пропущено (не знайдено): ${skipped}\n\nПеревірте через "✅ Перегляд графіків"`,
+        `✅ Імпорт завершено!\n\nТиждень: ${weekStart}\n📋 Призначено: ${assigned} змін\n⚠️ Пропущено (не знайдено): ${skipped}${aptSkipped ? `\n⛔ Змін пропущено через ліміт 18 місяців: ${aptSkipped}` : ""}\n\nПеревірте через "✅ Перегляд графіків"`,
         adminMenu(),
       );
     } catch (e) {
@@ -4239,6 +4242,7 @@ bot.on("text", async (ctx) => {
       const name = text.slice(2).trim();
       const worker = (await db.select().from(workersTable).where(and(eq(workersTable.isActive, true), eq(workersTable.fullName, name))))[0];
       if (!worker) return ctx.reply("Працівника не знайдено.");
+      if ((await aptGuard([worker.id]))(worker.id, data.factoryId, entryDateStr(String(data.weekStart), data.day))) return ctx.reply(`⛔ ${APT_BLOCK_TEXT}.`);
       await db.insert(scheduleEntriesTable).values({
         weekId: data.weekId, workerId: worker.id, factoryId: data.factoryId,
         dayOfWeek: data.day, shift: data.shift, status: "scheduled",
@@ -4257,6 +4261,7 @@ bot.on("text", async (ctx) => {
     }
     const worker = (await db.select().from(workersTable).where(and(eq(workersTable.isActive, true), eq(workersTable.fullName, text))))[0];
     if (!worker) return ctx.reply("Оберіть зі списку.");
+    if ((await aptGuard([worker.id]))(worker.id, data.factoryId, entryDateStr(String(data.weekStart), data.day))) return ctx.reply(`⛔ ${APT_BLOCK_TEXT}.`);
     await db.insert(scheduleEntriesTable).values({
       weekId: data.weekId, workerId: worker.id, factoryId: data.factoryId,
       dayOfWeek: data.day, shift: data.shift, status: "scheduled",

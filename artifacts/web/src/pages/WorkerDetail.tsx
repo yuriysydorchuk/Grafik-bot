@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { WorkerPayCard } from "../components/WorkerPayCard";
 import { CashPayoutsCard } from "../components/CashPayoutsCard";
+import { AptLimitBlock, AptHint } from "../components/AptLimit";
 import { ZoomImage } from "../components/ZoomImage";
 import { InstallmentPicker, defaultPlan } from "../components/InstallmentPicker";
 import { fmtMonthShort } from "../lib/installments";
@@ -1334,6 +1335,7 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
         </>}>
         {isLoading ? <div className="px-5 py-3"><Spinner /></div> : (
           <div className="divide-y divide-slate-100">
+            <AptLimitBlock workerId={workerId} place="top" />
             {/* Сталий пакет — один рядок «підписаний / ні», деталі за розгортанням (підписується раз, спільний) */}
             <StandardPackageRow workerId={workerId} list={standard} onSaved={inv} onGenerate={() => openNew(null, null)} onImport={() => setImportStdOpen(true)} />
             {[...factoryIdsShown].map(fid => {
@@ -1353,6 +1355,7 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
             {contracts.length === 0 && employers.length === 0 && (
               <div className="px-5 py-3 text-sm text-slate-400">{t("Документів ще немає.")}</div>
             )}
+            <AptLimitBlock workerId={workerId} place="bottom" />
             {archive.length > 0 && (
               <div>
                 <button type="button" onClick={() => setArchiveOpen(o => !o)} className="flex w-full items-center gap-1.5 px-5 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-400 hover:bg-slate-50">
@@ -1372,7 +1375,7 @@ function WorkerContracts({ workerId, factoryId, factories }: { workerId: number;
           </div>
         )}
       </Section>
-      {annexFor != null && <AnnexModal contractId={annexFor} current={contracts.find(c => c.id === annexFor) ?? null} onClose={() => setAnnexFor(null)} onSaved={() => { inv(); setAnnexFor(null); }} />}
+      {annexFor != null && <AnnexModal contractId={annexFor} workerId={workerId} current={contracts.find(c => c.id === annexFor) ?? null} onClose={() => setAnnexFor(null)} onSaved={() => { inv(); setAnnexFor(null); }} />}
       {importStdOpen && (
         <ImportStandardPackageModal workerId={workerId} companies={companies.filter(c => c.employsWorkers !== false)} defaultCompanyId={employers[0]?.companyId ?? profile?.companyId ?? null}
           onClose={() => setImportStdOpen(false)} onSaved={() => { inv(); setImportStdOpen(false); }} />
@@ -1841,7 +1844,7 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
   const cls = archived ? "px-5 py-2" : `rounded-lg border px-3 py-2 ${c.status === "signed" ? "border-emerald-200 bg-emerald-50/40" : newVersion ? "border-dashed border-slate-300 bg-white" : "border-slate-200 bg-white"}`;
   return (
     <div className={cls}>
-      {annexOpen && <AnnexModal contractId={c.id} current={c} onClose={() => setAnnexOpen(false)} onSaved={() => { setAnnexOpen(false); onSaved(); }} />}
+      {annexOpen && <AnnexModal contractId={c.id} workerId={workerId} current={c} onClose={() => setAnnexOpen(false)} onSaved={() => { setAnnexOpen(false); onSaved(); }} />}
       {termOpen && <ContractTerminationModal contract={c} workerId={workerId} onClose={() => setTermOpen(false)} onSaved={() => { setTermOpen(false); onSaved(); }} />}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         <Badge color={st.color}>{t(st.label)}</Badge>
@@ -1850,7 +1853,7 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
         {/* в архіві одразу видно, ЩО це за документ (#68) — раніше лише після «файли» */}
         {archived && contractDocNames(c).length > 0 && <span className="text-xs font-medium text-slate-700">{contractDocNames(c).join(" + ")}</span>}
         {editDates ? (
-          <EditContractDates contractId={c.id} initialFrom={c.dateFrom} initialTo={c.dateTo} initialConcluded={c.data?.["Data zawarcia umowy"] ?? null} signed={c.status === "signed"} canUnsign={canUnsignCompany} onSaved={() => { setEditDates(false); onSaved(); }} onRefresh={onSaved} onCancel={() => setEditDates(false)} />
+          <EditContractDates contractId={c.id} apt={c.factoryId != null ? { workerId, factoryId: c.factoryId, companyId: c.companyId ?? null } : undefined} initialFrom={c.dateFrom} initialTo={c.dateTo} initialConcluded={c.data?.["Data zawarcia umowy"] ?? null} signed={c.status === "signed"} canUnsign={canUnsignCompany} onSaved={() => { setEditDates(false); onSaved(); }} onRefresh={onSaved} onCancel={() => setEditDates(false)} />
         ) : period ? (
           <span className="tabular-nums text-slate-700">{period}{canEditDates && <button type="button" onClick={() => setEditDates(true)} className="ml-1 text-xs text-slate-400 hover:text-red-600" title={t("Змінити дати")}><Pencil className="inline h-3 w-3" /></button>}
             {concludedLate && <span className="ml-1.5 text-xs text-rose-600">{t("укладено {d} — пізніше за початок праці", { d: fmtDocDate(c.data!["Data zawarcia umowy"]!) })}</span>}</span>
@@ -2102,7 +2105,7 @@ function ContractTerminationModal({ contract, workerId, onClose, onSaved }: { co
 
 // Аннекс на продовження умови (рішення власника 10.09.2026): нова дата → POST /contracts/:id/annex →
 // документ kind=aneks одразу на підпис працівнику; після підпису date_to умови подовжується.
-function AnnexModal({ contractId, current, onClose, onSaved }: { contractId: number; current: ContractSummary | null; onClose: () => void; onSaved: () => void }) {
+function AnnexModal({ contractId, workerId, current, onClose, onSaved }: { contractId: number; workerId: number; current: ContractSummary | null; onClose: () => void; onSaved: () => void }) {
   const t = useT();
   const [dateTo, setDateTo] = useState("");
   const save = useMutation({
@@ -2117,7 +2120,8 @@ function AnnexModal({ contractId, current, onClose, onSaved }: { contractId: num
           {current ? `${current.factoryName ?? ""}${current.companyName ? ` · ${current.companyName}` : ""} · ${current.dateFrom ?? "…"} → ${current.dateTo ?? "…"}` : ""}
         </p>
         <p className="text-xs text-slate-500">{t("Документ надішлеться працівнику на підпис одразу; після підпису дата кінця умови подовжиться.")}</p>
-        <div><Label>{t("Нова дата кінця умови")}</Label><Input type="date" value={dateTo} min={current?.dateTo ?? undefined} onChange={e => setDateTo(e.target.value)} autoFocus /></div>
+        <div><Label>{t("Нова дата кінця умови")}</Label><Input type="date" value={dateTo} min={current?.dateTo ?? undefined} onChange={e => setDateTo(e.target.value)} autoFocus />
+          {current && <AptHint workerId={workerId} factoryId={current.factoryId} companyId={current.companyId} from={null} to={dateTo} />}</div>
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
           <Button onClick={() => { if (!dateTo) { toast.error(t("Вкажіть нову дату кінця умови")); return; } save.mutate(); }} disabled={save.isPending}>{save.isPending ? <Spinner /> : t("Створити й надіслати на підпис")}</Button>
@@ -2129,7 +2133,7 @@ function AnnexModal({ contractId, current, onClose, onSaved }: { contractId: num
 
 // signed — умова підписана обома: сервер пише нові дати лише в базу, підписаний файл не змінюється (#67).
 // canUnsign — підписана в системі: пропонуємо зняти підпис фірми, тоді дати потраплять і у файл.
-function EditContractDates({ contractId, initialFrom, initialTo, initialConcluded, signed, canUnsign, onSaved, onRefresh, onCancel }: { contractId: number; initialFrom?: string | null; initialTo?: string | null; initialConcluded?: string | null; signed?: boolean; canUnsign?: boolean; onSaved: () => void; onRefresh?: () => void; onCancel?: () => void }) {
+function EditContractDates({ contractId, apt, initialFrom, initialTo, initialConcluded, signed, canUnsign, onSaved, onRefresh, onCancel }: { contractId: number; apt?: { workerId: number; factoryId: number; companyId: number | null }; initialFrom?: string | null; initialTo?: string | null; initialConcluded?: string | null; signed?: boolean; canUnsign?: boolean; onSaved: () => void; onRefresh?: () => void; onCancel?: () => void }) {
   const t = useT();
   const confirm = useConfirm();
   const [dateFrom, setDateFrom] = useState(initialFrom ?? "");
@@ -2194,6 +2198,7 @@ function EditContractDates({ contractId, initialFrom, initialTo, initialConclude
         {t("Зберегти дати")}
       </button>
       {onCancel && <button type="button" onClick={onCancel} className="rounded p-1 text-slate-400 hover:text-slate-600" title={t("Скасувати")}><XCircle className="h-3.5 w-3.5" /></button>}
+      {apt && <div className="basis-full"><AptHint {...apt} from={effFrom || null} to={dateTo || null} onPick={setDateTo} /></div>}
     </div>
   );
 }
@@ -2561,6 +2566,7 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
           <div><Label>{t("Діє від")}</Label><Input type="date" value={dateFrom} onChange={e => { setDateTouched(true); setDateFrom(e.target.value); }} /></div>
           <div><Label>{t("Діє до")}</Label><Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} /></div>
         </div>
+        {!isStandard && <AptHint workerId={workerId} factoryId={Number(factoryId)} companyId={companyId ? Number(companyId) : null} from={dateFrom || null} to={dateTo || null} onPick={setDateTo} />}
         <div className="text-xs text-slate-400">
           {isStandard
             ? t("За замовчуванням — кінець поточного року (31.12), іншу дату правте вручну.")

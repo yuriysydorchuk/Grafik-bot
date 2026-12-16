@@ -12,6 +12,7 @@ import { loadWeekShiftOverrides, overrideFor, shiftDurationHours } from "./shift
 import { loadFactoryPositions, resolvePositionId } from "./workerPositions";
 import { entryDateStr } from "../lib/dates";
 import { terminatedOn } from "../lib/termination";
+import { aptGuard } from "./aptLimit";
 import { fixedShiftForWeek } from "../lib/fixedShift";
 
 export interface ShortageInfo {
@@ -164,9 +165,11 @@ export async function generateSchedule(
   // Виповідзення: з дати звільнення (з усіх фабрик або саме з цієї) людину не ставимо
   // (lib/termination.ts). До дати — працює як звичайно.
   const workerRowById = new Map(allWorkers.map(w => [w.id, w]));
+  // Ліміт агенційної праці 18 з 36 місяців (#90): з дня вичерпання — так само не ставимо.
+  const aptBlocked = await aptGuard(allWorkers.map(w => w.id));
   const isGone = (workerId: number, fId: number, day: string) => {
-    const w = workerRowById.get(workerId);
-    return !!w && terminatedOn(w, fId, entryDateStr(weekStart, day));
+    const w = workerRowById.get(workerId), date = entryDateStr(weekStart, day);
+    return !!w && (terminatedOn(w, fId, date) || aptBlocked(workerId, fId, date));
   };
   const isAbsent = (workerId: number, day: string, shift: string) =>
     absentSet.has(`${workerId}-${day}-${shift}`) || absentDaySet.has(`${workerId}-${day}`);

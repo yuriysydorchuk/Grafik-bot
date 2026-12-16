@@ -111,7 +111,8 @@ export default function ContractRenewal() {
       n: toRun.length, a: counts.annex, c: counts.companySignThenAnnex, s: counts.newContract,
       to: dmy(params!.dateTo), rate: zl(rate), from: dmy(params!.rateFrom), noTg: counts.noTg,
     });
-    if (window.confirm(msg)) run.mutate();
+    const over = toRun.filter(r => r.aptBlockedFrom && params!.dateTo >= r.aptBlockedFrom).length; // #90: не блокуємо, але кажемо
+    if (window.confirm(over ? `${msg}\n\n${t("⚠ Довше, ніж дозволяє ліміт агенційної праці 18 місяців: {n}", { n: over })}` : msg)) run.mutate();
   };
   const noQuest = rows.filter(needsQuestionnaire);
   const qTask = useMutation({
@@ -228,7 +229,7 @@ export default function ContractRenewal() {
                         </td>
                       </tr>
                       {g.map(r => <Row key={r.contractId} r={r} t={t} picked={selected.has(r.contractId)} busy={busy} onPick={v => toggle([r.contractId], v)}
-                        rate={paramsOk ? rate : null} rateFrom={params.rateFrom} res={results.get(r.contractId)} />)}
+                        rate={paramsOk ? rate : null} rateFrom={params.rateFrom} dateTo={params.dateTo} res={results.get(r.contractId)} />)}
                     </Fragment>
                   );
                 })}
@@ -241,8 +242,8 @@ export default function ContractRenewal() {
   );
 }
 
-function Row({ r, t, picked, busy, onPick, rate, rateFrom, res }: {
-  r: RenewalRow; t: TFn; picked: boolean; busy: boolean; onPick: (v: boolean) => void; rate: number | null; rateFrom: string; res?: RenewalResult;
+function Row({ r, t, picked, busy, onPick, rate, rateFrom, dateTo, res }: {
+  r: RenewalRow; t: TFn; picked: boolean; busy: boolean; onPick: (v: boolean) => void; rate: number | null; rateFrom: string; dateTo: string; res?: RenewalResult;
 }) {
   const can = selectable(r);
   const what = r.renewal
@@ -265,6 +266,9 @@ function Row({ r, t, picked, busy, onPick, rate, rateFrom, res }: {
       <td className="px-3 py-1.5 whitespace-nowrap text-slate-600">
         {dmy(r.dateFrom)} – <span className="font-medium">{dmy(r.dateTo)}</span>
         {r.scan && <span className="ml-1.5 text-xs text-slate-400">{t("скан")}</span>}
+        {can && r.aptBlockedFrom && dateTo >= r.aptBlockedFrom && (
+          <div className="text-xs font-medium text-rose-600" title={t("Ліміт агенційної праці: 18 місяців з 36 в одного клієнта")}>⚠ {t("ліміт 18 міс. вичерпається {d}", { d: dmy(r.aptBlockedFrom) })}</div>
+        )}
       </td>
       <td className="px-3 py-1.5 text-xs">{what}</td>
       <td className="px-3 py-1.5 whitespace-nowrap text-xs">

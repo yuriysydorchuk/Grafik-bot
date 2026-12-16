@@ -46,6 +46,8 @@ export const AUTO_RULE_DEFS: AutoRuleDef[] = [
   { code: "zcna_file", label: "ZUS ZCNA — подати зголошення родини", description: "Після генерації документа ZCNA (на прохання працівника) — виконавець ZUS подає в Płatnik і вносить підтвердження (тип ZUS ZCNA); задача закривається, коли документ у профілі", leadDays: null, enabledByDefault: true },
   // кінець умови (services/contractEndDocs.ts): графіковій рішення «звільнити або продовжити аннексом»
   { code: "contract_end", label: "Умова закінчилась — звільнити чи продовжити", description: "Підписана умова на фабрику дійшла до дати кінця, працівник активний, нової умови/аннексу нема → графікова або звільняє (тоді zaświadczenie), або робить аннекс на продовження (документ на підпис)", leadDays: null, enabledByDefault: true, scheduler: true },
+  // ліміт агенційної праці (services/aptLimit.ts, #90)
+  { code: "apt_limit", label: "Ліміт агенційної праці 18 місяців", description: "Агенційний працівник за N днів вичерпає 18 місяців з 36 у цього клієнта (або вже вичерпав), а умова ще чинна → графікова вирішує: інша фабрика, аутсорсинг чи закінчення. Закривається, коли чинної умови в цього клієнта більше нема або ліміт знову є", leadDays: 30, enabledByDefault: true },
   // документи звільнення (services/contractEndDocs.ts): zaświadczenie o zatrudnieniu (з печаткою) і wypowiedzenie від працівника — на підпис через лінк
   { code: "termination_doc", label: "Документ звільнення — надіслати на підпис", description: "Після звільнення: zaświadczenie o zatrudnieniu на кожну умову (печатка фірми вже стоїть) і wypowiedzenie від працівника, якщо звільнення раніше кінця умови → графікова надсилає лінк на підпис", leadDays: null, enabledByDefault: true, scheduler: true },
   // зголошення нового працівника (services/hireRegistration.ts): після підпису умови працівником
@@ -370,6 +372,17 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
       if (legacy.has(c.workerId)) continue;
       out.push({ sourceKey: `contract_end:${c.contractId}:${c.dateTo}`, rule: "contract_end", title: `Умова на ${c.factoryName} закінчилась ${fmtDate(c.dateTo)}: звільнити або продовжити аннексом`, priority: "high", dueAt: addDaysStr(c.dateTo, 3),
         workerId: c.workerId, factoryId: c.factoryId, contractId: c.contractId, autoParams: { workerName: c.workerName, contractId: c.contractId, dateTo: c.dateTo, factoryName: c.factoryName, companyId: c.companyId }, assign: { factoryId: c.factoryId, useScheduler: true } });
+    }
+  }
+
+  // 8c. Ліміт агенційної праці 18 з 36 місяців (services/aptLimit.ts, #90) — графіковій фабрики
+  if (on("apt_limit")) {
+    const { aptLimitCandidates } = await import("./aptLimit");
+    for (const { workerId, client } of await aptLimitCandidates(ids, lead("apt_limit") ?? 30, today)) {
+      const from = client.blockedFrom!, over = from <= today, w = wById.get(workerId)!, fac = client.factories.find(f => f.id === w.factoryId) ?? client.factories.at(-1)!;
+      out.push({ sourceKey: `apt_limit:${workerId}:${client.key}`, rule: "apt_limit", title: over ? `Вичерпано 18 місяців агенційної праці: ${client.clientName}` : `${fmtDate(from)} закінчиться ліміт 18 місяців: ${client.clientName}`,
+        description: "⚠ З цього дня людину не можна ставити в графік цього клієнта як агенційну\nВирішити: інша фабрика, умова аутсорсингу або закінчення", priority: over ? "urgent" : "high", dueAt: addDaysStr(from, -1),
+        workerId, factoryId: fac.id, autoParams: { workerName: w.fullName, clientName: client.clientName, blockedFrom: from, usedDays: client.usedDays }, assign: { factoryId: fac.id, useScheduler: true } });
     }
   }
 

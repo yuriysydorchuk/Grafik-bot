@@ -41,6 +41,7 @@ type SchedResp = {
   cancelledCells: string[];
   shiftOverrides: Record<string, { start: string; end: string }>; // "day-shift" → разовий час зміни на цю дату
   workerNotes?: Record<number, string>; // примітка профілю (лише workerNote/svodniSensitive)
+  aptBlocked?: Record<number, Record<number, string[]>>; // фабрика → працівник → дати, коли ліміт 18 з 36 місяців вичерпано (#90)
   noContract?: Record<number, string[]>; // дати тижня без підписаної умови на фабрику/фірму (#45, поденно)
 };
 type DragData =
@@ -136,6 +137,7 @@ export default function Schedule() {
   const noContract = data?.noContract ?? {};
   // «!» поденно: запис — на свою дату, резерв — якщо є хоч один день тижня без умови (#45)
   const noContractOn = (workerId: number, day: DayCode) => (noContract[workerId] ?? []).includes(isoDayDate(weekStart, DAYS.indexOf(day)));
+  const aptEntry = (e: { factoryId: number; workerId: number; day: DayCode }) => (data?.aptBlocked?.[e.factoryId]?.[e.workerId] ?? []).includes(isoDayDate(weekStart, DAYS.indexOf(e.day))); // ліміт 18 з 36 місяців (#90)
   const noContractAny = (workerId: number) => (noContract[workerId]?.length ?? 0) > 0;
   // з приміткою імʼя бере свою ширину, а примітка — решту (стискається до 📝), інакше імʼя тягнеться на всю
   const nameFlex = (id: number | null | undefined) => id != null && workerNotes[id] ? "flex-initial" : "flex-1";
@@ -583,7 +585,7 @@ export default function Schedule() {
                                   {usesPositions && e.positionId != null && <span title={posName(e.positionId)} className={`h-2 w-2 shrink-0 rounded-full ${dotClass(posColor(e.positionId))}`} />}
                                   <Link href={profileHref(e.workerId)} className={`min-w-0 ${nameFlex(e.workerId)} truncate font-medium text-slate-700 hover:text-red-600 hover:underline`}>{e.workerName}</Link>
                                   <NoteChip note={workerNotes[e.workerId]} />
-                                  {noContractOn(e.workerId, e.day) && <NoContractMark />}
+                                  {aptEntry(e) && <AptMark />}{noContractOn(e.workerId, e.day) && <NoContractMark />}
                                   {e.selfTransport && <span title={t("Доїжджає сам")} className="shrink-0 text-sky-500"><Car className="h-3.5 w-3.5" /></span>}
                                   {usesGender && e.gender && <span className={`shrink-0 text-xs font-semibold ${genderClass(e.gender)}`}>{genderIcon(e.gender)}</span>}
                                   {cellEditing ? (
@@ -664,7 +666,7 @@ export default function Schedule() {
                                   <Link href={profileHref(e.workerId)} draggable={false} onClick={ev => ev.stopPropagation()}
                                     className={`min-w-0 ${nameFlex(e.workerId)} truncate hover:underline ${off ? "text-rose-600 line-through decoration-rose-400" : restGap != null ? "text-orange-700" : "text-slate-700 hover:text-red-600"}`}>{e.workerName}</Link>
                                   <NoteChip note={workerNotes[e.workerId]} />
-                                  {noContractOn(e.workerId, e.day) && <NoContractMark />}
+                                  {aptEntry(e) && <AptMark />}{noContractOn(e.workerId, e.day) && <NoContractMark />}
                                   {e.selfTransport && <span title={t("Доїжджає сам")} className="shrink-0 text-sky-500"><Car className="h-3.5 w-3.5" /></span>}
                                   {usesGender && e.gender && <span className={`shrink-0 text-xs font-semibold ${genderClass(e.gender)}`}>{genderIcon(e.gender)}</span>}
                                   {restGap != null && <span className="shrink-0 text-xs" title={restTip}>⚠️</span>}
@@ -691,7 +693,7 @@ export default function Schedule() {
                                   {usesPositions && r.positionId != null && <span title={posName(r.positionId)} className={`h-2 w-2 shrink-0 rounded-full ${dotClass(posColor(r.positionId))}`} />}
                                   <Link href={profileHref(r.workerId)} draggable={false} className={`min-w-0 ${nameFlex(r.workerId)} truncate text-slate-600 hover:text-red-600 hover:underline`}>{r.name}</Link>
                                   <NoteChip note={workerNotes[r.workerId]} />
-                                  {noContractAny(r.workerId) && <NoContractMark />}
+                                  {(data?.aptBlocked?.[Number(factoryId)]?.[r.workerId]?.length ?? 0) > 0 && <AptMark />}{noContractAny(r.workerId) && <NoContractMark />}
                                   {usesGender && r.gender && <span className={`shrink-0 text-xs font-semibold ${genderClass(r.gender)}`}>{genderIcon(r.gender)}</span>}
                                   {editable && <button onClick={() => addEntry.mutate({ workerId: r.workerId, day, shift })} className="shrink-0 rounded px-1 text-xs text-emerald-600 hover:bg-emerald-50">+</button>}
                                 </div>
@@ -781,6 +783,9 @@ export default function Schedule() {
           .filter(w => w.fullName.toLowerCase().includes(q) || (w.workerCode ?? "").includes(q))
           .sort((a, b) => a.fullName.localeCompare(b.fullName, "pl"))
           .slice(0, 20) : [];
+        // ліміт агенційної праці 18 з 36 місяців (#90): людину видно, але поставити не можна (сервер теж відхиляє)
+        const aptOn = (id: number) => (data?.aptBlocked?.[Number(factoryId)]?.[id] ?? []).includes(cellDate);
+        const APT_TITLE = t("Вичерпано ліміт агенційної праці в цього клієнта (18 місяців з 36)");
         const facNameOf = (id: number | null) => allFactories.find(f => f.id === id)?.name ?? "—";
         return (
           <Modal open onClose={() => setAddTo(null)} title={`${t("Додати людину")} — ${DAY_FULL[addTo.day]} · ${SHIFT_UK[addTo.shift]}`}>
@@ -789,10 +794,11 @@ export default function Schedule() {
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-red-300 focus:outline-none" />
               <div className="max-h-72 space-y-1 overflow-y-auto">
                 {cands.length === 0 && others.length === 0 ? <Empty>{q.length < 2 ? t("Нікого не знайдено") : t("Нікого не знайдено — ні на цій фабриці, ні на інших")}</Empty> : cands.map(w => (
-                  <button key={w.id} disabled={addEntry.isPending}
+                  <button key={w.id} disabled={addEntry.isPending || aptOn(w.id)} title={aptOn(w.id) ? APT_TITLE : undefined}
                     onClick={() => { addEntry.mutate({ workerId: w.id, day: addTo.day, shift: addTo.shift }); setAddTo(null); }}
                     className="flex w-full items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-left text-sm hover:border-red-300 hover:bg-red-50 disabled:opacity-50">
                     <span className="min-w-0 flex-1 truncate font-medium text-slate-700">{w.fullName}</span>
+                    {aptOn(w.id) && <AptMark />}
                     {(noContract[w.id] ?? []).includes(cellDate) && <NoContractMark />}
                     {w.workerCode && <span className="shrink-0 font-mono text-xs text-slate-400">{w.workerCode}</span>}
                   </button>
@@ -801,10 +807,11 @@ export default function Schedule() {
                   <>
                     <div className="px-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-amber-700">{t("З інших фабрик — фабрика додасться до профілю")}</div>
                     {others.map(w => (
-                      <button key={`o${w.id}`} disabled={addEntry.isPending}
+                      <button key={`o${w.id}`} disabled={addEntry.isPending || aptOn(w.id)} title={aptOn(w.id) ? APT_TITLE : undefined}
                         onClick={() => { addEntry.mutate({ workerId: w.id, day: addTo.day, shift: addTo.shift }); setAddTo(null); }}
                         className="flex w-full items-center gap-2 rounded-lg border border-dashed border-amber-200 px-3 py-2 text-left text-sm hover:border-amber-400 hover:bg-amber-50 disabled:opacity-50">
                         <span className="min-w-0 flex-1 truncate font-medium text-slate-700">{w.fullName}</span>
+                        {aptOn(w.id) && <AptMark />}
                         <span className="shrink-0 text-xs text-amber-700">{facNameOf(w.factoryId)}</span>
                         {w.workerCode && <span className="shrink-0 font-mono text-xs text-slate-400">{w.workerCode}</span>}
                       </button>
@@ -870,6 +877,10 @@ export default function Schedule() {
 // У рядку займає місце між імʼям і значками справа (при довгому імені — лише 📝);
 // inline — для «пігулок» вільних працівників, де рядка на всю ширину нема.
 // «!» без підписаної умови на цю фабрику/фірму на тиждень (зголошення #45): дані — GET /schedule noContract
+function AptMark() {
+  const t = useT();
+  return <span title={t("Вичерпано ліміт агенційної праці в цього клієнта (18 місяців з 36)")} className="shrink-0 rounded-full bg-rose-100 px-1.5 text-[10px] font-bold leading-4 text-rose-700">{t("18 міс.")}</span>;
+}
 function NoContractMark() {
   const t = useT();
   return <span title={t("Немає підписаної умови на цю фабрику (чи її фірму) на цей тиждень — людина ще не підписала через бот")} className="shrink-0 rounded-full bg-amber-100 px-1.5 text-[10px] font-bold leading-4 text-amber-700">!</span>;
@@ -964,7 +975,7 @@ function GenerateModal({ loading, onClose, onGenerate }: {
 type CopyPerson = { workerId: number; name: string; shift: ShiftCode; note?: string | null };
 type CopyPlanDay = {
   day: DayCode; ok: CopyPerson[]; noAvail: CopyPerson[]; absence: CopyPerson[];
-  skipped: (CopyPerson & { reason: "cancelled" | "busy" | "terminated" })[];
+  skipped: (CopyPerson & { reason: "cancelled" | "busy" | "terminated" | "aptLimit" })[];
 };
 
 function CopyWeekModal({ sourceDay, sourceLabel, weekStart, factoryId, onClose, onDone }: {
@@ -1050,7 +1061,7 @@ function CopyWeekModal({ sourceDay, sourceLabel, weekStart, factoryId, onClose, 
                   </div>
                   {d.skipped.length > 0 && (
                     <p className="mt-1 text-[11px] text-slate-400">
-                      ⏭ {d.skipped.map(p => `${p.name} (${p.reason === "busy" ? t("вже має зміну") : p.reason === "terminated" ? t("звільняється") : t("зміну скасовано")})`).join(", ")}
+                      ⏭ {d.skipped.map(p => `${p.name} (${p.reason === "busy" ? t("вже має зміну") : p.reason === "terminated" ? t("звільняється") : p.reason === "aptLimit" ? t("ліміт 18 місяців") : t("зміну скасовано")})`).join(", ")}
                     </p>
                   )}
                 </div>

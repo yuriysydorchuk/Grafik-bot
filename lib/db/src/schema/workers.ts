@@ -387,6 +387,17 @@ export const workerFactoryPositionsTable = pgTable("worker_factory_positions", {
 }, (t) => [uniqueIndex("worker_factory_positions_worker_factory_uniq").on(t.workerId, t.factoryId)]);
 export type WorkerFactoryPosition = typeof workerFactoryPositionsTable.$inferSelect;
 
+// «Працює в цього клієнта з» (#90): стаж до першої умови в системі (вона є лише з 07.2026) — вписує офіс,
+// додається до підрахунку ліміту агенційної праці 18 з 36 місяців (services/aptLimit.ts).
+export const workerClientSinceTable = pgTable("worker_client_since", {
+  id: serial("id").primaryKey(),
+  workerId: integer("worker_id").notNull().references(() => workersTable.id, { onDelete: "cascade" }),
+  factoryId: integer("factory_id").notNull().references(() => factoriesTable.id, { onDelete: "cascade" }),
+  since: date("since").notNull(),
+  updatedBy: integer("updated_by").references(() => adminsTable.id),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (t) => [uniqueIndex("worker_client_since_worker_factory_uniq").on(t.workerId, t.factoryId)]);
+
 // Fleet vehicles (managed by the head driver in the bot). Drivers pick one when
 // starting a workday; the plate shows up in the mileage report.
 export const vehiclesTable = pgTable("vehicles", {
@@ -508,6 +519,9 @@ export const factoriesTable = pgTable("factories", {
   city: text("city"),               // місто фабрики (групування сводної 2.0): Люблін | Познань | Лодзь | …
   fuelCommute: boolean("fuel_commute").notNull().default(false), // фабрика з доїздом: паливо ділиться по містах ∝ людей на таких фабриках
   multiFirm: boolean("multi_firm").notNull().default(false), // контракт клієнта з КІЛЬКОМА нашими фірмами (Sushi&Food: ES + ESO) — сводна пише фірму працівника в svodni_rows.firm (групи в одній вкладці)
+  // Форма співпраці з клієнтом (#90): apt — праця тимчасова, діє ліміт 18 з 36 місяців; outsourcing — ні.
+  // NULL = за нашою фірмою (є номер KRAZ → apt). Явне значення сильніше: SERWIS PLUS — фірма ES, але аутсорсинг.
+  cooperationForm: text("cooperation_form"),
   isOffice: boolean("is_office").notNull().default(false), // «Biuro»: офісні працівники (рішення 05.09.2026: без фабрики посади не буває) — умова на неї як на будь-яку фабрику
   // Модуль «Задачі» (06.09.2026): відповідальний за фабрику отримує автозадачі по
   // документах/умовах/обов'язках її працівників (D7: фабрика → категорія → головний);

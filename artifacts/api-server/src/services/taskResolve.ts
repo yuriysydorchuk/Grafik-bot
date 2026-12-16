@@ -54,6 +54,7 @@ const CLOSES_WHEN: Record<string, string> = {
   ua_notification: "по кожній людині зі списку в профілі зʼявиться powiadomienie (список порожній)",
   termination_zus: "у профілі зʼявиться документ «ZUS ZWUA»",
   termination_doc: "документ буде надіслано працівнику на підпис",
+  apt_limit: "чинної умови в цього клієнта більше нема (або праця там — аутсорсинг)",
   contract_end: "працівника звільнено або підписано аннекс/нову умову на цю фабрику",
   fire_review: "по кожній людині зі списку буде прийнято рішення (список порожній)",
   zcna_file: "у профілі зʼявиться підтвердження ZUS ZCNA (документ типу «ZUS ZCNA»)",
@@ -89,6 +90,7 @@ export function defaultChecklist(rule: string, params: Record<string, unknown> |
     case "termination_zus": steps = [{ text: "Подати ZUS ZWUA (Płatnik / PUE ZUS)" }, { text: "Внести підтвердження ZWUA в профіль", auto: "entered" }]; break;
     case "permit_end": steps = [{ text: "Подати в уряд анулювання / зголошення про закінчення праці (praca.gov.pl або urząd)" }, { text: "Зберегти підтвердження подачі" }]; break;
     case "zcna_file": steps = [{ text: "Дочекатись підпису працівника" }, { text: "Подати ZUS ZCNA у Płatnik / PUE ZUS" }, { text: "Внести підтвердження ZCNA в профіль", auto: "entered" }]; break;
+    case "apt_limit": steps = [{ text: "Узгодити з фабрикою заміну чи інший варіант до дня вичерпання ліміту" }, { text: "Перевести на іншу фабрику, оформити аутсорсинг або закінчити умову" }]; break;
     case "contract_end": steps = [{ text: "Узгодити з фабрикою: людина лишається чи ні" }, { text: "Звільнити датою кінця умови АБО зробити аннекс на продовження (дії нижче)" }]; break;
     case "termination_doc": steps = [{ text: "Переглянути документ" }, { text: "Затвердити й надіслати працівнику (email / Telegram)", auto: "sent" }]; break;
     case "doc_no_response": steps = [{ text: "Звʼязатись із працівником (дзвінок або повідомлення)", auto: "contacted" }, { text: "Отримати файл від працівника", auto: "uploaded" }, { text: "Перевірити і підтвердити в профілі", auto: "verified" }]; break;
@@ -370,6 +372,10 @@ export async function buildTaskResolution(task: Task): Promise<{ context: TaskCo
         actions.push({ code: "documents", label: "Документи в профілі", kind: "link", href: prof("docs") });
         actions.push({ code: "questionnaire", label: "Анкета", kind: "link", href: prof("anketa") });
       }
+      break;
+    }
+    case "apt_limit": {
+      if (worker) actions.push({ code: "contracts", label: "Умови в профілі", kind: "link", href: prof("contracts"), primary: true });
       break;
     }
     case "contract_end": {

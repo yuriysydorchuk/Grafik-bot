@@ -45,6 +45,7 @@ import { fixedShiftForWeek, mondayOf } from "../lib/fixedShift";
 import { DAYS, entryDateStr, weekFromForMonth, addDaysStr } from "../lib/dates";
 import { quotaMap, normAvailabilityMode } from "../services/availabilityQuotas";
 import { terminatedOn } from "../lib/termination";
+import { aptGuard, APT_BLOCK_TEXT } from "../services/aptLimit";
 import { worksAtFactorySql } from "../lib/factoryPeople";
 import { workerQuestionnairesTable } from "@workspace/db";
 import { DEFAULT_ABSENCE_PENALTY, absencePenaltyOf } from "../lib/absences";
@@ -3450,8 +3451,22 @@ router.get("/schedule", async (req, res) => {
       for (const l of Object.values(noContract)) l.sort();
     }
   }
+  // ліміт агенційної праці 18 з 36 місяців (#90): фабрика → працівник → дні тижня, на які ставити вже не можна.
+  // Усі люди бази, а не лише резерв: пікер «Додати людину» шукає по всій базі.
+  const aptBlocked: Record<number, Record<number, string[]>> = {};
+  {
+    const ids = new Set<number>(entries.map(e => e.workerId));
+    for (const list of [...Object.values(reserve), ...Object.values(available)]) for (const w of list) ids.add(w.workerId);
+    if (factoryId != null) for (const w of await db.select({ id: workersTable.id }).from(workersTable).where(eq(workersTable.isActive, true))) ids.add(w.id);
+    const blocked = await aptGuard([...ids]);
+    const weekDates = Array.from({ length: 7 }, (_, i) => addDaysStr(weekStart, i));
+    for (const f of new Set([...(factoryId != null ? [factoryId] : []), ...entries.map(e => e.factoryId)])) for (const id of ids) {
+      const dates = weekDates.filter(d => blocked(id, f, d));
+      if (dates.length) (aptBlocked[f] ??= {})[id] = dates;
+    }
+  }
 
-  ok(res, { week: week ? { id: week.id, weekStart: week.weekStart, status: week.status } : null, entries, reserve, available, peopleIds, approved, factory: factoryInfo, assignments, drivers, orders, orderReq, positions, unplanned, absenceByWorker, substituteFor, cancelledCells, shiftOverrides, workerNotes, noContract });
+  ok(res, { week: week ? { id: week.id, weekStart: week.weekStart, status: week.status } : null, entries, reserve, available, peopleIds, approved, factory: factoryInfo, assignments, drivers, orders, orderReq, positions, unplanned, absenceByWorker, substituteFor, cancelledCells, shiftOverrides, workerNotes, noContract, aptBlocked });
 });
 
 // Link a driver-typed unplanned worker to a real worker from the base.
@@ -3667,6 +3682,8 @@ router.post("/schedule/entry", RW, async (req, res) => {
   if (!wRow) return fail(res, 404, "Працівника не знайдено");
   if (!wRow.isActive) return fail(res, 400, "Працівник звільнений");
   if (terminatedOn(wRow, factoryId, entryDateStr(String(weekStart), String(day)))) return fail(res, 400, `Працівник звільняється з ${String(wRow.terminationDate).slice(0, 10)} — на цю дату ставити не можна`);
+  // ліміт агенційної праці 18 з 36 місяців вичерпано (#90)
+  if ((await aptGuard([Number(workerId)]))(Number(workerId), Number(factoryId), entryDateStr(String(weekStart), String(day)))) return fail(res, 400, APT_BLOCK_TEXT);
   // Дві зміни в один день на ТІЙ САМІЙ фабриці — дозволено (1+2 тощо), але з
   // попередженням restGapHours, якщо пауза між змінами < MIN_REST_HOURS (веб підсвічує
   // помаранчевим). Дубль тієї ж зміни й зміна на іншій фабриці того дня — блок.
@@ -3796,16 +3813,18 @@ router.post("/schedule/copy-day", RW, async (req, res) => {
   const termRows = workerIds.length ? await db.select({ id: workersTable.id, terminationDate: workersTable.terminationDate, terminationFactoryId: workersTable.terminationFactoryId, isActive: workersTable.isActive })
     .from(workersTable).where(inArray(workersTable.id, workerIds)) : [];
   const termById = new Map(termRows.map(r => [r.id, r]));
+  const aptBlocked = await aptGuard(workerIds); // ліміт 18 з 36 місяців (#90)
 
   type PlanPerson = { workerId: number; name: string; shift: Shift; note?: string | null };
   const plan = days.map(day => {
     const okL: PlanPerson[] = [], noAvail: PlanPerson[] = [], absence: PlanPerson[] = [];
-    const skipped: (PlanPerson & { reason: "cancelled" | "busy" | "terminated" })[] = [];
+    const skipped: (PlanPerson & { reason: "cancelled" | "busy" | "terminated" | "aptLimit" })[] = [];
     const date = entryDateStr(String(weekStart), day);
     for (const p of people) {
       if (cancelledCell.has(`${day}-${p.shift}`)) { skipped.push({ ...p, reason: "cancelled" }); continue; }
       const tw = termById.get(p.workerId);
       if (tw && (!tw.isActive || terminatedOn(tw, fid, date))) { skipped.push({ ...p, reason: "terminated" }); continue; }
+      if (aptBlocked(p.workerId, fid, date)) { skipped.push({ ...p, reason: "aptLimit" }); continue; }
       if (busy.has(`${day}-${p.workerId}`)) { skipped.push({ ...p, reason: "busy" }); continue; }
       const ab = absenceOf(p.workerId, day, p.shift);
       if (ab) { absence.push({ ...p, note: ab.reason }); continue; }
@@ -5965,7 +5984,8 @@ async function substitutesFor(weekStart: string, day: DayOfWeek, shift: Shift, f
   }
   const cands = await db.select({ id: workersTable.id, name: workersTable.fullName }).from(workersTable)
     .where(and(eq(workersTable.isActive, true), worksAtFactorySql(factoryId, entryDateStr(weekStart, day))));
-  return cands.filter(c => availIds.has(c.id) && !scheduled.has(c.id) && c.id !== requesterId)
+  const aptBlocked = await aptGuard(cands.map(c => c.id)), date = entryDateStr(weekStart, day); // ліміт 18 з 36 місяців (#90)
+  return cands.filter(c => availIds.has(c.id) && !scheduled.has(c.id) && c.id !== requesterId && !aptBlocked(c.id, factoryId, date))
     .map(c => ({ id: c.id, name: c.name })).slice(0, 8);
 }
 
@@ -6063,10 +6083,16 @@ router.post("/absence-requests/:id/substitute", RW, async (req, res) => {
   if (!r) return fail(res, 404, "Не знайдено");
   if (r.shift == null) return fail(res, 400, "Для цілоденного вихідного заміна недоступна — підтвердіть без заміни");
   if (!subId) return fail(res, 400, "Оберіть заміну");
-  await db.update(absenceRequestsTable).set({ status: "substituted", substituteWorkerId: subId }).where(eq(absenceRequestsTable.id, id));
   const week = (await db.select({ id: scheduleWeeksTable.id }).from(scheduleWeeksTable)
     .where(and(eq(scheduleWeeksTable.weekStart, String(r.weekStart)), eq(scheduleWeeksTable.status, "approved")))
     .orderBy(desc(scheduleWeeksTable.id)))[0];
+  // ліміт агенційної праці 18 з 36 місяців вичерпано (#90) — до будь-якого запису
+  if (week) {
+    const [slot] = await db.select({ factoryId: scheduleEntriesTable.factoryId }).from(scheduleEntriesTable)
+      .where(and(eq(scheduleEntriesTable.weekId, week.id), eq(scheduleEntriesTable.workerId, r.workerId), eq(scheduleEntriesTable.dayOfWeek, r.dayOfWeek), eq(scheduleEntriesTable.shift, r.shift)));
+    if (slot && (await aptGuard([subId]))(subId, slot.factoryId, entryDateStr(String(r.weekStart), r.dayOfWeek))) return fail(res, 400, APT_BLOCK_TEXT);
+  }
+  await db.update(absenceRequestsTable).set({ status: "substituted", substituteWorkerId: subId }).where(eq(absenceRequestsTable.id, id));
   let factoryId: number | null = null;
   if (week) {
     const [e] = await db.select().from(scheduleEntriesTable)
@@ -6482,6 +6508,7 @@ router.patch("/worker-days/entry/:id", RW, async (req, res) => {
     // виповідзення по фабриці: не переносити зміну на фабрику, з якої людина вже пішла
     const wRow = (await db.select({ terminationDate: workersTable.terminationDate, terminationFactoryId: workersTable.terminationFactoryId }).from(workersTable).where(eq(workersTable.id, cur.workerId)))[0];
     if (wRow && terminatedOn(wRow, fid, entryDateStr(String(cur.weekStart), String(cur.day)))) return fail(res, 400, `Працівник звільнений з цієї фабрики з ${String(wRow.terminationDate).slice(0, 10)}`);
+    if ((await aptGuard([cur.workerId]))(cur.workerId, fid, entryDateStr(String(cur.weekStart), String(cur.day)))) return fail(res, 400, APT_BLOCK_TEXT);
     patch.factoryId = fid;
   }
   if (hoursOverride !== undefined) {

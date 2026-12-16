@@ -220,7 +220,16 @@ export interface LegalizationRow {
   task: { id: number; status: string; title: string; assigneeName: string | null; count: number } | null; // відкрита автозадача по працівнику
   // «працює зараз» (#89): слід роботи за workingDays днів, зміна в графіку наперед або новий найм
   work: { now: boolean; last: string | null; lastSource: string | null; lastExact: boolean; next: string | null; hired: string | null } | null;
+  aptLimit: AptClient | null; // ліміт 18 з 36 місяців (#90): лише коли близько, вичерпано або умова довша за ліміт
 }
+// Ліміт агенційної праці (#90): GET /workers/:id/apt-limit (services/aptLimit.ts)
+export interface AptClient {
+  key: string; clientName: string; factories: { id: number; name: string; since: string | null }[];
+  usedDays: number; limitDays: number; blockedFrom: string | null; contractTo: string | null; hasContract: boolean;
+  level: "ok" | "soon" | "over"; contractExceeds: boolean;
+}
+export interface AptContract { applies: boolean; usedDays: number; blockedFrom: string | null }
+export interface WorkerAptLimit { clients: AptClient[]; addable: { id: number; name: string }[]; canEdit: boolean }
 // Кампанія продовження умов (#91): GET /contract-renewal, POST /contract-renewal/run, GET /contract-renewal/job
 export type RenewalAction = "annex" | "companySignThenAnnex" | "newContract" | "waitSignature";
 export interface RenewalRow {
@@ -233,6 +242,8 @@ export interface RenewalRow {
   siblingOf: number | null;
   /** нова умова (скан): false — анкета не підтверджена (без неї не згенерувати); null — аннекс */
   questionnaireOk: boolean | null;
+  /** ліміт 18 з 36 місяців (#90): з якого дня працювати вже не можна */
+  aptBlockedFrom: string | null;
 }
 export interface RenewalResult { contractId: number; factoryId?: number | null; ok: boolean; docId?: number; action?: RenewalAction; notified?: boolean; link?: string | null; error?: string; code?: string }
 export interface RenewalJob { id: string; startedAt: string; adminId: number | null; total: number; done: number; results: RenewalResult[]; finishedAt: string | null }

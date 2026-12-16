@@ -25,7 +25,7 @@ import {
 } from "@workspace/db";
 import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { authRequired, requireCap, requireAnyCap, type AuthedRequest } from "../lib/auth";
-import { hasCap } from "../lib/roles";
+import { hasCap, isReadOnly } from "../lib/roles";
 import { factoryInScope } from "../lib/scope";
 import { KSIEG_STD_BRUTTO } from "../services/svodni";
 import { WORKER_DOCS_DIR, UPLOADS_ROOT, makeStoredName, sniffDocMime, compressUploadImage } from "../lib/uploads";
@@ -44,6 +44,8 @@ const WD = requireCap("workerDocs");
 
 const ok = (res: any, data: any) => res.json(data);
 const fail = (res: any, code: number, msg: string) => res.status(code).json({ error: msg });
+
+const isRealDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 
 // Інбокс умов (§10 плану) — фільтр ?status=pending_approval і т.п.
 router.get("/contracts", WD, async (req, res) => {
@@ -805,6 +807,36 @@ router.get("/workers/:id/contract-duties", WD, async (req, res) => {
   const used = new Set(bodies.flatMap(b => extractPlaceholderKeys(b ?? "")));
   const uses = (Object.keys(CONTRACT_GAP_PLACEHOLDERS) as (keyof typeof CONTRACT_GAP_PLACEHOLDERS)[]).filter(g => CONTRACT_GAP_PLACEHOLDERS[g].some(k => used.has(k)));
   ok(res, { ...official.duties, position, official, blocking, uses });
+});
+
+// Ліміт агенційної праці 18 з 36 місяців (#90): стан по клієнтах; з ?factoryId=&companyId=&from= — ще й до якого
+// дня вкладеться нова умова чи аннекс. Лише попередження: умову ліміт не блокує, графік — так (aptGuard).
+const APT_EDIT = ["workerDocs", "editData", "workerLifecycle"] as const;
+router.get("/workers/:id/apt-limit", requireAnyCap(...APT_EDIT, "legalization"), async (req: AuthedRequest, res) => {
+  const workerId = Number(req.params.id);
+  if (!Number.isInteger(workerId) || workerId <= 0) return fail(res, 400, "Невірний id");
+  const { loadAptLimits, aptForContract, aptFactoriesOf } = await import("../services/aptLimit");
+  const num = (v: unknown) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
+  const factoryId = num(req.query.factoryId);
+  if (factoryId) return ok(res, { contract: await aptForContract(workerId, factoryId, num(req.query.companyId), isRealDate(req.query.from) ? req.query.from : null) });
+  const clients = (await loadAptLimits([workerId])).get(workerId) ?? [];
+  const shown = new Set(clients.flatMap(c => c.factories.map(f => f.id)));
+  const canEdit = !isReadOnly(req.admin!.role, req.admin!.caps) && APT_EDIT.some(c => hasCap(req.admin!.role, req.admin!.caps, c));
+  // вписати стаж скоуп-адмін може лише по фабриці свого доступу
+  ok(res, { clients, addable: (await aptFactoriesOf(workerId)).filter(f => !shown.has(f.id) && factoryInScope(req.admin!.scope, f.id)), canEdit });
+});
+router.put("/workers/:id/apt-since", requireAnyCap(...APT_EDIT), async (req: AuthedRequest, res) => {
+  const workerId = Number(req.params.id), factoryId = Number(req.body?.factoryId), since = req.body?.since ?? null;
+  if (!Number.isInteger(factoryId) || factoryId <= 0) return fail(res, 400, "Вкажіть фабрику");
+  if (!factoryInScope(req.admin!.scope, factoryId)) return fail(res, 403, "Фабрика поза вашим доступом");
+  const { warsawToday } = await import("../services/taskUtils");
+  if (since !== null && (!isRealDate(since) || since < "2000-01-01" || since > warsawToday())) return fail(res, 400, "Дата «працює з» — справжня й не в майбутньому");
+  const [w] = await db.select({ id: workersTable.id }).from(workersTable).where(eq(workersTable.id, workerId));
+  const [f] = await db.select({ id: factoriesTable.id }).from(factoriesTable).where(eq(factoriesTable.id, factoryId));
+  if (!w || !f) return fail(res, 404, "Працівника або фабрику не знайдено");
+  const { setClientSince } = await import("../services/aptLimit");
+  await setClientSince(workerId, factoryId, since, req.admin!.adminId);
+  ok(res, { ok: true });
 });
 
 // Превʼю ставки {%Wynagrodzenie%} для модалки генерації (15.10.2026): та сама черга, що й у

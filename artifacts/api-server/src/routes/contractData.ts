@@ -107,6 +107,7 @@ router.get("/contract-data", async (req: AuthedRequest, res) => {
       id: f.id, name: f.name, city: f.city, isOffice: f.isOffice, address: f.address,
       companyId: f.companyId, companyName: co?.name ?? null, kind: co ? companyKindOf(co) : null, multiFirm: f.multiFirm,
       legalName: f.legalName, contractWorkplace: f.contractWorkplace, contractDuties: f.contractDuties, contractDutiesI18n: cleanDutiesI18n(f.contractDutiesI18n),
+      cooperationForm: f.cooperationForm ?? null, // форма співпраці для ліміту 18 з 36 місяців (#90): null — за фірмою (KRAZ)
       uaStanowisko: f.uaStanowisko, uaKzisCode: f.uaKzisCode, // для людини без посади на фабриці: Stanowisko й KZiS powiadomienia
       // NIP клієнта видно й можна виправити тут (рішення власника 15.12.2026: «щоб показувався і можна було міняти
       // в випадку помилки»). Це той самий factories.client_nip, за яким звіряються фактури клієнта, — зміну пишемо в лог
@@ -129,7 +130,7 @@ router.get("/contract-data", async (req: AuthedRequest, res) => {
   });
 });
 
-const FACTORY_FIELDS = new Set(["legalName", "contractWorkplace", "contractDuties", "contractDutiesI18n", "contractRateBrutto", "uaStanowisko", "uaKzisCode", "clientNip"]);
+const FACTORY_FIELDS = new Set(["legalName", "contractWorkplace", "contractDuties", "contractDutiesI18n", "contractRateBrutto", "uaStanowisko", "uaKzisCode", "clientNip", "cooperationForm"]);
 router.patch("/contract-data/factories/:id", async (req: AuthedRequest, res) => {
   const id = idOf(req.params.id); if (!id) return fail(res, 400, "Невірний id");
   const b = req.body ?? {};
@@ -147,6 +148,10 @@ router.patch("/contract-data/factories/:id", async (req: AuthedRequest, res) => 
     if (rawNip && (!digits || !cleanNip(digits))) return fail(res, 400, "NIP клієнта — 10 цифр з правильною контрольною сумою; перевірте номер", { code: "badNip" });
     const from = (cur.nip ?? "").replace(/\D/g, "") || null, to = digits || null;
     if (from !== to) { patch.clientNip = to; nipChange = { from, to }; }
+  }
+  if (b.cooperationForm !== undefined) {
+    if (b.cooperationForm !== null && b.cooperationForm !== "apt" && b.cooperationForm !== "outsourcing") return fail(res, 400, "Форма співпраці: apt, outsourcing або порожньо (за фірмою)");
+    patch.cooperationForm = b.cooperationForm;
   }
   if (b.legalName !== undefined) patch.legalName = txt(b.legalName, 300);
   if (b.contractWorkplace !== undefined) patch.contractWorkplace = txt(b.contractWorkplace, 500);

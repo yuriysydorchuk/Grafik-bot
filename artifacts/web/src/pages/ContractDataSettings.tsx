@@ -8,7 +8,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Languages, Search } from "lucide-react";
 import { toast } from "sonner";
 import { get, patch, post, put } from "../lib/api";
-import { Button, Input, Label, Card, Spinner, Empty, Badge, Textarea } from "../components/ui";
+import { Button, Input, Label, Card, Spinner, Empty, Badge, Textarea, Select } from "../components/ui";
 import { KzisInput } from "../components/KzisInput";
 import { SearchBox, matchesQuery } from "../components/SearchBox";
 import { useT } from "../lib/i18n";
@@ -23,7 +23,7 @@ type CdPosition = { positionId: number; name: string | null; color: string | nul
 type CdFactory = {
   id: number; name: string; city: string | null; isOffice: boolean; address: string | null; companyId: number | null; companyName: string | null;
   kind: "agency" | "outsourcing" | null; multiFirm: boolean; legalName: string | null; contractWorkplace: string | null; contractDuties: string | null;
-  contractDutiesI18n: DutiesI18n | null; uaStanowisko: string | null; uaKzisCode: string | null; clientNip: string | null; hasClientNip: boolean; template: { id: number; title: string } | null; needs: GapKey[]; workers: number;
+  contractDutiesI18n: DutiesI18n | null; uaStanowisko: string | null; uaKzisCode: string | null; cooperationForm: "apt" | "outsourcing" | null; clientNip: string | null; hasClientNip: boolean; template: { id: number; title: string } | null; needs: GapKey[]; workers: number;
   contractRateBrutto?: number | null; positions: CdPosition[];
 };
 // Як сервер збереже поле: текст без країв, ставка числом («31,50» → «31.5»). Після збереження поле форми
@@ -241,7 +241,7 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
   const canRates = data.canRates;
   const rateStr = (n: number | null | undefined) => (n == null ? "" : String(n));
   const nipDigits = (s: string) => s.replace(/\D/g, "");
-  const orig = { legalName: f.legalName ?? "", contractWorkplace: f.contractWorkplace ?? "", contractDuties: f.contractDuties ?? "", contractRateBrutto: rateStr(f.contractRateBrutto), clientNip: nipDigits(f.clientNip ?? "") };
+  const orig = { legalName: f.legalName ?? "", contractWorkplace: f.contractWorkplace ?? "", contractDuties: f.contractDuties ?? "", contractRateBrutto: rateStr(f.contractRateBrutto), clientNip: nipDigits(f.clientNip ?? ""), cooperationForm: f.cooperationForm ?? "" };
   const [v, setV] = useState(orig);
   const nip = v.clientNip;
   const [registry, setRegistry] = useState<{ name: string; address: string | null } | null>(null);
@@ -258,10 +258,11 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
       if (v.contractDuties !== orig.contractDuties) body.contractDuties = v.contractDuties;
       if (canRates && v.contractRateBrutto !== orig.contractRateBrutto) body.contractRateBrutto = rate;
       if (nipDigits(v.clientNip) !== orig.clientNip) body.clientNip = nipDigits(v.clientNip);
+      if (v.cooperationForm !== orig.cooperationForm) body.cooperationForm = v.cooperationForm || null;
       return patch(`/contract-data/factories/${f.id}`, body);
     },
     onSuccess: () => {
-      setV(c => ({ legalName: normText(c.legalName), contractWorkplace: normText(c.contractWorkplace), contractDuties: normText(c.contractDuties), contractRateBrutto: normRate(c.contractRateBrutto), clientNip: nipDigits(c.clientNip) }));
+      setV(c => ({ legalName: normText(c.legalName), contractWorkplace: normText(c.contractWorkplace), contractDuties: normText(c.contractDuties), contractRateBrutto: normRate(c.contractRateBrutto), clientNip: nipDigits(c.clientNip), cooperationForm: c.cooperationForm }));
       refresh(); toast.success(t("Збережено"));
     },
     onError: (e: any) => toast.error(e.message),
@@ -285,6 +286,20 @@ function FactoryContractForm({ f, data }: { f: CdFactory; data: CdData }) {
         {f.kind === "agency" ? t("Фірма — агенція праці тимчасової: документи називають клієнта (pracodawca użytkownik).")
           : f.kind === "outsourcing" ? t("Фірма працює як аутсорсинг: в умові — місце й обовʼязки, клієнт не називається.") : ""}
       </p>
+      {!f.isOffice && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500">{t("Форма співпраці")}</span>
+          <Select value={v.cooperationForm} onChange={e => setV({ ...v, cooperationForm: e.target.value as typeof v.cooperationForm })} className="w-64 text-xs">
+            <option value="">{t("За фірмою")}{f.kind ? ` (${f.kind === "agency" ? "APT" : "outsourcing"})` : ""}</option>
+            <option value="apt">{t("Агенційна праця (APT)")}</option>
+            <option value="outsourcing">{t("Аутсорсинг")}</option>
+          </Select>
+          <span className="text-xs text-slate-400">{t("Від цього залежить ліміт 18 місяців з 36: аутсорсинг у нього не рахується. Текст умови не міняється.")}</span>
+          {nipDigits(nip).length !== 10 && (v.cooperationForm ? v.cooperationForm === "apt" : f.kind === "agency") && (
+            <span className="basis-full text-xs text-amber-700">{t("Без NIP клієнта ліміт рахується лише по цій фабриці. Якщо в клієнта їх кілька — впишіть той самий NIP у кожній.")}</span>
+          )}
+        </div>
+      )}
       <div className="grid gap-3 md:grid-cols-2">
         <div>
           <Label>{t("Офіційна назва клієнта (Nazwa Klienta)")}{!clientNeeded && <span className="ml-1 font-normal text-slate-400">· {t("необовʼязково")}</span>}</Label>

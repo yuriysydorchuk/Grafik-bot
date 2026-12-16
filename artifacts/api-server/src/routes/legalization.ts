@@ -24,6 +24,7 @@ import { logger } from "../lib/logger";
 import { applyNotificationHours, notifyFactoryOfDocument, revokeNotificationHours } from "../services/notifyHours";
 import { workerInScopeSql } from "../lib/scope";
 import { loadWorkNow, WORKING_NOW_DAYS } from "../services/workingNow";
+import { loadAptLimits } from "../services/aptLimit";
 
 const router: IRouter = Router();
 router.use(authRequired);
@@ -324,7 +325,11 @@ router.get("/legalization", LG, async (req: AuthedRequest, res) => {
   const today = warsawToday();
   // #89: активний профіль ≠ працює зараз — сторінка типово показує лише тих, хто працює (services/workingNow.ts)
   const work = await loadWorkNow(rows.map(r => r.id), today);
-  const withWork = rows.map(r => ({ ...r, work: work.get(r.id) ?? null }));
+  // #90: ліміт агенційної праці 18 з 36 місяців — чип на «Умови й документи» (найгірший клієнт людини)
+  const apt = await loadAptLimits(rows.map(r => r.id), today);
+  const aptOf = (id: number) => (apt.get(id) ?? []).filter(c => c.level !== "ok" || c.contractExceeds)
+    .sort((a, b) => (a.blockedFrom ?? "9").localeCompare(b.blockedFrom ?? "9"))[0] ?? null;
+  const withWork = rows.map(r => ({ ...r, work: work.get(r.id) ?? null, aptLimit: aptOf(r.id) }));
   const summary = { total: rows.length, legal: 0, pending: 0, expiring: 0, illegal: 0, unknown: 0, notComputed: 0, review: 0, pendingDocs: 0 };
   for (const r of rows) {
     if (!r.legality) { summary.notComputed++; continue; }

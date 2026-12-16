@@ -30,15 +30,19 @@ const contractIssue = (r: LegalizationRow): string | null => {
   const lg = r.legality;
   if (!lg) return null;
   if (lg.contract !== "legal") return axisStatusLabel("contract", lg);
-  return lg.requiredMissing.length ? MISSING_DOCS : null;
+  return lg.requiredMissing.length ? MISSING_DOCS : r.aptLimit ? APT_LIMIT : null;
 };
+// #90: ліміт агенційної праці 18 з 36 місяців близько / вичерпано / умова довша за нього — поряд з іншою причиною теж
+const APT_LIMIT = "Ліміт APT (18 міс.)";
+const hasIssue = (r: LegalizationRow, k: string) => contractIssue(r) === k || (k === APT_LIMIT && !!r.aptLimit);
 // статус рядка в поточній вкладці: «Перебування і праця» — без осі «умова»
 const rowStatus = (r: LegalizationRow, view: View): LegalityStatus | null => {
   const lg = r.legality;
   if (!lg) return null;
   return view === "legal" ? stayWorkStatus(lg) : lg.contract !== "legal" ? lg.contract : "unknown";
 };
-const OWN_LABEL = new Set([MISSING_DOCS, "Без фабрики", "Чекає підпису фірми"]); // решта причин — про умову: чип «Умова: відсутня»
+const OWN_LABEL = new Set([MISSING_DOCS, APT_LIMIT, "Без фабрики", "Чекає підпису фірми"]); // решта причин — про умову: чип «Умова: відсутня»
+const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
 const fmtDay = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
 const NOT_COMPUTED_BADGE = "bg-slate-100 text-slate-500 ring-slate-200";
 
@@ -79,7 +83,7 @@ export default function Legalization() {
 
   const allRows = data?.rows ?? [];
   // рядки вкладки: «Умови й документи» — лише ті, де є що виправляти; далі — «працює зараз»
-  const inView = useMemo(() => (view === "legal" ? allRows : allRows.filter(r => contractIssue(r))), [allRows, view]);
+  const inView = useMemo(() => (view === "legal" ? allRows : allRows.filter(r => contractIssue(r) || r.aptLimit)), [allRows, view]);
   const idleHidden = useMemo(() => inView.filter(r => !r.work?.now).length, [inView]);
   const rows = useMemo(() => (workingOnly ? inView.filter(r => r.work?.now) : inView), [inView, workingOnly]);
   // чипи рахуються з того, що на екрані (вкладка + «працює зараз»), а не з усіх активних
@@ -87,7 +91,8 @@ export default function Legalization() {
     const byStatus: Record<string, number> = {}; let notComputed = 0, review = 0, pendingDocs = 0;
     for (const r of rows) {
       if (!r.legality) notComputed++;
-      else { const k = view === "legal" ? stayWorkStatus(r.legality) : contractIssue(r)!; byStatus[k] = (byStatus[k] ?? 0) + 1; }
+      else { const k = view === "legal" ? stayWorkStatus(r.legality) : contractIssue(r); if (k) byStatus[k] = (byStatus[k] ?? 0) + 1; }
+      if (view === "contracts" && r.aptLimit && (!r.legality || contractIssue(r) !== APT_LIMIT)) byStatus[APT_LIMIT] = (byStatus[APT_LIMIT] ?? 0) + 1; // людина з двома причинами — в обох чипах
       if (r.legality?.reviewRequired || r.pendingDocs > 0) review++;
       pendingDocs += r.pendingDocs;
     }
@@ -112,7 +117,7 @@ export default function Legalization() {
       if (company && String(r.companyId ?? "") !== company) return false;
       if (status) {
         if (status === "notComputed") { if (r.legality) return false; }
-        else if (view === "legal" ? rowStatus(r, view) !== status : contractIssue(r) !== status) return false;
+        else if (view === "legal" ? rowStatus(r, view) !== status : !hasIssue(r, status)) return false;
       }
       if (soon) { const d = daysUntil(r.legality?.nextExpiryAt); if (d === null || d > ld.warn) return false; }
       // «потребують перевірки» = або движок питає підтвердження, або є аплоуд з бота, що
@@ -282,6 +287,12 @@ function RowGroup({ r, view, open, onToggle, t }: { r: LegalizationRow; view: Vi
           <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${st ? LEGALITY_BADGE[st] : NOT_COMPUTED_BADGE}`}>
             {st ? t(stLabel) : t("не рахувалось")}
           </span>
+          {view === "contracts" && r.aptLimit && (
+            <div className={`mt-0.5 whitespace-nowrap text-xs ${r.aptLimit.level === "over" || r.aptLimit.contractExceeds ? "text-rose-600" : "text-amber-700"}`} title={r.aptLimit.clientName}>
+              {r.aptLimit.level === "over" ? t("ліміт 18 міс. вичерпано") : t("ліміт 18 міс. вичерпається {d}", { d: r.aptLimit.blockedFrom ? dmy(r.aptLimit.blockedFrom) : "—" })}
+              {r.aptLimit.contractExceeds && r.aptLimit.contractTo ? ` · ${t("умова до {d}", { d: dmy(r.aptLimit.contractTo) })}` : ""}
+            </div>
+          )}
         </td>
         <td className="px-3 py-2">
           {lg?.nextExpiryAt ? (

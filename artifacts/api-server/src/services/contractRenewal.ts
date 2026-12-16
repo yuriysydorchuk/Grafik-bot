@@ -18,6 +18,7 @@ import {
 import { createContractAnnex } from "./contractEndDocs";
 import { contractPositionChoice } from "./workerPositions";
 import { loadWorkNow } from "./workingNow";
+import { loadAptLimits } from "./aptLimit";
 import { logger } from "../lib/logger";
 
 export type RenewalAction = "annex" | "companySignThenAnnex" | "newContract" | "waitSignature";
@@ -36,6 +37,8 @@ export type RenewalRow = {
   /** нова умова (скан) вимагає підтвердженої анкети: false — не підтверджена (продовження відмовить, спершу задача
    *  офісу «підтвердити анкети»); null — для аннексу анкета не потрібна */
   questionnaireOk: boolean | null;
+  /** ліміт агенційної праці 18 з 36 місяців (#90): з якого дня в цього клієнта працювати вже не можна; null — ліміту нема */
+  aptBlockedFrom: string | null;
 };
 
 const DEAD = ["declined", "cancelled", "superseded", "expired"];
@@ -81,6 +84,7 @@ export async function loadRenewalCandidates(endBy: string, today = warsawToday()
   const qs = await db.select({ workerId: workerQuestionnairesTable.workerId, status: workerQuestionnairesTable.status }).from(workerQuestionnairesTable)
     .where(inArray(workerQuestionnairesTable.workerId, [...new Set(rows.map(r => r.workerId))]));
   const verified = new Set(qs.filter(q => q.status === "verified").map(q => q.workerId));
+  const apt = await loadAptLimits(rows.map(r => r.workerId), today);
   const out: RenewalRow[] = [];
   for (const r of rows) {
     if (eventIds.has(r.id)) continue;
@@ -102,6 +106,7 @@ export async function loadRenewalCandidates(endBy: string, today = warsawToday()
       currentRate: parseRate(data["Wynagrodzenie"]) ?? (r.rateCol != null && Number(r.rateCol) > 0 ? Number(r.rateCol) : null), action,
       renewal: doc ? { id: doc.id, kind: doc.ext ? "annex" : "newContract", status: doc.status } : null,
       laterContractId: lt?.id ?? null, siblingOf: null, questionnaireOk: action === "newContract" ? verified.has(r.workerId) : null,
+      aptBlockedFrom: apt.get(r.workerId)?.find(c => c.factories.some(f => f.id === r.factoryId))?.blockedFrom ?? null,
     });
   }
   // одна умова на людину × фабрику × дату кінця: інакше скан і згенерована з тим самим строком дали б і нову
