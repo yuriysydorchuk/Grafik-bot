@@ -334,7 +334,9 @@ router.post("/workers/:id/contracts", WD, async (req, res) => {
     const changesPosition = posId != null && (posId !== choice.positionId || choice.needsChoice);
     if (changesPosition) {
       const admin = (req as AuthedRequest).admin!;
-      if (!["editData", "workerProfile"].some(c => hasCap(admin.role, admin.caps, c as any))) return fail(res, 403, "Посаду людини міняє роль із правом редагувати профіль");
+      // посаду в умові обирає той, хто генерує умову (workerDocs — гейт маршруту; офіс-менеджер без права на профіль,
+      // рішення власника 16.12.2026): зберігається людині на фабриці умови, а фабрика скоуп-адміна — лише своя
+      if (!["editData", "workerProfile", "workerDocs"].some(c => hasCap(admin.role, admin.caps, c as any))) return fail(res, 403, "Посаду людини міняє роль із правом редагувати профіль або документи");
       if (!(await db.select({ id: positionsTable.id }).from(positionsTable).where(eq(positionsTable.id, posId))).length) return fail(res, 404, "Посаду не знайдено");
     } else if (posId == null && choice.needsChoice && !keepProfilePosition) {
       return res.status(400).json({ error: "Оберіть посаду людини на фабриці умови — зараз підставилась би посада з іншої фабрики", code: "positionRequired" });

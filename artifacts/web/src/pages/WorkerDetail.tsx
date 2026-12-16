@@ -2465,7 +2465,8 @@ function GenerateDocumentsModal({ workerId, defaultFactoryId, defaultCompanyId, 
   // посада з іншої фабрики (#80): питаємо лише коли йде умова фабрики
   const needsPosition = !isStandard && checkedFactory.size > 0 && !!duties?.position?.needsChoice;
   const meGen = useMe();
-  const canSetPosition = can(meGen, "editData") || can(meGen, "workerProfile"); // зберегти посаду фабрики — як у PUT factory-position
+  // посаду в умові обирає той, хто генерує (16.12.2026: офіс-менеджер має workerDocs, але не workerProfile) — сервер пускає так само
+  const canSetPosition = can(meGen, "editData") || can(meGen, "workerProfile") || can(meGen, "workerDocs");
   const posValue = posChoice.factoryId === factoryId ? posChoice.value : "";
   const targetFactory = factories.find(f => String(f.id) === factoryId);
   const effPosId = duties?.position?.positionId ?? null; // посада, що діє на фабриці зараз (своя → профільна)

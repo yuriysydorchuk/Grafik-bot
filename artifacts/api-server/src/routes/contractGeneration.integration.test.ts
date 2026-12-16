@@ -228,6 +228,14 @@ test("генерація: Data zawarcia ≤ початку праці (впис�
   assert.equal(chosen.body.data["Stanowisko"], "Magazynier"); assert.equal(chosen.body.data["Czynności"], "prace magazynowe");
   const afterPick = await request(app).get(`/api/workers/${workerId}/contract-duties?factoryId=${factoryId}`).set("Cookie", owner);
   assert.deepEqual(afterPick.body.position, { positionId: mag!.id, source: "factory", needsChoice: false }, "посада збережена людині на цій фабриці");
+  // офіс-менеджер: генерує умови (workerDocs), права на профіль нема — посаду в умові обирає так само (16.12.2026)
+  await seedRole("office_manager", ["viewWorkers", "workerDocs"], ["/workers"], []);
+  const om = (await seedAdmin({ role: "office_manager", name: "Olena" })).cookie;
+  const [pak] = await db.insert(positionsTable).values({ name: "Pakowacz" }).returning({ id: positionsTable.id });
+  await db.insert(factoryPositionsTable).values({ factoryId, positionId: pak!.id, contractDuties: "pakowanie towaru" });
+  const byOm = await request(app).post(`/api/workers/${workerId}/contracts`).set("Cookie", om).set(H).send({ factoryId, dateFrom: "2099-01-01", positionId: pak!.id });
+  assert.equal(byOm.status, 200, JSON.stringify(byOm.body));
+  assert.equal(byOm.body.data["Stanowisko"], "Pakowacz");
 });
 
 // Дані для умови окремо від внутрішніх назв (#88, 15.12.2026): назва фабрики й посади в сводній — внутрішні
