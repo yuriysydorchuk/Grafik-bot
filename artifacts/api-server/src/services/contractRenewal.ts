@@ -187,36 +187,56 @@ export async function renewContract(contractId: number, p: RenewalParams, adminI
 
 // ── Фоновий прогін: ~5 с на документ (рендер PDF), 200 умов не вкладуться в HTTP-запит. Один прогін на процес. ──
 export type RenewalJob = { id: string; startedAt: string; adminId: number | null; total: number; done: number; results: RenewalResult[]; finishedAt: string | null };
+// Іде одночасно один прогін (замок від гонки двох запусків на ту саму умову), але останній прогін пам'ятається
+// по кожному адміну: чужий запуск не затирає результатів і лінків попереднього.
 let job: RenewalJob | null = null;
+const lastByAdmin = new Map<number | null, RenewalJob>();
+// фабрика кожної умови прогону (уся черга, не лише готові) — щоб скоуп-адмін бачив лічильники й результати (і лінки
+// на підпис) лише своїх фабрик; поза JSON прогону
+const jobFactories = new WeakMap<RenewalJob, Map<number, number | null>>();
 export function renewalJob(): RenewalJob | null { return job; }
-export function startRenewalJob(contractIds: number[], p: RenewalParams, adminId: number | null): RenewalJob {
+export async function startRenewalJob(contractIds: number[], p: RenewalParams, adminId: number | null): Promise<RenewalJob> {
   if (job && !job.finishedAt) throw new Error("Продовження вже йде — дочекайтесь кінця");
   const ids = [...new Set(contractIds)];
+  const fac = new Map((await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId }).from(contractsTable)
+    .where(inArray(contractsTable.id, ids))).map(c => [c.id, c.factoryId]));
+  for (const id of ids) if (!fac.has(id)) fac.set(id, null); // неіснуюча умова — без фабрики: скоуп-адміну не видна
+  if (job && !job.finishedAt) throw new Error("Продовження вже йде — дочекайтесь кінця"); // інший запуск, поки читали фабрики
   const cur: RenewalJob = { id: `${Date.now()}`, startedAt: new Date().toISOString(), adminId, total: ids.length, done: 0, results: [], finishedAt: null };
-  job = cur;
+  job = cur; jobFactories.set(cur, fac); lastByAdmin.set(adminId, cur);
   void (async () => {
-    // фабрика кожної умови — щоб скоуп-адмін бачив у стані прогону лише результати (і лінки) своїх фабрик
-    const fac = new Map((await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId }).from(contractsTable)
-      .where(inArray(contractsTable.id, ids))).map(c => [c.id, c.factoryId]));
-    for (const id of ids) {
-      let res: RenewalResult;
-      try { res = await renewContract(id, p, adminId); }
-      catch (e) { res = { contractId: id, ok: false, error: String((e as Error)?.message ?? e).slice(0, 300) }; logger.warn({ err: String(e), contractId: id }, "renewal failed"); }
-      cur.results.push({ ...res, factoryId: fac.get(id) ?? null }); cur.done++;
+    try {
+      for (const id of ids) {
+        let res: RenewalResult;
+        try { res = await renewContract(id, p, adminId); }
+        catch (e) { res = { contractId: id, ok: false, error: String((e as Error)?.message ?? e).slice(0, 300) }; logger.warn({ err: String(e), contractId: id }, "renewal failed"); }
+        cur.results.push({ ...res, factoryId: fac.get(id) ?? null }); cur.done++;
+      }
+    } catch (e) {
+      logger.error({ err: String(e) }, "renewal job crashed"); // не лишати прогін «вічно йде»: наступний запуск мусить бути можливий
+    } finally {
+      cur.finishedAt = new Date().toISOString();
+      logger.info({ total: cur.total, ok: cur.results.filter(r => r.ok).length, adminId }, "renewal job finished");
     }
-    cur.finishedAt = new Date().toISOString();
-    logger.info({ total: cur.total, ok: cur.results.filter(r => r.ok).length, adminId }, "renewal job finished");
   })();
   return cur;
 }
 
-/** Стан прогону для конкретного адміна: скоуп-адмін бачить лише результати умов своїх фабрик (лінки на підпис —
- *  персональні), лічильники — за видимими. */
-export function renewalJobFor(seeFactory: (factoryId: number | null | undefined) => boolean): RenewalJob | null {
-  if (!job) return null;
-  const results = job.results.filter(r => seeFactory(r.factoryId));
-  if (results.length === job.results.length) return job;
-  return { ...job, results, done: results.length, total: job.total - (job.results.length - results.length) };
+/** Стан прогону для конкретного адміна: скоуп-адмін бачить лише умови своїх фабрик — і в результатах (лінки на
+ *  підпис персональні), і в лічильниках (уся черга прогону, не лише готові). */
+export function renewalJobFor(adminId: number | null, seeFactory: (factoryId: number | null | undefined) => boolean): RenewalJob | null {
+  const view = (cur: RenewalJob | null | undefined): RenewalJob | null => {
+    if (!cur) return null;
+    const fac = jobFactories.get(cur) ?? new Map<number, number | null>();
+    const mine = [...fac.entries()].filter(([, f]) => seeFactory(f)).map(([id]) => id);
+    if (mine.length === fac.size && cur.results.every(r => seeFactory(r.factoryId))) return cur;
+    if (!mine.length) return null; // чужий прогін: ні лічильників, ні результатів
+    const results = cur.results.filter(r => seeFactory(r.factoryId));
+    return { ...cur, results, done: results.length, total: mine.length };
+  };
+  // той, що йде зараз (якщо зачіпає мої фабрики), інакше — мій останній, інакше — останній чужий по моїх фабриках
+  // (Антон запустив усіх разом — офіс-менеджер бачить результат і лінки своїх людей)
+  return (job && !job.finishedAt ? view(job) : null) ?? view(lastByAdmin.get(adminId)) ?? view(job);
 }
 
 /** Задача офісу «підтвердити анкети» (рішення власника 16.12.2026): скани з непідтвердженою анкетою кампанія не

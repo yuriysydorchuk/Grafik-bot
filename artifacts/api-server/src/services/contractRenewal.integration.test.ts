@@ -213,4 +213,16 @@ test("кампанія зі скоупом: лише фабрики свого �
   // кампанія не продовжує скан без підтвердженої анкети (без задачі — відмова з кодом)
   const r = await renewContract(cPoz.id, P, null);
   assert.equal(r.code, "questionnaire");
+
+  // спільний прогін головного по обох фабриках: скоуп-адмін бачить лише свою умову — і в лічильниках, і в результатах
+  const started = await request(app).post("/api/contract-renewal/run").set("Cookie", main.cookie).set(H)
+    .send({ contractIds: [cPoz.id, cLdz.id], dateTo: NEW_END, rate: 32.3, rateFrom: RATE_FROM });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  for (let i = 0; i < 100 && !(await request(app).get("/api/contract-renewal/job").set("Cookie", main.cookie)).body?.finishedAt; i++) await new Promise(r => setTimeout(r, 100));
+  const mineJob = (await request(app).get("/api/contract-renewal/job").set("Cookie", om.cookie)).body;
+  assert.equal(mineJob.total, 1);
+  assert.deepEqual(mineJob.results.map((x: any) => x.contractId), [cPoz.id]);
+  const allJob = (await request(app).get("/api/contract-renewal/job").set("Cookie", main.cookie)).body;
+  assert.equal(allJob.total, 2);
+  assert.ok(allJob.finishedAt);
 });

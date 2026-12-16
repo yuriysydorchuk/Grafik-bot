@@ -700,21 +700,21 @@ router.get("/contract-renewal", WD, async (req: AuthedRequest, res) => {
   const endBy = ISO_DATE(req.query.endBy) ?? renewalDefaults().endBy;
   const sees = renewalSees(req);
   ok(res, {
-    endBy, defaults: renewalDefaults(endBy), rows: (await loadRenewalCandidates(endBy)).filter(r => sees(r.factoryId)), job: renewalJobFor(sees),
+    endBy, defaults: renewalDefaults(endBy), rows: (await loadRenewalCandidates(endBy)).filter(r => sees(r.factoryId)), job: renewalJobFor(req.admin?.adminId ?? null, sees),
     admins: (await officeAdmins()).map(a => ({ id: a.id, name: a.name })), // кому дати задачу «підтвердити анкети»
   });
 });
 router.get("/contract-renewal/job", WD, async (req: AuthedRequest, res) => {
   const { renewalJobFor } = await import("../services/contractRenewal");
-  ok(res, renewalJobFor(renewalSees(req)));
+  ok(res, renewalJobFor(req.admin?.adminId ?? null, renewalSees(req)));
 });
 /** id умов з тіла; скоуп-адміну — лише умови фабрик його доступу (інакше null → 403). */
 async function renewalIds(req: AuthedRequest): Promise<number[] | null> {
   const b = req.body ?? {};
-  const ids: number[] = Array.isArray(b.contractIds) ? b.contractIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0) : [];
-  if (!req.admin?.scope || !ids.length) return ids;
+  const ids: number[] = Array.isArray(b.contractIds) ? [...new Set<number>(b.contractIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))] : [];
+  if (!req.admin?.scope || !ids.length || ids.length > 1000) return ids; // понад 1000 — хендлер відповідає 400, базу не читаємо
   const rows = await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId }).from(contractsTable).where(inArray(contractsTable.id, ids));
-  return rows.length === new Set(ids).size && rows.every(r => factoryInScope(req.admin?.scope, r.factoryId)) ? ids : null;
+  return rows.length === ids.length && rows.every(r => factoryInScope(req.admin?.scope, r.factoryId)) ? ids : null;
 }
 router.post("/contract-renewal/questionnaire-task", WD, async (req: AuthedRequest, res) => {
   const ids = await renewalIds(req);
@@ -743,7 +743,7 @@ router.post("/contract-renewal/run", WD, async (req: AuthedRequest, res) => {
   if (!Number.isFinite(rate) || rate < 10 || rate > 200) return fail(res, 400, "Ставка: число брутто за годину");
   try {
     const { startRenewalJob } = await import("../services/contractRenewal");
-    ok(res, startRenewalJob(ids, { dateTo, rate: Math.round(rate * 100) / 100, rateFrom }, req.admin?.adminId ?? null));
+    ok(res, await startRenewalJob(ids, { dateTo, rate: Math.round(rate * 100) / 100, rateFrom }, req.admin?.adminId ?? null));
   } catch (e: any) { fail(res, 409, e?.message ?? "Не вдалося запустити"); }
 });
 
