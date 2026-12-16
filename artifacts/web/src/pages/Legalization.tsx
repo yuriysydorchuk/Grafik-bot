@@ -4,7 +4,6 @@
 // #89 (15.12.2026): дві вкладки — «Перебування і праця» (статус без осі «умова») та «Умови й документи»
 // (умови нема / закінчилась / не підписана, бракує обовʼязкових документів); типово — лише ті, хто
 // працює зараз (r.work.now: слід роботи за 20 днів, зміна в графіку наперед або новий найм).
-// #91 (15.12.2026): третя вкладка «Продовження умов» (?view=renewal, cap workerDocs, без скоупу) — components/ContractRenewal.tsx.
 import { Fragment, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -21,13 +20,10 @@ import {
 import { NatFlag } from "../lib/nationality";
 import { LEGAL_LABEL, type LegalStatus } from "../lib/legalStatus";
 import { useLeadDays, expiryTone, expiryTextCls } from "../lib/leadDays";
-import { useMe } from "../lib/hooks";
-import { can } from "../lib/roles";
-import ContractRenewal from "../components/ContractRenewal";
 const TASK_STATUS_SHORT: Record<string, string> = { open: "нова", in_progress: "в роботі", review: "на перевірці" };
 
 type SortKey = "expiry" | "name" | "status";
-type View = "legal" | "contracts" | "renewal";
+type View = "legal" | "contracts";
 const MISSING_DOCS = "Бракує документів";
 // вкладка «Умови й документи»: що саме не так — причина осі «умова», а коли умова в порядку — брак документів
 const contractIssue = (r: LegalizationRow): string | null => {
@@ -50,7 +46,7 @@ const NOT_COMPUTED_BADGE = "bg-slate-100 text-slate-500 ring-slate-200";
 // ?soon=1 (строк ≤30 днів), ?review=1 (потребують перевірки).
 function initialFilters() {
   const p = new URLSearchParams(window.location.search);
-  return { status: p.get("status") ?? "", soon: p.get("soon") === "1", review: p.get("review") === "1", view: (p.get("view") === "contracts" || p.get("view") === "renewal" ? p.get("view") : "legal") as View, q: p.get("q") ?? "", all: p.get("all") === "1" || !!p.get("q") };
+  return { status: p.get("status") ?? "", soon: p.get("soon") === "1", review: p.get("review") === "1", view: (p.get("view") === "contracts" ? "contracts" : "legal") as View, q: p.get("q") ?? "", all: p.get("all") === "1" || !!p.get("q") };
 }
 
 export default function Legalization() {
@@ -58,9 +54,6 @@ export default function Legalization() {
   const qc = useQueryClient();
   const ld = useLeadDays(); // жовта/червона зона з правила «Строки та нагадування»
   const init = useMemo(initialFilters, []);
-  const me = useMe();
-  // продовження умов — роути під workerDocs і поза правилами скоупу (скоуп-адміну — 403)
-  const canRenew = !!me && can(me, "workerDocs") && !me.scope;
   const { data, isLoading } = useQuery<LegalizationDashboard>({ queryKey: ["legalization"], queryFn: () => get("/legalization") });
 
   const [q, setQ] = useState(init.q);
@@ -168,21 +161,19 @@ export default function Legalization() {
         <>
           <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
             <div className="flex w-fit gap-1 rounded-lg bg-slate-100 p-0.5 text-sm font-medium">
-              {([["legal", t("Перебування і праця")], ["contracts", t("Умови й документи")], ...(canRenew ? [["renewal", t("Продовження умов")]] as const : [])] as const).map(([k, label]) => (
+              {([["legal", t("Перебування і праця")], ["contracts", t("Умови й документи")]] as const).map(([k, label]) => (
                 <button key={k} onClick={() => switchView(k)}
                   className={`rounded-md px-3 py-1.5 ${view === k ? "bg-white text-slate-800 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}>
                   {label}
                 </button>
               ))}
             </div>
-            {view !== "renewal" && <label className="flex items-center gap-1.5 text-sm text-slate-600"
+            <label className="flex items-center gap-1.5 text-sm text-slate-600"
               title={t("Працює зараз: зміна, години фабрики або рапорт за останні {n} днів, зміна в графіку наперед або прийнятий за ці дні.", { n: data.workingDays })}>
               <input type="checkbox" checked={workingOnly} onChange={e => setWorkingOnly(e.target.checked)} /> {t("лише ті, хто працює зараз")}
               {idleHidden > 0 && <span className="text-xs text-slate-400">· {workingOnly ? t("приховано {n} без роботи за {d} днів", { n: idleHidden, d: data.workingDays }) : t("з них {n} без роботи за {d} днів", { n: idleHidden, d: data.workingDays })}</span>}
-            </label>}
+            </label>
           </div>
-
-          {view === "renewal" && canRenew ? <ContractRenewal /> : <>
 
           <div className="mb-4 flex flex-wrap gap-2">
             {view === "legal" ? LEGALITY_STATUSES.map(s => (
@@ -257,7 +248,6 @@ export default function Legalization() {
               </div>
             )}
           </Card>
-          </>}
         </>
       )}
     </div>

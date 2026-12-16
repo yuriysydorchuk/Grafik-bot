@@ -54,6 +54,7 @@ export const PAGE_LABEL: Record<string, string> = {
   "/contracts": "Документи й умови",
   "/document-templates": "Бібліотека шаблонів документів",
   "/legalization": "Легалізація",
+  "/contract-renewal": "Продовження умов",
   "/tasks": "Задачі",
   "/workers-calendar": "Календар працівників",
   "/signup-links": "Лінки реєстрації",

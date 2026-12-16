@@ -4995,6 +4995,13 @@ const EN: Record<string, string> = {
   "Спершу заповніть дані для умови цієї фабрики": "Fill in the contract data for this factory first",
   // Продовження умов (#91)
   "Продовження умов": "Contract renewal",
+  "Умови, що кінчаються до вибраної дати: аннекс до згенерованої умови, нова умова замість скана — на підпис одразу.": "Contracts ending by the chosen date: an annex to a generated contract, a new contract instead of a scan — sent for signature right away.",
+  "Задачу створено: підтвердити анкети ({n})": "Task created: verify questionnaires ({n})",
+  "Анкета не підтверджена: {n} — нову умову замість скана без неї не згенерувати.": "Questionnaire not verified: {n} — a new contract replacing a scan cannot be generated without it.",
+  "Кому дати задачу…": "Assign the task to…",
+  "Створити задачу «підтвердити анкети» на {n} людей?": "Create a \"verify questionnaires\" task for {n} people?",
+  "Задача: підтвердити анкети": "Task: verify questionnaires",
+  "анкета не підтверджена": "questionnaire not verified",
   "Умови, що кінчаються до": "Contracts ending by",
   "Новий кінець умови": "New contract end",
   "Ставка брутто/год": "Gross rate/hour",

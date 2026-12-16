@@ -33,6 +33,9 @@ export type RenewalRow = {
   /** у людини на цій фабриці кілька умов з тим самим кінцем (скан + згенерована, два скани) — продовжується
    *  лише одна (згенерована перед сканом, далі найпізніший початок), решта вказують на неї */
   siblingOf: number | null;
+  /** нова умова (скан) вимагає підтвердженої анкети: false — не підтверджена (продовження відмовить, спершу задача
+   *  офісу «підтвердити анкети»); null — для аннексу анкета не потрібна */
+  questionnaireOk: boolean | null;
 };
 
 const DEAD = ["declined", "cancelled", "superseded", "expired"];
@@ -75,6 +78,9 @@ export async function loadRenewalCandidates(endBy: string, today = warsawToday()
     .from(contractsTable).where(and(inArray(contractsTable.workerId, [...new Set(rows.map(r => r.workerId))]), notInArray(contractsTable.status, DEAD),
       sql`not (${contractsTable.data} ? ${DATA_SOURCE_CONTRACT}) and not (${contractsTable.data} ? ${DATA_EXTENDS_CONTRACT}) and not (${contractsTable.data} ? ${DATA_AUTO_FINALIZE})`));
   const work = await loadWorkNow(rows.map(r => r.workerId), today);
+  const qs = await db.select({ workerId: workerQuestionnairesTable.workerId, status: workerQuestionnairesTable.status }).from(workerQuestionnairesTable)
+    .where(inArray(workerQuestionnairesTable.workerId, [...new Set(rows.map(r => r.workerId))]));
+  const verified = new Set(qs.filter(q => q.status === "verified").map(q => q.workerId));
   const out: RenewalRow[] = [];
   for (const r of rows) {
     if (eventIds.has(r.id)) continue;
@@ -95,7 +101,7 @@ export async function loadRenewalCandidates(endBy: string, today = warsawToday()
       // ставка з тексту умови; не читається — з колонки (вписана вручну при генерації), щоб аннекс її не знизив
       currentRate: parseRate(data["Wynagrodzenie"]) ?? (r.rateCol != null && Number(r.rateCol) > 0 ? Number(r.rateCol) : null), action,
       renewal: doc ? { id: doc.id, kind: doc.ext ? "annex" : "newContract", status: doc.status } : null,
-      laterContractId: lt?.id ?? null, siblingOf: null,
+      laterContractId: lt?.id ?? null, siblingOf: null, questionnaireOk: action === "newContract" ? verified.has(r.workerId) : null,
     });
   }
   // одна умова на людину × фабрику × дату кінця: інакше скан і згенерована з тим самим строком дали б і нову
@@ -124,7 +130,7 @@ export function renewalDefaults(endBy?: string, today = warsawToday()): { endBy:
   const next = Number(end.slice(0, 4)) + 1;
   return { endBy: end, dateTo: `${next}-12-31`, rateFrom: `${next}-01-01`, rate: MIN_HOURLY_BRUTTO[next] ?? null };
 }
-export type RenewalResult = { contractId: number; ok: boolean; docId?: number; action?: RenewalAction; notified?: boolean; link?: string | null; error?: string; code?: string };
+export type RenewalResult = { contractId: number; factoryId?: number | null; ok: boolean; docId?: number; action?: RenewalAction; notified?: boolean; link?: string | null; error?: string; code?: string };
 
 /** Одна умова кампанії. Перевіряє стан заново (список міг застаріти) і кидає зрозумілу помилку. */
 export async function renewContract(contractId: number, p: RenewalParams, adminId: number | null): Promise<RenewalResult> {
@@ -189,14 +195,44 @@ export function startRenewalJob(contractIds: number[], p: RenewalParams, adminId
   const cur: RenewalJob = { id: `${Date.now()}`, startedAt: new Date().toISOString(), adminId, total: ids.length, done: 0, results: [], finishedAt: null };
   job = cur;
   void (async () => {
+    // фабрика кожної умови — щоб скоуп-адмін бачив у стані прогону лише результати (і лінки) своїх фабрик
+    const fac = new Map((await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId }).from(contractsTable)
+      .where(inArray(contractsTable.id, ids))).map(c => [c.id, c.factoryId]));
     for (const id of ids) {
       let res: RenewalResult;
       try { res = await renewContract(id, p, adminId); }
       catch (e) { res = { contractId: id, ok: false, error: String((e as Error)?.message ?? e).slice(0, 300) }; logger.warn({ err: String(e), contractId: id }, "renewal failed"); }
-      cur.results.push(res); cur.done++;
+      cur.results.push({ ...res, factoryId: fac.get(id) ?? null }); cur.done++;
     }
     cur.finishedAt = new Date().toISOString();
     logger.info({ total: cur.total, ok: cur.results.filter(r => r.ok).length, adminId }, "renewal job finished");
   })();
   return cur;
+}
+
+/** Стан прогону для конкретного адміна: скоуп-адмін бачить лише результати умов своїх фабрик (лінки на підпис —
+ *  персональні), лічильники — за видимими. */
+export function renewalJobFor(seeFactory: (factoryId: number | null | undefined) => boolean): RenewalJob | null {
+  if (!job) return null;
+  const results = job.results.filter(r => seeFactory(r.factoryId));
+  if (results.length === job.results.length) return job;
+  return { ...job, results, done: results.length, total: job.total - (job.results.length - results.length) };
+}
+
+/** Задача офісу «підтвердити анкети» (рішення власника 16.12.2026): скани з непідтвердженою анкетою кампанія не
+ *  продовжує — одна задача вибраному виконавцю з чеклістом людей; після підтвердження їх запускають у кампанії ще раз. */
+export async function createQuestionnaireTask(rows: RenewalRow[], assigneeAdminId: number, actorAdminId: number | null) {
+  const { createTask } = await import("./tasks");
+  const people = [...new Map(rows.map(r => [r.workerId, r])).values()];
+  const due = addDaysStr(warsawToday(), 3);
+  return createTask({
+    title: `Підтвердити анкети для продовження умов (${people.length})`,
+    description: [
+      "Ці люди працюють на умові-скані, яку кампанія «Продовження умов» замінює новою умовою, а нову умову без підтвердженої анкети не згенерувати.",
+      "Відкрийте профіль → Анкета, звірте дані з паспортом і натисніть «Підтвердити».",
+      "Після цього запустіть їх ще раз на сторінці «Продовження умов».",
+    ].join("\n"),
+    priority: "high", dueAt: due, assigneeAdminId, source: "manual",
+    checklist: people.map(r => `${r.workerName}${r.workerCode ? ` #${r.workerCode}` : ""} — ${r.factoryName} (umowa do ${r.dateTo.split("-").reverse().join(".")})`),
+  }, actorAdminId);
 }

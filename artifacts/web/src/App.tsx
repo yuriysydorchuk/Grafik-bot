@@ -52,6 +52,7 @@ import Sushi from "./pages/Sushi";
 import Andros from "./pages/Andros";
 import Contracts from "./pages/Contracts";
 import Legalization from "./pages/Legalization";
+import ContractRenewalPage from "./pages/ContractRenewalPage";
 import DocumentTemplates from "./pages/DocumentTemplates";
 import Sign from "./pages/Sign";
 import PassportScan from "./pages/PassportScan";
@@ -193,6 +194,7 @@ export default function App() {
         <Route path="/andros">{() => guard("/andros", <Andros />)}</Route>
         <Route path="/contracts">{() => guard("/contracts", <Contracts />)}</Route>
         <Route path="/legalization">{() => guard("/legalization", <Legalization />)}</Route>
+        <Route path="/contract-renewal">{() => guard("/contract-renewal", <ContractRenewalPage />)}</Route>
         <Route path="/document-templates">{() => guard("/document-templates", <DocumentTemplates />)}</Route>
         <Route path="/workers/:id">{() => guard("/workers", <WorkerDetail />)}</Route>
         <Route path="/workers">{() => guard("/workers", <Workers />)}</Route>

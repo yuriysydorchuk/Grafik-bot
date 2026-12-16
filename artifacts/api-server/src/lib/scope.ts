@@ -239,6 +239,10 @@ const SCOPE_RULES: Rule[] = [
   // (зголошення #55, рішення власника 04.12.2026: регіональний директор не бачив файлів умови своєї людини);
   // будь-яка ЗМІНА умови — як і раніше лише на фабриці скоупу (правило нижче)
   R("GET", /^\/contracts\/(\d+)(?:\/.*)?$/, { kind: "lookup", table: "contractRead" }),
+  // кампанія «Продовження умов» (рішення власника 16.12.2026): список і стан прогону хендлер фільтрує по фабриках
+  // скоупу, запуск і задачу «підтвердити анкети» з умовою чужої фабрики відхиляє (routes/contracts.ts renewalIds)
+  R("GET", /^\/contract-renewal(?:\/job)?$/, { kind: "free" }, "/contract-renewal"),
+  R("POST", /^\/contract-renewal\/(?:run|questionnaire-task)$/, { kind: "free" }, "/contract-renewal"),
   R(ANY, /^\/contracts\/(\d+)(?:\/.*)?$/, { kind: "lookup", table: "contract" }),
   R("GET", /^\/clothing$/, { kind: "queryWorker" }),
   // Бадання й одяг (08.10.2026, cap advances): списки «до зняття» фільтрує хендлер; видача/ручний запис —

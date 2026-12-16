@@ -691,18 +691,50 @@ const ISO_DATE = (v: unknown): string | null => {
   const t = Date.parse(`${v}T00:00:00Z`); // 2027-13-01 → NaN (toISOString на Invalid Date кидав би → 500)
   return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v ? v : null;
 };
+// Скоуп-адмін (офіс-менеджер міста, директор регіону — рішення власника 16.12.2026) бачить і продовжує лише умови
+// фабрик свого доступу (зміна умови — за фабрикою умови, як і решта дій з умовами).
+const renewalSees = (req: AuthedRequest) => (factoryId: number | null | undefined) => factoryInScope(req.admin?.scope, factoryId);
 router.get("/contract-renewal", WD, async (req: AuthedRequest, res) => {
-  const { loadRenewalCandidates, renewalJob, renewalDefaults } = await import("../services/contractRenewal");
+  const { loadRenewalCandidates, renewalJobFor, renewalDefaults } = await import("../services/contractRenewal");
+  const { officeAdmins } = await import("../services/taskAutoRules");
   const endBy = ISO_DATE(req.query.endBy) ?? renewalDefaults().endBy;
-  ok(res, { endBy, defaults: renewalDefaults(endBy), rows: await loadRenewalCandidates(endBy), job: renewalJob() });
+  const sees = renewalSees(req);
+  ok(res, {
+    endBy, defaults: renewalDefaults(endBy), rows: (await loadRenewalCandidates(endBy)).filter(r => sees(r.factoryId)), job: renewalJobFor(sees),
+    admins: (await officeAdmins()).map(a => ({ id: a.id, name: a.name })), // кому дати задачу «підтвердити анкети»
+  });
 });
-router.get("/contract-renewal/job", WD, async (_req, res) => {
-  const { renewalJob } = await import("../services/contractRenewal");
-  ok(res, renewalJob());
+router.get("/contract-renewal/job", WD, async (req: AuthedRequest, res) => {
+  const { renewalJobFor } = await import("../services/contractRenewal");
+  ok(res, renewalJobFor(renewalSees(req)));
+});
+/** id умов з тіла; скоуп-адміну — лише умови фабрик його доступу (інакше null → 403). */
+async function renewalIds(req: AuthedRequest): Promise<number[] | null> {
+  const b = req.body ?? {};
+  const ids: number[] = Array.isArray(b.contractIds) ? b.contractIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0) : [];
+  if (!req.admin?.scope || !ids.length) return ids;
+  const rows = await db.select({ id: contractsTable.id, factoryId: contractsTable.factoryId }).from(contractsTable).where(inArray(contractsTable.id, ids));
+  return rows.length === new Set(ids).size && rows.every(r => factoryInScope(req.admin?.scope, r.factoryId)) ? ids : null;
+}
+router.post("/contract-renewal/questionnaire-task", WD, async (req: AuthedRequest, res) => {
+  const ids = await renewalIds(req);
+  if (ids === null) return fail(res, 403, "Умова поза вашим доступом");
+  if (!ids.length) return fail(res, 400, "Не вибрано жодної умови");
+  if (ids.length > 1000) return fail(res, 400, "Забагато умов за раз");
+  const assignee = Number(req.body?.assigneeAdminId);
+  const { officeAdmins } = await import("../services/taskAutoRules");
+  if (!(await officeAdmins()).some(a => a.id === assignee)) return fail(res, 400, "Виберіть виконавця");
+  const { loadRenewalCandidates, createQuestionnaireTask } = await import("../services/contractRenewal");
+  const rows = (await loadRenewalCandidates("9999-12-31", undefined, { contractIds: ids }))
+    .filter(r => r.questionnaireOk === false && !r.renewal && !r.siblingOf && !r.laterContractId);
+  if (!rows.length) return fail(res, 400, "Серед вибраних немає умов із непідтвердженою анкетою");
+  const task = await createQuestionnaireTask(rows, assignee, req.admin?.adminId ?? null);
+  ok(res, { taskId: task.id, people: new Set(rows.map(r => r.workerId)).size });
 });
 router.post("/contract-renewal/run", WD, async (req: AuthedRequest, res) => {
   const b = req.body ?? {};
-  const ids = Array.isArray(b.contractIds) ? b.contractIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0) : [];
+  const ids = await renewalIds(req);
+  if (ids === null) return fail(res, 403, "Умова поза вашим доступом");
   const dateTo = ISO_DATE(b.dateTo), rateFrom = ISO_DATE(b.rateFrom), rate = Number(b.rate);
   if (!ids.length) return fail(res, 400, "Не вибрано жодної умови");
   if (ids.length > 1000) return fail(res, 400, "Забагато умов за раз");

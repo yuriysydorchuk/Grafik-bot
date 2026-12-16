@@ -3,8 +3,10 @@
 import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
+import request from "supertest";
+import { tasksTable, adminsTable } from "@workspace/db";
 import {
-  hasTestDb, resetDb, closeDb, db,
+  hasTestDb, resetDb, closeDb, db, app, seedAdmin, seedRole,
   workersTable, factoriesTable, companiesTable, positionsTable, factoryPositionsTable, contractsTable, contractFilesTable, documentTemplatesTable, workerQuestionnairesTable,
 } from "../test/harness.ts";
 import { ensureUploadDirs } from "../lib/uploads.ts";
@@ -152,4 +154,63 @@ test("кампанія: умова, продовжена давнім підпи
   const w2 = await s.worker("Koniec Umowy");
   const [old] = await db.insert(contractsTable).values({ workerId: w2.id, factoryId: s.fa.id, companyId: s.co.id, status: "signed", dateFrom: addDaysStr(today, -200), dateTo: addDaysStr(today, -2), data: { imported: true } } as any).returning();
   assert.equal((await renewContract(old!.id, P, null)).code, "ended");
+});
+
+// Рішення власника 16.12.2026: кампанію запускають офіс-менеджери міст — кожен лише свої фабрики; скан без
+// підтвердженої анкети не вибирається, а для таких — одна задача «підтвердити анкети» вибраному виконавцю.
+test("кампанія зі скоупом: лише фабрики свого міста, чужу умову не запустити; задача «підтвердити анкети»", opts, async () => {
+  const H = { "X-Requested-With": "grafik" } as const;
+  const main = await seedAdmin({ role: "owner", isMain: true, name: "Main" });
+  await seedRole("office_manager", ["viewWorkers", "workerDocs"], ["/workers", "/contract-renewal"]);
+  await seedRole("office_manager_nopage", ["viewWorkers", "workerDocs"], ["/workers"]);
+  const [poz] = await db.insert(factoriesTable).values({ name: "POZ FAB", city: "Познань" } as any).returning();
+  const [ldz] = await db.insert(factoriesTable).values({ name: "LDZ FAB", city: "Лодзь" } as any).returning();
+  const scan = async (name: string, factoryId: number, verified: boolean) => {
+    const [w] = await db.insert(workersTable).values({ fullName: name, factoryId, isActive: true } as any).returning();
+    await db.insert(workerQuestionnairesTable).values({ workerId: w!.id, status: verified ? "verified" : "submitted" } as any);
+    const [c] = await db.insert(contractsTable).values({ workerId: w!.id, factoryId, status: "signed", dateFrom: addDaysStr(today, -200), dateTo: END, data: { imported: true } } as any).returning();
+    return c!;
+  };
+  const cPoz = await scan("Poz Anna", poz!.id, false);
+  const cLdz = await scan("Ldz Olek", ldz!.id, true);
+  const om = await seedAdmin({ role: "office_manager", name: "OM Poznan" });
+  await db.update(adminsTable).set({ scopeCities: ["Познань"] } as any).where(eq(adminsTable.id, om.adminId));
+  const noPage = await seedAdmin({ role: "office_manager_nopage", name: "OM bez strony" });
+  await db.update(adminsTable).set({ scopeCities: ["Познань"] } as any).where(eq(adminsTable.id, noPage.adminId));
+  const endBy = addDaysStr(today, 30);
+
+  const own = await request(app).get(`/api/contract-renewal?endBy=${endBy}`).set("Cookie", om.cookie);
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.deepEqual(own.body.rows.map((r: any) => r.contractId), [cPoz.id]);
+  assert.equal(own.body.rows[0].questionnaireOk, false);
+  assert.ok(own.body.admins.some((a: any) => a.id === main.adminId));
+  const all = await request(app).get(`/api/contract-renewal?endBy=${endBy}`).set("Cookie", main.cookie);
+  assert.deepEqual(all.body.rows.map((r: any) => r.contractId).sort(), [cPoz.id, cLdz.id].sort());
+  assert.equal(all.body.rows.find((r: any) => r.contractId === cLdz.id).questionnaireOk, true);
+  assert.equal((await request(app).get(`/api/contract-renewal?endBy=${endBy}`).set("Cookie", noPage.cookie)).status, 403);
+
+  const foreign = await request(app).post("/api/contract-renewal/run").set("Cookie", om.cookie).set(H)
+    .send({ contractIds: [cPoz.id, cLdz.id], dateTo: NEW_END, rate: 32.3, rateFrom: RATE_FROM });
+  assert.equal(foreign.status, 403);
+  const foreignTask = await request(app).post("/api/contract-renewal/questionnaire-task").set("Cookie", om.cookie).set(H)
+    .send({ contractIds: [cLdz.id], assigneeAdminId: main.adminId });
+  assert.equal(foreignTask.status, 403);
+
+  const noAssignee = await request(app).post("/api/contract-renewal/questionnaire-task").set("Cookie", om.cookie).set(H).send({ contractIds: [cPoz.id] });
+  assert.equal(noAssignee.status, 400);
+  const tk = await request(app).post("/api/contract-renewal/questionnaire-task").set("Cookie", om.cookie).set(H)
+    .send({ contractIds: [cPoz.id], assigneeAdminId: main.adminId });
+  assert.equal(tk.status, 200, JSON.stringify(tk.body));
+  assert.equal(tk.body.people, 1);
+  const [task] = await db.select().from(tasksTable).where(eq(tasksTable.id, tk.body.taskId));
+  assert.equal(task!.assigneeAdminId, main.adminId);
+  assert.equal((task!.checklist as any[]).length, 1);
+  assert.match((task!.checklist as any[])[0].text, /Poz Anna — POZ FAB/);
+  // підтверджена анкета задачі не дає
+  const none = await request(app).post("/api/contract-renewal/questionnaire-task").set("Cookie", main.cookie).set(H)
+    .send({ contractIds: [cLdz.id], assigneeAdminId: main.adminId });
+  assert.equal(none.status, 400);
+  // кампанія не продовжує скан без підтвердженої анкети (без задачі — відмова з кодом)
+  const r = await renewContract(cPoz.id, P, null);
+  assert.equal(r.code, "questionnaire");
 });

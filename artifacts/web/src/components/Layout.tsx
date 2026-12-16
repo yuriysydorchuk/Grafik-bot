@@ -4,7 +4,7 @@ import {
   LayoutDashboard, CalendarRange, ClipboardList, CheckSquare, ListTodo, CalendarDays,
   Users, Truck, LogOut, Menu, X,
   FolderOpen, Activity, Route, Clock, CalendarX, Wallet, Landmark, Vault, TrendingUp, FileText, PiggyBank, BarChart3, Banknote, HandCoins, UserPlus, Megaphone, Settings as SettingsIcon, Gauge,
-  PanelLeftClose, PanelLeftOpen, ShieldCheck, Home, Gavel, Sun, Moon, Fuel, CarFront, Bus, Shirt, Fish, Citrus, Sparkles, FileStack, type LucideIcon,
+  PanelLeftClose, PanelLeftOpen, ShieldCheck, CalendarClock, Home, Gavel, Sun, Moon, Fuel, CarFront, Bus, Shirt, Fish, Citrus, Sparkles, FileStack, type LucideIcon,
   MessageSquareText, Maximize2, Minimize2, QrCode, MessageSquareWarning, MonitorPlay,
 } from "lucide-react";
 import { cn, Logo } from "./ui";
@@ -70,6 +70,7 @@ const NAV: NavGroup[] = [
       { href: "/workers-calendar", label: "Календар працівників", icon: CalendarDays },
       { href: "/contracts", label: "Документи й умови", icon: FileText },
       { href: "/legalization", label: "Легалізація", icon: ShieldCheck },
+      { href: "/contract-renewal", label: "Продовження умов", icon: CalendarClock },
       { href: "/document-templates", label: "Шаблони документів", icon: FileStack },
       { href: "/drivers", label: "Водії", icon: Truck },
       { href: "/fleet", label: "Автопарк", icon: CarFront },

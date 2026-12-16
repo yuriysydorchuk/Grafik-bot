@@ -1,8 +1,10 @@
-// Вкладка «Продовження умов» на /legalization (#91, рішення власника 15.12.2026): усі умови, що кінчаються до
+// Сторінка «Продовження умов» /contract-renewal (#91, рішення власника 15–16.12.2026): усі умови, що кінчаються до
 // вибраної дати, одним списком по фабриках; типово вибрані всі, кого можна продовжити, — зайвих знімають
 // галочкою й запускають одним натиском. Підписана обома згенерована → аннекс (кінець + ставка з дати); підписана
 // лише працівником → спершу підпис фірми, потім аннекс; скан → нова умова. Лінк на підпис — звичайні 72 год.
 // Прогін іде у фоні на сервері (services/contractRenewal.ts) — сторінка опитує стан і показує результат по рядку.
+// Скоуп-адмін бачить лише фабрики свого доступу. Скан без підтвердженої анкети не вибирається — для таких одна
+// задача офісу «підтвердити анкети» з чеклістом людей (виконавця обирає той, хто ставить; рішення власника — Антон).
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +16,9 @@ import { useT, type TFn } from "../lib/i18n";
 
 const dmy = (d: string | null) => (d ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : "—");
 const zl = (n: number | null) => (n == null ? "—" : `${n.toFixed(2).replace(".", ",")} zł`);
-const selectable = (r: RenewalRow) => r.action !== "waitSignature" && !r.renewal && !r.laterContractId && !r.siblingOf;
+const live = (r: RenewalRow) => !r.renewal && !r.laterContractId && !r.siblingOf;
+const selectable = (r: RenewalRow) => r.action !== "waitSignature" && live(r) && r.questionnaireOk !== false;
+const needsQuestionnaire = (r: RenewalRow) => live(r) && r.questionnaireOk === false;
 const ACTION_LABEL: Record<RenewalRow["action"], string> = {
   annex: "Аннекс",
   companySignThenAnnex: "Підпис фірми + аннекс",
@@ -37,6 +41,7 @@ export default function ContractRenewal() {
   const [factory, setFactory] = useState("");
   const [q, setQ] = useState("");
   const [jobRunning, setJobRunning] = useState(false);
+  const [assignee, setAssignee] = useState("");
   const seen = useRef<Set<number>>(new Set()); // рядки, які офіс уже бачив: їхній вибір не перезаписуємо
 
   // параметри кампанії — з типових значень сервера (раз), вибір — усі, кого можна продовжити (при кожному новому списку)
@@ -108,6 +113,12 @@ export default function ContractRenewal() {
     });
     if (window.confirm(msg)) run.mutate();
   };
+  const noQuest = rows.filter(needsQuestionnaire);
+  const qTask = useMutation({
+    mutationFn: () => post<{ taskId: number; people: number }>("/contract-renewal/questionnaire-task", { contractIds: noQuest.map(r => r.contractId), assigneeAdminId: Number(assignee) }),
+    onSuccess: r => toast.success(t("Задачу створено: підтвердити анкети ({n})", { n: r.people }), { action: { label: t("Відкрити"), onClick: () => { window.location.href = `/tasks?task=${r.taskId}`; } } }),
+    onError: (e: any) => toast.error(e.message),
+  });
   const manualLinks = (job?.results ?? []).filter(r => r.ok && !r.notified && r.link);
   const copyLinks = () => {
     const byId = new Map(all.map(r => [r.contractId, r]));
@@ -157,6 +168,22 @@ export default function ContractRenewal() {
           {manualLinks.length > 0 && (
             <Button variant="secondary" className="ml-auto" onClick={copyLinks}><Copy className="h-4 w-4" /> {t("Скопіювати лінки без Telegram ({n})", { n: manualLinks.length })}</Button>
           )}
+        </Card>
+      )}
+
+      {noQuest.length > 0 && (
+        <Card className="mb-3 flex flex-wrap items-center gap-3 border-amber-200 bg-amber-50 px-4 py-2.5 text-sm">
+          <span className="text-amber-800">{t("Анкета не підтверджена: {n} — нову умову замість скана без неї не згенерувати.", { n: new Set(noQuest.map(r => r.workerId)).size })}</span>
+          <div className="ml-auto flex items-center gap-2">
+            <Select value={assignee} onChange={e => setAssignee(e.target.value)} className="w-48">
+              <option value="">{t("Кому дати задачу…")}</option>
+              {data.admins.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </Select>
+            <Button variant="secondary" disabled={!assignee || qTask.isPending} loading={qTask.isPending}
+              onClick={() => window.confirm(t("Створити задачу «підтвердити анкети» на {n} людей?", { n: new Set(noQuest.map(r => r.workerId)).size })) && qTask.mutate()}>
+              {t("Задача: підтвердити анкети")}
+            </Button>
+          </div>
         </Card>
       )}
 
@@ -222,6 +249,7 @@ function Row({ r, t, picked, busy, onPick, rate, rateFrom, res }: {
     ? <span className="text-emerald-700">{t(r.renewal.kind === "annex" ? "Аннекс уже є" : "Нова умова вже є")} · {t(STATUS_SHORT[r.renewal.status] ?? r.renewal.status)}</span>
     : r.laterContractId ? <span className="text-slate-500">{t("Є наступна умова")}</span>
     : r.siblingOf ? <span className="text-slate-500" title={`#${r.siblingOf}`}>{t("Продовжується інша умова цієї фабрики")}</span>
+    : r.questionnaireOk === false ? <span className="text-amber-700">{t(ACTION_LABEL[r.action])} · {t("анкета не підтверджена")}</span>
     : <span className={r.action === "waitSignature" ? "text-amber-700" : "text-slate-700"}>{t(ACTION_LABEL[r.action])}</span>;
   const raise = can && rate != null && (r.currentRate == null || r.currentRate < rate);
   return (

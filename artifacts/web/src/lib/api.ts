@@ -225,10 +225,12 @@ export interface RenewalRow {
   renewal: { id: number; kind: "annex" | "newContract"; status: string } | null;
   laterContractId: number | null;
   siblingOf: number | null;
+  /** нова умова (скан): false — анкета не підтверджена (без неї не згенерувати); null — аннекс */
+  questionnaireOk: boolean | null;
 }
-export interface RenewalResult { contractId: number; ok: boolean; docId?: number; action?: RenewalAction; notified?: boolean; link?: string | null; error?: string; code?: string }
+export interface RenewalResult { contractId: number; factoryId?: number | null; ok: boolean; docId?: number; action?: RenewalAction; notified?: boolean; link?: string | null; error?: string; code?: string }
 export interface RenewalJob { id: string; startedAt: string; adminId: number | null; total: number; done: number; results: RenewalResult[]; finishedAt: string | null }
-export interface RenewalList { endBy: string; defaults: { endBy: string; dateTo: string; rateFrom: string; rate: number | null }; rows: RenewalRow[]; job: RenewalJob | null }
+export interface RenewalList { endBy: string; defaults: { endBy: string; dateTo: string; rateFrom: string; rate: number | null }; rows: RenewalRow[]; job: RenewalJob | null; admins: { id: number; name: string }[] }
 
 export interface LegalizationDashboard {
   today: string; workingDays: number;
