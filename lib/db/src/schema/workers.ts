@@ -2007,6 +2007,10 @@ export const workerChangesTable = pgTable("worker_changes", {
   // фабрика, якої стосується зміна (15.10.2026: notifyHours по фабриці); NULL = уся людина.
   // Без FK свідомо: після видалення фабрики запис мусить лишитись «по фабриці», а не стати спільним
   factoryId: integer("factory_id"),
+  // вкладка «Dane» (#86, 16.12.2026): звідки значення (office | worker | passport; NULL — старий рядок,
+  // виводиться з adminId) і підстава, яку вписав офіс («новий паспорт»)
+  source: text("source"),
+  note: text("note"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [index("worker_changes_worker_idx").on(t.workerId, t.effectiveDate)]);
 

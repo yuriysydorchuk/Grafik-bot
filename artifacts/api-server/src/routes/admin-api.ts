@@ -1,3 +1,5 @@
+import { journalQuestionnaire } from "../services/questionnaireJournal";
+import { changeMeta } from "../services/workerData";
 import { Router, type IRouter } from "express";
 import multer from "multer";
 import fs from "node:fs";
@@ -606,7 +608,7 @@ router.patch("/workers/:id", PROFILE_RW, async (req, res) => {
   // доступом (людина у скоупі через додаткову фабрику) — як і «Перевести».
   const patchAdmin = (req as AuthedRequest).admin!;
   if (!hasCap(patchAdmin.role, patchAdmin.caps, "editData")) {
-    const extra = Object.keys(req.body ?? {}).filter(k => !PROFILE_ONLY_FIELDS.has(k));
+    const extra = Object.keys(req.body ?? {}).filter(k => !PROFILE_ONLY_FIELDS.has(k) && k !== "_effectiveDate" && k !== "_reason");
     if (extra.length) return fail(res, 403, `Ваша роль править лише основні дані профілю (імʼя, PESEL, стать, посада, фабрика, фірма, мова). Недоступно: ${extra.join(", ")}`);
     // мова бота й документів (зголошення #69): лише відома мова або порожньо
     if (language != null && language !== "" && !(typeof language === "string" && WORKER_LANGS.has(language))) return fail(res, 400, "Невідома мова");
@@ -624,6 +626,8 @@ router.patch("/workers/:id", PROFILE_RW, async (req, res) => {
       if (patchAdmin.scope && before.factoryId != null && !factoryInScope(patchAdmin.scope, before.factoryId)) return fail(res, 403, "Основна фабрика працівника поза вашим доступом — змінити її не можна");
     }
   }
+  const meta = changeMeta(req.body); // вкладка «Dane»: «діє з» і підстава — лише для журналу q.*
+  if (typeof meta === "string") return fail(res, 400, meta);
   const patch: any = {};
   if (fullName !== undefined) patch.fullName = String(fullName).trim();
   // точне написання в Gratyfikant nexo — живе лише в експорті naliczeń
@@ -806,7 +810,11 @@ router.patch("/workers/:id", PROFILE_RW, async (req, res) => {
   const [w] = Object.keys(patch).length
     ? await db.update(workersTable).set(patch).where(eq(workersTable.id, id)).returning()
     : await db.select().from(workersTable).where(eq(workersTable.id, id));
-  if (before) await journalWorkerChanges(id, before as any, patch, (req as AuthedRequest).admin?.adminId ?? null);
+  if (before) {
+    await journalWorkerChanges(id, before as any, patch, (req as AuthedRequest).admin?.adminId ?? null);
+    const own = Object.fromEntries((["pesel", "middleName", "fullName"] as const).filter(k => k in patch).map(k => [k, patch[k]]));
+    await journalQuestionnaire(id, before as any, own, (req as AuthedRequest).admin?.adminId ?? null, meta);
+  }
   // зміна полів, від яких залежить легальність (фірма/національність/дати/легасі-статус) → перерахунок кешу (best-effort)
   if (LEGALITY_PROFILE_FIELDS.some(f => f in patch)) void workerLegalityChanged(id);
   // Mid-month factory change: offer a report for the OLD factory right away

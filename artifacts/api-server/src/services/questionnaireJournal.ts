@@ -24,7 +24,11 @@ const JOURNALED = new Set([
   "emergencyContact", "otherEmploymentNote", "nip", "taxOfficeAddress",
   "regWojewodztwo", "regPowiat", "regGmina", "regMiejscowosc", "regUlica", "regNumerDomu", "regKodPocztowy",
   "zamWojewodztwo", "zamPowiat", "zamGmina", "zamMiejscowosc", "zamUlica", "zamNumerDomu", "zamKodPocztowy",
+  // поля самого профілю, що показує вкладка «Dane» (#86): теж під q. — не застарюють лок сводної
+  "pesel", "fullName",
 ]);
+export type QChangeSource = "office" | "worker" | "passport";
+export interface QChangeMeta { source?: QChangeSource; note?: string | null; /** з якої дати значення правдиве; типово сьогодні */ effectiveDate?: string | null }
 // bool-колонки анкети NOT NULL default false: null (рядка ще не було) ≡ false
 const BOOLS = new Set([
   "isStudent", "hasOtherEmployment", "isRegisteredUnemployed", "waivesTaxAdvance", "pit0",
@@ -44,9 +48,10 @@ const norm = (v: unknown): string | null => {
  */
 export async function journalQuestionnaire(
   workerId: number, before: Record<string, unknown> | null | undefined, patch: Record<string, unknown>,
-  adminId: number | null, opts: { onlyOverwrites?: boolean } = {},
+  adminId: number | null, opts: { onlyOverwrites?: boolean } & QChangeMeta = {},
 ): Promise<void> {
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const meta = { effectiveDate: opts.effectiveDate || today, source: opts.source ?? (adminId == null ? "worker" : "office"), note: opts.note || null };
   const rows = [];
   for (const [k, v] of Object.entries(patch)) {
     if (!(JOURNALED.has(k) || BOOLS.has(k)) || v === undefined) continue;
@@ -57,7 +62,7 @@ export async function journalQuestionnaire(
     // галочка до першої подачі, що досі false, — дефолт (рядок створює крок скану), не вписана
     // людиною; true до подачі поставив офіс — його зняття працівником журналимо
     if (opts.onlyOverwrites && (bool ? !before?.submittedAt && !before?.[k] : oldV == null)) continue;
-    rows.push({ workerId, field: `${Q_PREFIX}${k}`, oldValue: oldV, newValue: newV, effectiveDate: today, adminId });
+    rows.push({ workerId, field: `${Q_PREFIX}${k}`, oldValue: oldV, newValue: newV, adminId, ...meta });
   }
   if (!rows.length) return;
   await db.insert(workerChangesTable).values(rows)

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { WorkerPayCard } from "../components/WorkerPayCard";
 import { CashPayoutsCard } from "../components/CashPayoutsCard";
 import { AptLimitBlock, AptHint } from "../components/AptLimit";
+import { WorkerDataTab } from "../components/WorkerData";
 import { ZoomImage } from "../components/ZoomImage";
 import { InstallmentPicker, defaultPlan } from "../components/InstallmentPicker";
 import { fmtMonthShort } from "../lib/installments";
@@ -21,7 +22,7 @@ import { ProfileChangeModal, CHANGE_FIELD_LABEL, PAYOUT_PREF_LABEL, fmtVal, type
 import { DocumentAuditModal } from "../components/DocumentAuditModal";
 import { UaSubmitFlow, type UaQueueItem } from "../components/UaSubmitFlow";
 import { HoursCell, EntryFactorySelect } from "../components/DetailModals";
-import { can } from "../lib/roles";
+import { can, isReadOnly } from "../lib/roles";
 import { LEGAL_STATUSES, LEGAL_LABEL, LEGAL_BADGE, type LegalStatus } from "../lib/legalStatus";
 import {
   get, post, put, patch, del, upload,
@@ -234,6 +235,17 @@ export default function WorkerDetail() {
   const canProfile = canEdit || can(me, "workerProfile");
   // телефон живе лише в анкеті → правка тим самим PUT, що й модалка анкети (cap workerDocs)
   const canEditPhone = can(me, "workerDocs");
+  // вкладки профілю (#86): «Профіль» — як був; «Dane» — усі дані людини групами й історія. ?tab=dane — пряме посилання
+  const canData = can(me, "workerDocs");
+  const [tab, setTabState] = useState<"profile" | "dane">(() => new URLSearchParams(window.location.search).get("tab") === "dane" ? "dane" : "profile");
+  const setTab = (v: "profile" | "dane") => {
+    setTabState(v);
+    const u = new URL(window.location.href);
+    if (v === "dane") u.searchParams.set("tab", "dane"); else u.searchParams.delete("tab");
+    window.history.replaceState(window.history.state, "", u);
+  };
+  const dane = canData && tab === "dane";
+  const [anketaOpen, setAnketaOpen] = useState(false);
   const phoneSave = useMutation({
     mutationFn: (phone: string) => put(`/workers/${id}/questionnaire`, { phone }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["worker", id] }); qc.invalidateQueries({ queryKey: ["worker-questionnaire", Number(id)] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); toast.success(t("Збережено")); },
@@ -394,7 +406,15 @@ export default function WorkerDetail() {
           {canEdit && <Button variant="secondary" className="ml-auto shrink-0" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" /> {t("Редагувати")}</Button>}
         </div>
 
-        <div className="grid grid-cols-1 divide-y divide-slate-100 border-t border-slate-100 md:grid-cols-3 md:divide-x md:divide-y-0">
+        {canData && (
+          <div className="flex gap-1 border-t border-slate-100 px-4" role="tablist">
+            {([["profile", "Профіль"], ["dane", "Dane"]] as const).map(([k, label]) => (
+              <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+                className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === k ? "border-red-600 font-semibold text-red-700" : "border-transparent text-slate-500 hover:text-slate-700"}`}>{t(label)}</button>
+            ))}
+          </div>
+        )}
+        {!dane && <div className="grid grid-cols-1 divide-y divide-slate-100 border-t border-slate-100 md:grid-cols-3 md:divide-x md:divide-y-0">
           <InfoGroup title={t("Робота")}>
             {/* Фірма/фабрика/стать — у шапці профілю (badge-select), не дублюємо рядками (редизайн 09.2026) */}
             <InfoRow icon={Briefcase} label={(w.positionsByFactory?.length ?? 0) > 1 ? t("Посада (основна)") : t("Посада")}>
@@ -544,10 +564,16 @@ export default function WorkerDetail() {
               </InfoRow>
             )}
           </InfoGroup>
-        </div>
-        {w.note !== undefined && <NoteBlock workerId={w.id} note={w.note ?? null} />}
+        </div>}
+        {!dane && w.note !== undefined && <NoteBlock workerId={w.id} note={w.note ?? null} />}
       </Card>
 
+      {dane && <WorkerDataTab key={w.id} workerId={w.id} telegram={{ id: w.telegramId, username: w.telegramUsername }} profileCountry={w.nationalityCountry ?? null}
+        canProfile={canProfile && !isReadOnly(me)} canEdit={canEdit && !isReadOnly(me)} canAnketa={!isReadOnly(me)}
+        onBirthDate={requestChange ? v => requestChange({ birthDate: v }, t("Дата народження")) : undefined}
+        onOpenAnketa={() => setAnketaOpen(true)} onOpenDocs={() => { setTab("profile"); window.scrollTo({ top: 0 }); }} />}
+      {anketaOpen && <QuestionnaireModal workerId={w.id} onClose={() => setAnketaOpen(false)} />}
+      {!dane && <>
       {/* Секції у дві колонки на широких екранах: ліворуч — активність, праворуч — облікові блоки */}
       {/* Легалізація і документи — один блок на всю ширину одразу під шапкою (рішення власника 03.09.2026) */}
       <div className="mb-5 space-y-5">
@@ -649,6 +675,7 @@ export default function WorkerDetail() {
           <WorkerClothing workerId={w.id} />
         </div>
       </div>
+      </>}
 
       {botInviteLink && (
         <Modal open onClose={() => setBotInviteLink(null)} title={t("Запросити в бот")}>
@@ -5272,7 +5299,7 @@ export function IssueClothingModal({ workerId, onClose, onSaved }: { workerId?: 
 // підписи — ті самі, що в модалці анкети; гранульні адреси — «Адреса …: Województwo» тощо
 const Q_FIELD_LABEL: Record<string, string> = {
   status: "Статус анкети", payoutMethod: "Спосіб виплати",
-  firstName: "Ім'я", middleName: "Друге ім'я", lastName: "Прізвище",
+  firstName: "Ім'я", middleName: "Друге ім'я", lastName: "Прізвище", fullName: "Імʼя в списках", pesel: "PESEL",
   passportNumber: "Номер паспорта", passportCountry: "Країна паспорта", passportIssuedAt: "Паспорт видано", passportExpiresAt: "Паспорт дійсний до",
   birthPlace: "Місце народження", sex: "Стать (документ)", citizenship: "Громадянство",
   addressPl: "Адреса в Польщі", postalCode: "Поштовий індекс", city: "Місто/gmina", addressRegistered: "Адреса замельдування",

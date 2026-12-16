@@ -388,7 +388,7 @@ router.post("/passport-scan/:token/confirm", async (req, res) => {
     if (existingQ) await db.update(workerQuestionnairesTable).set(qPatch).where(eq(workerQuestionnairesTable.workerId, worker.id));
     else await db.insert(workerQuestionnairesTable).values({ workerId: worker.id, ...qPatch });
     // історія анкети: лише заміна вже вписаних значень (adminId NULL = сам працівник)
-    await journalQuestionnaire(worker.id, existingQ, qPatch, null, { onlyOverwrites: true });
+    await journalQuestionnaire(worker.id, existingQ, qPatch, null, { onlyOverwrites: true, source: manualEntry ? "worker" : "passport" });
 
     // expiresAt продовжуємо на ANKETA_TOKEN_TTL_MS — токен далі живе для кроку анкети
     // (questionnaire нижче), яку працівник може дозаповнити пізніше за тим самим лінком з бота.
@@ -478,7 +478,7 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
   if (new Date(row.expiresAt).getTime() < Date.now()) return fail(res, 404, "Термін дії лінку вичерпано.");
 
   const b = req.body ?? {};
-  const [workerRow] = await db.select({ birthDate: workersTable.birthDate, gender: workersTable.gender, firstName: workersTable.firstName, middleName: workersTable.middleName, lastName: workersTable.lastName })
+  const [workerRow] = await db.select({ birthDate: workersTable.birthDate, gender: workersTable.gender, firstName: workersTable.firstName, middleName: workersTable.middleName, lastName: workersTable.lastName, pesel: workersTable.pesel })
     .from(workersTable).where(eq(workersTable.id, row.workerId));
 
   // Ім'я/по-батькові/прізвище (лише коли кроку паспорта не було — needsPassportScan=false):
@@ -548,8 +548,8 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
   if (existing) await db.update(workerQuestionnairesTable).set(patch).where(eq(workerQuestionnairesTable.workerId, row.workerId));
   else await db.insert(workerQuestionnairesTable).values({ workerId: row.workerId, ...patch });
   // історія анкети: перша подача — не «зміна», журналимо лише заміну вписаного (adminId NULL = працівник)
-  await journalQuestionnaire(row.workerId, { ...existing, firstName: workerRow?.firstName, middleName: workerRow?.middleName, lastName: workerRow?.lastName },
-    { ...patch, ...workerPatch }, null, { onlyOverwrites: true });
+  await journalQuestionnaire(row.workerId, { ...existing, firstName: workerRow?.firstName, middleName: workerRow?.middleName, lastName: workerRow?.lastName, pesel: workerRow?.pesel },
+    { ...patch, ...workerPatch, pesel: v.pesel }, null, { onlyOverwrites: true });
 
   // PESEL — канонічне поле на workersTable (не дублюємо в анкеті). fullName НЕ
   // чіпаємо — канонічне джерело для сортування/матчингу/бота лишається як є.

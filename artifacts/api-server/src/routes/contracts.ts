@@ -34,6 +34,7 @@ import { canonicalCountry } from "../lib/countries";
 import { generateContract, updateContractDates, finalizeContractSignature, contractLegalityChanged, resolveDocumentSet, resolveContractOfficial, officialGapsFor, extractPlaceholderKeys, CONTRACT_GAP_PLACEHOLDERS, sendContractForSignature, EVENT_KINDS, asLang } from "../services/contracts";
 import { ensureDocumentType } from "../services/workerDocuments";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
+import { addressText, changeMeta, loadWorkerData } from "../services/workerData";
 import { randomInviteCode } from "../lib/invite";
 import { sendSignLink } from "../bot/notify";
 import { logger } from "../lib/logger";
@@ -104,6 +105,13 @@ router.get("/workers/:id/questionnaire", WD, async (req, res) => {
   ok(res, q ?? null);
 });
 
+// Вкладка «Dane» (#86): поточні значення анкети й профілю, джерело кожного та історія по періодах
+router.get("/workers/:id/data", WD, async (req, res) => {
+  const data = await loadWorkerData(Number(req.params.id));
+  if (!data) return fail(res, 404, "Не знайдено");
+  ok(res, data);
+});
+
 // Upsert — анкета редагується поетапно (офіс/працівник), одна на людину.
 // status приймається лише draft|submitted тут; verified — виключно через /verify,
 // щоб випадкова правка поля не могла тихо підтвердити ще не перевірені дані.
@@ -113,6 +121,8 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
   if (body.status !== undefined && !["draft", "submitted"].includes(body.status)) {
     return fail(res, 400, "status може бути лише draft або submitted (verified — через /verify)");
   }
+  const meta = changeMeta(body);
+  if (typeof meta === "string") return fail(res, 400, meta);
   const patch: Record<string, unknown> = { updatedAt: new Date() };
   for (const k of QUESTIONNAIRE_TEXT_FIELDS) if (body[k] !== undefined) patch[k] = String(body[k]).trim() || null;
   for (const k of QUESTIONNAIRE_DATE_FIELDS) if (body[k] !== undefined) patch[k] = body[k] || null;
@@ -125,11 +135,15 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
   if (body.status === "submitted") patch.submittedAt = new Date();
 
   const [existing] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, workerId));
+  // адреса з вкладки «Dane» (#86) правиться лише по полях; текстові рядки для «Pełny adres …» збираємо з них,
+  // як і у веб-анкеті працівника, — щоб одну адресу не вводити двічі
+  const derive: string[] = Array.isArray(body._address) ? body._address : [];
+  for (const a of ["zam", "reg"] as const) if (derive.includes(a)) Object.assign(patch, addressText(a, existing, { ...existing, ...patch }));
   const [q] = existing
     ? await db.update(workerQuestionnairesTable).set(patch).where(eq(workerQuestionnairesTable.workerId, workerId)).returning()
     : await db.insert(workerQuestionnairesTable).values({ workerId, ...patch }).returning();
   const adminId = (req as AuthedRequest).admin?.adminId ?? null;
-  await journalQuestionnaire(workerId, existing, patch, adminId); // історія: хто / з чого на що
+  await journalQuestionnaire(workerId, existing, patch, adminId, meta); // історія: хто / з чого на що
   // анкета → профіль: рахунок з анкети стає рахунком профілю (services/questionnaireSync.ts)
   if (patch.bankIban !== undefined) await (await import("../services/questionnaireSync")).syncQuestionnaireToProfile(workerId);
   // поля, які людина реально змінила цим збереженням — їх значення виграє над профілем
@@ -148,7 +162,7 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
     const [nameBefore] = await db.select({ firstName: workersTable.firstName, middleName: workersTable.middleName, lastName: workersTable.lastName })
       .from(workersTable).where(eq(workersTable.id, workerId));
     await db.update(workersTable).set(namePatch).where(eq(workersTable.id, workerId));
-    await journalQuestionnaire(workerId, nameBefore, namePatch, adminId);
+    await journalQuestionnaire(workerId, nameBefore, namePatch, adminId, meta);
   }
   // анкета → профіль (громадянство/стать) + перерахунок світлофорів легальності
   await syncProfileFromQuestionnaire(workerId, {
@@ -267,7 +281,7 @@ export async function applyPassportScan(workerId: number, rawBuffer: Buffer, raw
     ? await db.update(workerQuestionnairesTable).set(ocrPatch).where(eq(workerQuestionnairesTable.workerId, workerId)).returning()
     : await db.insert(workerQuestionnairesTable).values({ workerId, ...ocrPatch }).returning();
   // історія: лише заміна вже вписаних значень (перша OCR-чернетка — не «зміна»)
-  await journalQuestionnaire(workerId, existing, ocrPatch, adminId, { onlyOverwrites: true });
+  await journalQuestionnaire(workerId, existing, ocrPatch, adminId, { onlyOverwrites: true, source: "passport" });
   const normNo = (v: string | null | undefined) => String(v ?? "").replace(/[\s-]/g, "").toUpperCase();
   const passportConflict = existing?.status === "verified" && draft.passportNumber && existing.passportNumber
     && normNo(draft.passportNumber) !== normNo(existing.passportNumber)

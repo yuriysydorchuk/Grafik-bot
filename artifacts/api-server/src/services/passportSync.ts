@@ -47,6 +47,6 @@ export async function applyPassportToQuestionnaire(documentId: number, adminId: 
   const [before] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, diff.workerId));
   if (before) await db.update(workerQuestionnairesTable).set(patch).where(eq(workerQuestionnairesTable.workerId, diff.workerId));
   else await db.insert(workerQuestionnairesTable).values({ workerId: diff.workerId, ...patch });
-  await journalQuestionnaire(diff.workerId, before, patch, adminId);
+  await journalQuestionnaire(diff.workerId, before, patch, adminId, { source: "passport" });
   return { changed: diff.rows.map(r => r.field) };
 }
