@@ -2198,7 +2198,7 @@ function EditContractDates({ contractId, apt, initialFrom, initialTo, initialCon
         {t("Зберегти дати")}
       </button>
       {onCancel && <button type="button" onClick={onCancel} className="rounded p-1 text-slate-400 hover:text-slate-600" title={t("Скасувати")}><XCircle className="h-3.5 w-3.5" /></button>}
-      {apt && <div className="basis-full"><AptHint {...apt} from={effFrom || null} to={dateTo || null} onPick={setDateTo} /></div>}
+      {apt && <div className="basis-full"><AptHint {...apt} excludeContractId={contractId} from={effFrom || null} to={dateTo || null} onPick={setDateTo} /></div>}
     </div>
   );
 }

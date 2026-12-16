@@ -37,7 +37,7 @@ export function AptLimitBlock({ workerId, place }: { workerId: number; place: "t
           <button type="button" onClick={() => setAdding(true)} className="ml-auto inline-flex items-center gap-1 text-slate-500 hover:text-red-600"><Plus className="h-3 w-3" /> {t("працював там раніше")}</button>
         )}
       </div>
-      {data.clients.map(c => <ClientRow key={c.key} c={c} workerId={workerId} canEdit={data.canEdit} t={t} />)}
+      {data.clients.map(c => <ClientRow key={c.key} c={c} workerId={workerId} t={t} />)}
       {adding && data.addable.map(f => (
         <div key={f.id} className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
           <span className="font-medium">{f.name}</span>
@@ -48,10 +48,11 @@ export function AptLimitBlock({ workerId, place }: { workerId: number; place: "t
   );
 }
 
-function ClientRow({ c, workerId, canEdit, t }: { c: AptClient; workerId: number; canEdit: boolean; t: TFn }) {
+function ClientRow({ c, workerId, t }: { c: AptClient; workerId: number; t: TFn }) {
   const [edit, setEdit] = useState(false);
   const tone = TONE[c.level];
-  const withSince = c.factories.find(f => f.since) ?? c.factories[0]!;
+  // дата вже вписана — правимо саме її; інакше — першу фабрику клієнта зі свого доступу
+  const withSince = c.factories.find(f => f.since) ?? c.factories.find(f => f.editable) ?? c.factories[0]!;
   return (
     <div className="text-xs">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -69,7 +70,7 @@ function ClientRow({ c, workerId, canEdit, t }: { c: AptClient; workerId: number
       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-slate-400">
         {edit ? <SinceEdit workerId={workerId} factoryId={withSince.id} value={withSince.since} t={t} onClose={() => setEdit(false)} /> : <>
           <span>{t("працює в цього клієнта з")}: {withSince.since ? <b className="font-medium text-slate-600">{dmy(withSince.since)}</b> : t("з першої умови в системі")}</span>
-          {canEdit && <button type="button" onClick={() => setEdit(true)} className="rounded p-0.5 hover:text-red-600" title={t("Вписати, з якого дня людина працює в цього клієнта (стаж до системи)")}><Pencil className="h-3 w-3" /></button>}
+          {withSince.editable && <button type="button" onClick={() => setEdit(true)} className="rounded p-0.5 hover:text-red-600" title={t("Вписати, з якого дня людина працює в цього клієнта (стаж до системи)")}><Pencil className="h-3 w-3" /></button>}
         </>}
       </div>
     </div>
@@ -99,16 +100,17 @@ function SinceEdit({ workerId, factoryId, value, t, onClose }: { workerId: numbe
 const dayBefore = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
 
 /** Підказка біля дати кінця: до якого дня умова вкладається в ліміт; червона — якщо вибрана дата пізніша. */
-export function AptHint({ workerId, factoryId, companyId, from, to, onPick }: { workerId: number; factoryId: number | null; companyId: number | null; from: string | null; to: string | null; onPick?: (d: string) => void }) {
+export function AptHint({ workerId, factoryId, companyId, from, to, excludeContractId, onPick }: { workerId: number; factoryId: number | null; companyId: number | null; from: string | null; to: string | null; excludeContractId?: number; onPick?: (d: string) => void }) {
   const t = useT();
   const { data } = useQuery<{ contract: AptContract | null }>({
-    queryKey: ["apt-contract", workerId, factoryId, companyId, from], enabled: factoryId != null,
-    queryFn: () => get(`/workers/${workerId}/apt-limit?factoryId=${factoryId}${companyId ? `&companyId=${companyId}` : ""}${from ? `&from=${from}` : ""}`),
+    queryKey: ["apt-contract", workerId, factoryId, companyId, from, excludeContractId ?? null], enabled: factoryId != null,
+    queryFn: () => get(`/workers/${workerId}/apt-limit?factoryId=${factoryId}${companyId ? `&companyId=${companyId}` : ""}${from ? `&from=${from}` : ""}${excludeContractId ? `&excludeContractId=${excludeContractId}` : ""}`),
   });
   const c = data?.contract;
   if (factoryId == null || !c?.applies || !c.blockedFrom) return null;
   const last = dayBefore(c.blockedFrom);
-  const none = from ? last < from : false; // ліміт вичерпано ще до початку
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const none = last < (from ?? today); // ліміт вичерпано ще до початку
   const bad = none || !to || to > last;
   return (
     <div className={`text-xs ${bad ? "font-medium text-rose-600" : "text-slate-400"}`}>

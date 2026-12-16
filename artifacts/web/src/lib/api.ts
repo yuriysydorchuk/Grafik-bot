@@ -224,7 +224,7 @@ export interface LegalizationRow {
 }
 // Ліміт агенційної праці (#90): GET /workers/:id/apt-limit (services/aptLimit.ts)
 export interface AptClient {
-  key: string; clientName: string; factories: { id: number; name: string; since: string | null }[];
+  key: string; clientName: string; factories: { id: number; name: string; since: string | null; editable?: boolean }[];
   usedDays: number; limitDays: number; blockedFrom: string | null; contractTo: string | null; hasContract: boolean;
   level: "ok" | "soon" | "over"; contractExceeds: boolean;
 }

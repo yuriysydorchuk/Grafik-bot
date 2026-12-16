@@ -818,15 +818,17 @@ router.get("/workers/:id/apt-limit", requireAnyCap(...APT_EDIT, "legalization"),
   const { loadAptLimits, aptForContract, aptFactoriesOf } = await import("../services/aptLimit");
   const num = (v: unknown) => { const n = Number(v); return Number.isInteger(n) && n > 0 ? n : null; };
   const factoryId = num(req.query.factoryId);
-  if (factoryId) return ok(res, { contract: await aptForContract(workerId, factoryId, num(req.query.companyId), isRealDate(req.query.from) ? req.query.from : null) });
+  if (factoryId) return ok(res, { contract: await aptForContract(workerId, factoryId, num(req.query.companyId), isRealDate(req.query.from) ? req.query.from : null, undefined, num(req.query.excludeContractId)) });
   const clients = (await loadAptLimits([workerId])).get(workerId) ?? [];
   const shown = new Set(clients.flatMap(c => c.factories.map(f => f.id)));
   const canEdit = !isReadOnly(req.admin!.role, req.admin!.caps) && APT_EDIT.some(c => hasCap(req.admin!.role, req.admin!.caps, c));
   // вписати стаж скоуп-адмін може лише по фабриці свого доступу
-  ok(res, { clients, addable: (await aptFactoriesOf(workerId)).filter(f => !shown.has(f.id) && factoryInScope(req.admin!.scope, f.id)), canEdit });
+  const scoped = clients.map(c => ({ ...c, factories: c.factories.map(f => ({ ...f, editable: canEdit && factoryInScope(req.admin!.scope, f.id) })) }));
+  ok(res, { clients: scoped, addable: (await aptFactoriesOf(workerId)).filter(f => !shown.has(f.id) && factoryInScope(req.admin!.scope, f.id)), canEdit });
 });
 router.put("/workers/:id/apt-since", requireAnyCap(...APT_EDIT), async (req: AuthedRequest, res) => {
   const workerId = Number(req.params.id), factoryId = Number(req.body?.factoryId), since = req.body?.since ?? null;
+  if (!Number.isInteger(workerId) || workerId <= 0) return fail(res, 400, "Невірний id");
   if (!Number.isInteger(factoryId) || factoryId <= 0) return fail(res, 400, "Вкажіть фабрику");
   if (!factoryInScope(req.admin!.scope, factoryId)) return fail(res, 403, "Фабрика поза вашим доступом");
   const { warsawToday } = await import("../services/taskUtils");

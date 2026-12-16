@@ -101,6 +101,9 @@ export async function mergeWorkers(keepId: number, dropId: number, opts: { admin
         AND EXISTS (SELECT 1 FROM ${sql.identifier(t)} k WHERE k.worker_id = ${keepId} AND k.month = d.month AND k.factory_id IS NOT DISTINCT FROM d.factory_id)`);
       await tx.execute(sql`UPDATE ${sql.identifier(t)} SET worker_id = ${keepId} WHERE worker_id = ${dropId}`);
     }
+    // «працює в цього клієнта з» (#90): якщо дата є в обох — лишається раніша, інакше стаж у ліміті 18 місяців губиться
+    await tx.execute(sql`UPDATE worker_client_since k SET since = d.since, updated_at = now() FROM worker_client_since d
+      WHERE k.worker_id = ${keepId} AND d.worker_id = ${dropId} AND d.factory_id = k.factory_id AND d.since < k.since`);
     // унікальні пари (worker, factory/month): переносимо лише ті, яких у keep ще нема
     for (const [t, col] of [["worker_factories", "factory_id"], ["worker_factory_codes", "factory_id"], ["transport_fee_members", "factory_id"], ["hours_month_exclusions", "month"], ["worker_notify_hours", "factory_id"], ["worker_factory_positions", "factory_id"], ["worker_client_since", "factory_id"]] as const) {
       await tx.execute(sql`UPDATE ${sql.identifier(t)} d SET worker_id = ${keepId} WHERE d.worker_id = ${dropId}
