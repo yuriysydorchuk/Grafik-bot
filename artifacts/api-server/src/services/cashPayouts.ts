@@ -220,8 +220,8 @@ export async function cancelCashPayout(id: number, adminId: number | null, reaso
   if (!p) throw new CashPayoutError("Видачу не знайдено", "notFound");
   if (p.cancelledAt) return p;
   const [upd] = await db.update(cashPayoutsTable).set({ cancelledAt: new Date(), cancelledBy: adminId, cancelReason: reason.trim() || null })
-    .where(eq(cashPayoutsTable.id, id)).returning();
-  return upd!;
+    .where(and(eq(cashPayoutsTable.id, id), isNull(cashPayoutsTable.cancelledAt))).returning();
+  return upd ?? (await loadCashPayout(id))!; // скасували паралельно — перший запис (хто, коли, чому) не перезаписуємо
 }
 
 export async function listWorkerCashPayouts(workerId: number) {

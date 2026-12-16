@@ -1014,9 +1014,15 @@ export function undoContractDataRefresh(contractId: number, adminId: number | nu
 // Зберігає PNG на диск (доказова база), перерендерює кожен файл пакета з
 // підставленим підписом у місце {%Podpis odręczny pracownik(a)%}. Статус →
 // worker_signed (НЕ signed — компанія підписує у відповідь, finalizeContractSignature).
-export async function applyWorkerSignature(contractId: number, signaturePngBase64: string): Promise<{ signedFiles: number }> {
+export function applyWorkerSignature(contractId: number, signaturePngBase64: string): Promise<{ signedFiles: number }> {
+  return withCompanySignLock(contractId, () => applyWorkerSignatureLocked(contractId, signaturePngBase64));
+}
+async function applyWorkerSignatureLocked(contractId: number, signaturePngBase64: string): Promise<{ signedFiles: number }> {
   const [contract] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!contract) throw new Error("Пакет не знайдено");
+  // офіс повернув попередній підпис, поки людина підписувала за новим лінком, — чинний файл не перезаписуємо
+  const lastResign = ((contract.data as { _resigned?: ResignEntry[] } | null)?._resigned ?? []).at(-1);
+  if (lastResign?.undoneAt && ["worker_signed", "signed"].includes(contract.status)) throw new Error("Лінк відкликано.");
 
   const b64 = signaturePngBase64.replace(/^data:image\/png;base64,/, "");
   const sigBytes = Buffer.from(b64, "base64");
@@ -1149,7 +1155,8 @@ export async function sendContractForSignature(contractId: number, adminId: numb
   const link = base ? `${base}/sign/${token}` : null;
   let notified = false;
   if (worker?.telegramId && link) { const { sendSignLink } = await import("../bot/notify"); notified = await sendSignLink(worker.telegramId, worker.language ?? "uk", link); }
-  await db.update(contractsTable).set({ status: "sent", sentAt: new Date(), updatedAt: new Date() }).where(inArray(contractsTable.id, bundle));
+  await db.update(contractsTable).set({ status: "sent", sentAt: new Date(), updatedAt: new Date() })
+    .where(and(inArray(contractsTable.id, bundle), inArray(contractsTable.status, [...CONTRACT_SENDABLE]))); // поки слали — офіс міг повернути підпис (#102)
   return { token, link, notified, bundledCount: siblings.length };
 }
 
@@ -1160,11 +1167,17 @@ export async function sendContractForSignature(contractId: number, adminId: numb
  * шляхи знімаються (знову віддається unsigned PDF), токени попереднього підпису ревокуються, подія
  * `resigned` — у signature_events. Далі — звичайний sendContractForSignature без бандлу.
  */
-export async function resignContract(contractId: number, adminId: number | null): Promise<{ token: string; link: string | null; notified: boolean; bundledCount: number; previousStatus: string }> {
+export function resignContract(contractId: number, adminId: number | null): Promise<{ token: string; link: string | null; notified: boolean; bundledCount: number; previousStatus: string }> {
+  return withCompanySignLock(contractId, () => resignContractLocked(contractId, adminId));
+}
+async function resignContractLocked(contractId: number, adminId: number | null): Promise<{ token: string; link: string | null; notified: boolean; bundledCount: number; previousStatus: string }> {
   const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
   if (!c) throw new Error("Умову не знайдено");
   if (!["worker_signed", "signed"].includes(c.status)) throw new Error(`Підписати заново можна лише підписану умову (поточний статус: ${c.status})`);
-  const files = await db.select({ id: contractFilesTable.id, signedPath: contractFilesTable.signedPath, signedSha256: contractFilesTable.signedSha256 }).from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  const files = await db.select({ id: contractFilesTable.id, unsignedPath: contractFilesTable.unsignedPath, signedPath: contractFilesTable.signedPath, signedSha256: contractFilesTable.signedSha256 }).from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  // завантажений скан (чи умова з HRappka без файлу) не має непідписаного PDF: «заново» зняло б єдиний файл,
+  // і людина отримала б на підпис порожній пакет (зголошення #102 — скан зник з профілю)
+  if (!files.length || files.some(f => !f.unsignedPath)) throw new Error("Цю умову підписано не в системі (завантажений скан) — заново підписати її не можна. Згенеруйте нову умову або завантажте новий підписаний скан");
   const data = (c.data ?? {}) as Record<string, unknown>;
   const history = Array.isArray(data._resigned) ? data._resigned as unknown[] : [];
   history.push({
@@ -1183,6 +1196,48 @@ export async function resignContract(contractId: number, adminId: number | null)
   await contractLegalityChanged(c.workerId);
   const r = await sendContractForSignature(contractId, adminId, { bundle: false });
   return { ...r, previousStatus: c.status };
+}
+
+/**
+ * Скасувати «Підписати заново» (зголошення #102): натиснули помилково, а людина ще не підписала — повертаємо
+ * попередній підписаний стан з останнього нескасованого запису `data._resigned[]` (статус, час, підписи, файли),
+ * новий лінк гасимо. Запис історії лишається з позначкою `undoneAt`.
+ */
+type ResignEntry = {
+  at: string; status: string; signedAt: string | null; companySignedAt: string | null; companySignedBy: number | null;
+  workerSignaturePath: string | null; files: { fileId: number; signedPath: string; signedSha256: string | null }[]; undoneAt?: string; undoneBy?: number | null;
+};
+export function undoResignContract(contractId: number, adminId: number | null): Promise<Contract> {
+  return withCompanySignLock(contractId, () => undoResignContractLocked(contractId, adminId));
+}
+async function undoResignContractLocked(contractId: number, adminId: number | null): Promise<Contract> {
+  const { signatureTokensTable } = await import("@workspace/db");
+  const updated = await db.transaction(async tx => {
+    const [c] = await tx.select().from(contractsTable).where(eq(contractsTable.id, contractId)).for("update");
+    if (!c) throw new Error("Умову не знайдено");
+    if (!["approved", "sent"].includes(c.status)) throw new Error(`Повернути попередній підпис можна, лише поки умову не підписано заново (поточний статус: ${c.status})`);
+    const history = ((c.data as Record<string, unknown> | null)?._resigned ?? []) as ResignEntry[];
+    const last = history.at(-1);
+    if (!last || last.undoneAt) throw new Error("Цю умову не надсилали на повторний підпис");
+    for (const f of last.files) {
+      if (!fs.existsSync(path.join(UPLOADS_ROOT, f.signedPath))) throw new Error("Попередній підписаний файл не знайдено на диску");
+      await tx.update(contractFilesTable).set({ signedPath: f.signedPath, signedSha256: f.signedSha256 })
+        .where(and(eq(contractFilesTable.id, f.fileId), eq(contractFilesTable.contractId, contractId)));
+    }
+    const marked = [...history.slice(0, -1), { ...last, undoneAt: new Date().toISOString(), undoneBy: adminId }];
+    const [row] = await tx.update(contractsTable).set({
+      status: last.status as Contract["status"], signedAt: last.signedAt ? new Date(last.signedAt) : null, workerSignaturePath: last.workerSignaturePath,
+      companySignedAt: last.companySignedAt ? new Date(last.companySignedAt) : null, companySignedBy: last.companySignedBy,
+      data: sql`${contractsTable.data} || ${JSON.stringify({ _resigned: marked })}::jsonb`, updatedAt: new Date(),
+    }).where(eq(contractsTable.id, contractId)).returning();
+    await tx.update(signatureTokensTable).set({ revokedAt: new Date() })
+      .where(and(sql`(${signatureTokensTable.contractId} = ${contractId} or ${signatureTokensTable.extraContractIds} @> ${JSON.stringify([contractId])}::jsonb)`,
+        isNull(signatureTokensTable.usedAt), isNull(signatureTokensTable.revokedAt)));
+    await tx.insert(signatureEventsTable).values({ contractId, event: "resign_undone", extra: { by: adminId } });
+    return row!;
+  });
+  await contractLegalityChanged(updated.workerId);
+  return updated;
 }
 
 // «Зняти підпис фірми» (зголошення #67, рішення власника 08.12.2026): умову підписано обома, а дату треба

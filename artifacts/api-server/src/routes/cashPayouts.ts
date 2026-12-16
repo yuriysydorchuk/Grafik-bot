@@ -55,7 +55,7 @@ router.post("/advances/:id/cash-payout", CP_WRITE, async (req: AuthedRequest, re
 });
 
 router.get("/cash-payouts/print.pdf", CP, async (req: AuthedRequest, res) => {
-  const ids = [...new Set(String(req.query.ids ?? "").split(",").map(Number).filter(n => Number.isInteger(n) && n > 0))];
+  const ids = [...new Set(String(req.query.ids ?? "").split(",").map(Number).filter(n => Number.isInteger(n) && n > 0 && n < 1e9))];
   if (!ids.length || ids.length > 200) return res.status(400).json({ error: "Вкажіть від 1 до 200 документів" });
   for (const id of ids) if (!(await cashPayoutAllowed(req.admin?.scope, id))) return res.status(403).json({ error: "forbidden" });
   try {

@@ -986,6 +986,16 @@ router.post("/contracts/:id/resign", WD, async (req: AuthedRequest, res) => {
   }
 });
 
+// Помилково натиснули «Підписати заново» (#102): поки людина не підписала — повернути попередній підпис і файли.
+router.post("/contracts/:id/resign-undo", WD, async (req: AuthedRequest, res) => {
+  try {
+    const { undoResignContract } = await import("../services/contracts");
+    ok(res, await undoResignContract(Number(req.params.id), req.admin?.adminId ?? null));
+  } catch (e: any) {
+    fail(res, /Умову не знайдено/i.test(e?.message ?? "") ? 404 : 400, e?.message ?? "Не вдалося повернути попередній підпис");
+  }
+});
+
 // Стрім PDF (unsigned — до підписання; signed зʼявляється після /sign/:token).
 router.get("/contracts/:id/files/:fileId", WD, async (req, res) => {
   const contractId = Number(req.params.id);

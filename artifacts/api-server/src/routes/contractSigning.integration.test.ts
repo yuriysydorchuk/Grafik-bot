@@ -325,6 +325,37 @@ test("resign (#43): підписану умову можна анулювати 
   assert.equal(c2!.status, "worker_signed");
 });
 
+test("resign-undo (#102): повертає попередній підпис і файли, новий лінк гасне; після нового підпису — 400", opts, async () => {
+  const { factoryId, companyId } = await mkFactory();
+  const workerId = await mkVerifiedWorker(companyId);
+  const { contractId, token } = await mkSentContract(workerId, factoryId);
+  const undo = () => request(app).post(`/api/contracts/${contractId}/resign-undo`).set("Cookie", owner).set(H);
+  assert.equal((await undo()).status, 400, "повторного підпису не було");
+  await request(app).post(`/api/sign/${token}/consent`).set(H);
+  await request(app).post(`/api/sign/${token}`).set(H).send({ signature: TINY_PNG });
+  await request(app).post(`/api/contracts/${contractId}/finalize`).set("Cookie", owner).set(H);
+  const [before] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+  const filesBefore = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  const r = await request(app).post(`/api/contracts/${contractId}/resign`).set("Cookie", owner).set(H);
+  assert.equal((await undo()).status, 200);
+  const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+  assert.equal(c!.status, "signed"); assert.deepEqual(c!.signedAt, before!.signedAt); assert.deepEqual(c!.companySignedAt, before!.companySignedAt);
+  assert.equal(c!.companySignedBy, before!.companySignedBy); assert.equal(c!.workerSignaturePath, before!.workerSignaturePath);
+  const filesAfter = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  assert.deepEqual(filesAfter.map(f => f.signedPath), filesBefore.map(f => f.signedPath));
+  assert.notEqual((await request(app).get(`/api/sign/${r.body.token}`)).status, 200, "новий лінк більше не діє");
+  assert.equal((await undo()).status, 400, "вдруге скасовувати нема чого");
+  // підпис, що почався за новим лінком до скасування, чинну умову не перезаписує
+  const { applyWorkerSignature } = await import("../services/contracts.ts");
+  await assert.rejects(applyWorkerSignature(contractId, TINY_PNG), /відкликано/);
+  assert.equal((await db.select().from(contractsTable).where(eq(contractsTable.id, contractId)))[0]!.status, "signed");
+  // друге «заново» після скасування, але вже підписане людиною — не скасовується
+  const r2 = await request(app).post(`/api/contracts/${contractId}/resign`).set("Cookie", owner).set(H);
+  await request(app).post(`/api/sign/${r2.body.token}/consent`).set(H);
+  await request(app).post(`/api/sign/${r2.body.token}`).set(H).send({ signature: TINY_PNG });
+  assert.equal((await undo()).status, 400);
+});
+
 test("finalize: гейт workerDocs — 403 без capability", opts, async () => {
   const { factoryId, companyId } = await mkFactory();
   const workerId = await mkVerifiedWorker(companyId);

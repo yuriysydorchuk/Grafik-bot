@@ -35,6 +35,9 @@ test("імпорт підписаної умови: signed + файл + hasUmowa
   // віддається тим самим маршрутом, що й згенеровані пакети
   const dl = await request(app).get(`/api/contracts/${c!.id}/files/${f!.id}`).set("Cookie", owner);
   assert.equal(dl.status, 200); assert.equal(dl.headers["content-type"], "application/pdf");
+  // #102: «Підписати заново» на скані зняло б єдиний файл — відмова, файл на місці
+  assert.equal((await request(app).post(`/api/contracts/${c!.id}/resign`).set("Cookie", owner).set(H)).status, 400);
+  assert.equal((await request(app).get(`/api/contracts/${c!.id}/files/${f!.id}`).set("Cookie", owner)).status, 200);
   // вісь «умова»: імпортована — це umowa
   const lc = await loadWorkerContracts(w!.id);
   assert.equal(lc.length, 1); assert.equal(lc[0]!.hasUmowa, true); assert.equal(lc[0]!.status, "signed");

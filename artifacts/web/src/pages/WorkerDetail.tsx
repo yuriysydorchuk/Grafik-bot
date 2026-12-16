@@ -1811,6 +1811,14 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
     onSuccess: r => { onSaved(); toast.success(r.notified ? t("Попередній підпис анульовано — новий лінк надіслано в Telegram") : t("Попередній підпис анульовано — лінк створено"), { description: !r.notified && r.link ? r.link : undefined }); },
     onError: (e: any) => toast.error(e.message),
   });
+  // «Підписати заново» натиснули помилково (#102): поки людина не підписала, попередній підпис і файли можна повернути
+  const lastResign = (c.data as { _resigned?: { undoneAt?: string }[] } | null)?._resigned?.at(-1);
+  const canUndoResign = ["approved", "sent"].includes(c.status) && !!lastResign && !lastResign.undoneAt;
+  const undoResign = useMutation({
+    mutationFn: (id: number) => post(`/contracts/${id}/resign-undo`),
+    onSuccess: () => { onSaved(); toast.success(t("Попередній підпис повернуто, новий лінк більше не діє")); },
+    onError: (e: any) => toast.error(e.message),
+  });
   const send = useMutation({
     mutationFn: (id: number) => post<{ notified: boolean; link: string | null; bundledCount: number }>(`/contracts/${id}/send`),
     onSuccess: r => {
@@ -1888,7 +1896,12 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
               onClick={async () => { if (await confirm({ title: t("Зняти підпис фірми?"), message: t("Умова повернеться у стан «підписав працівник»: печатка й підпис фірми зникнуть з файлів, підпис працівника лишиться. Після цього можна змінити дати — вони потраплять у документ — і підписати від компанії ще раз."), confirmText: t("Зняти підпис фірми") })) unsignCompany.mutate(c.id); }}
               className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200" title={t("Зняти підпис фірми, щоб виправити дати в документі й підписати знову")}>{t("Зняти підпис фірми")}</button>
           )}
-          {!archived && ["worker_signed", "signed"].includes(c.status) && (
+          {canUndoResign && (
+            <button disabled={undoResign.isPending}
+              onClick={async () => { if (await confirm({ title: t("Повернути попередній підпис?"), message: t("Умова знову стане підписаною, як була до «Підписати заново», з попереднім файлом. Новий лінк на підпис перестане діяти."), confirmText: t("Повернути підпис") })) undoResign.mutate(c.id); }}
+              className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200" title={t("«Підписати заново» натиснули помилково — повернути попередній підписаний файл")}>{t("Повернути підпис")}</button>
+          )}
+          {!archived && !c.data?.imported && ["worker_signed", "signed"].includes(c.status) && (
             <button disabled={resign.isPending}
               onClick={async () => { if (await confirm({ title: t("Підписати заново?"), message: t("Поточний підпис (і підпис фірми) анулюється, старий підписаний файл лишається в історії умови. Працівник отримає новий лінк на той самий документ; після його підпису фірма підписує, як і раніше."), danger: true, confirmText: t("Надіслати на новий підпис") })) resign.mutate(c.id); }}
               className="rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100" title={t("Підпис непридатний (крапочки, не та людина) — анулювати й підписати ще раз")}>{t("Підписати заново")}</button>
