@@ -1010,6 +1010,202 @@ export function undoContractDataRefresh(contractId: number, adminId: number | nu
   });
 }
 
+// ── Зміна підписанта фірми ────────────────────────────────────────────────────
+// 17.12.2026, рішення власника: документи ESO (Euro Support Outsourcing) від фірми підписує Yuriy Sydorchuk
+// замість Tetiany Sydorchuk — печатка та сама, новий лише підпис у картинці uploads/company/stamp-<id>.png.
+// Уже згенеровані документи приводяться до ЧИННОГО підписанта без зміни статусу й без нового підпису
+// працівника: у знімку даних міняється лише «Reprezentant firmy» (на чинного з картки фірми), файли
+// перерендерюються — підписаний обома з підписом працівника й чинною печаткою, підписаний працівником — лише
+// з його підписом, чернетка з печаткою (zaświadczenie, ZCNA) — з чинною печаткою.
+// Це єдиний шлях, що міняє файл, підписаний обома, без «Зняти підпис фірми» (#67): змісту умови він не чіпає,
+// і це ПЕРЕВІРЯЄТЬСЯ — текст нового PDF мусить збігтися зі старим (окрім імені представника). Розбіжність
+// (шаблон правили після генерації; умова без `_lang`, а мова бота людини вже інша) = відмова `textDrift`.
+// Для умови без `_lang` мова добирається за текстом старого файла й записується в знімок.
+// Попередні файли з диска не зникають — їхні шляхи лежать у події `company_restamped`.
+const REPRESENTATIVE_KEY = "Reprezentant firmy";
+export class ContractRestampError extends Error {
+  code: string; extra: Record<string, unknown>;
+  constructor(message: string, code: string, extra: Record<string, unknown> = {}) { super(message); this.code = code; this.extra = extra; }
+}
+export type RestampDrift = { fileId: number; title: string; which: "unsigned" | "signed"; old: string; fresh: string };
+export type ContractRestampResult = {
+  applied: boolean; status: string; lang: Lang; langFixed: boolean;
+  representative: { from: string; to: string } | null;
+  files: { fileId: number; title: string; unsigned: boolean; signed: boolean }[];
+  drift: RestampDrift[];
+};
+export function restampCompanySignature(contractId: number, opts: { adminId?: number | null; dryRun?: boolean; allowDrift?: boolean } = {}): Promise<ContractRestampResult> {
+  return withCompanySignLock(contractId, () => restampCompanySignatureLocked(contractId, opts));
+}
+async function restampCompanySignatureLocked(contractId: number, opts: { adminId?: number | null; dryRun?: boolean; allowDrift?: boolean }): Promise<ContractRestampResult> {
+  const { pdfTextAndImages } = await import("./pdfText");
+  const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
+  if (!c) throw new ContractRestampError("Умову не знайдено", "notFound");
+  if (REFRESH_DEAD.has(c.status)) throw new ContractRestampError(`Умова в термінальному статусі (${c.status})`, "dead");
+  const old = (c.data ?? {}) as Record<string, string>;
+  const files = (await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId))).filter(f => f.templateId);
+  const scan = (why: string) => new ContractRestampError(why, "scan");
+  if ((old as Record<string, unknown>).imported === true || !files.length) throw scan("Документ завантажено сканом або без шаблону — перерендерити нема з чого");
+  const tpls = await db.select().from(documentTemplatesTable).where(inArray(documentTemplatesTable.id, files.map(f => f.templateId!)));
+  if (files.some(f => !tpls.some(t => t.id === f.templateId))) throw scan("Шаблон документа видалено — перерендерити нема з чого");
+  const signedByBoth = c.status === "signed";
+  const hasSigned = files.some(f => f.signedPath);
+  const sigPath = c.workerSignaturePath ? path.join(UPLOADS_ROOT, c.workerSignaturePath) : null;
+  // підписаний файл без PNG підпису працівника = підписаний скан поверх згенерованого пакета
+  if (hasSigned && (!sigPath || !fs.existsSync(sigPath))) throw scan("Підписаний файл є, а підпису працівника в системі немає (скан) — перерендерити нема з чого");
+  const workerSignatureDataUrl = hasSigned ? `data:image/png;base64,${(await fs.promises.readFile(sigPath!)).toString("base64")}` : undefined;
+  const stamp = await companyStampDataUrl(c.companyId ?? null);
+  // без картинки не відрізнити чернетку з печаткою від чернетки без неї — і підписаний обома файл лишився б без підпису фірми
+  if (!stamp) throw new ContractRestampError("Печатка фірми не знайдена (uploads/company/stamp-<companyId>.png або COMPANY_STAMP_PNG)", "noStamp");
+
+  const [company] = c.companyId ? await db.select({ representative: companiesTable.representative }).from(companiesTable).where(eq(companiesTable.id, c.companyId)) : [];
+  const newRep = company?.representative?.trim() ?? "";
+  const oldRep = (old[REPRESENTATIVE_KEY] ?? "").trim();
+  const representative = newRep && oldRep && oldRep !== newRep ? { from: oldRep, to: newRep } : null;
+  const data: Record<string, string> = representative ? { ...old, [REPRESENTATIVE_KEY]: representative.to } : old;
+
+  const [worker] = await db.select({ language: workersTable.language }).from(workersTable).where(eq(workersTable.id, c.workerId));
+  const primary = contractLang(c.data, worker?.language);
+  const explicitLang = typeof (old as Record<string, unknown>)[DATA_LANG] === "string" && (LANGS as string[]).includes(old[DATA_LANG]!);
+  const bodiesOf = (templateId: number) => (tpls.find(t => t.id === templateId)!.body ?? {}) as Record<string, string>;
+  // без маркера мови документ міг бути зібраний іншою мовою, ніж теперішня мова бота, — перебираємо мови шаблонів
+  const langs: Lang[] = explicitLang ? [primary] : [primary, ...LANGS.filter(l => l !== primary && files.some(f => bodiesOf(f.templateId!)[l]))];
+
+  // що саме перезбирати, вирішуємо ОДИН раз для всіх мов-кандидатів: інакше мова, у чиєму тексті шаблону немає
+  // представника чи підпису фірми, «збіглась» би лише тому, що файл не перезбирався (ревʼю codex 17.12.2026)
+  const needOf = new Map(files.map(f => {
+    const bodies = langs.map(l => bodiesOf(f.templateId!)[l] || bodiesOf(f.templateId!).pl || "");
+    return [f.id, {
+      usesRep: !!representative && bodies.some(b => extractPlaceholderKeys(b).includes(REPRESENTATIVE_KEY)),
+      hasCompanySig: bodies.some(b => COMPANY_SIG_RE.test(b)),
+    }] as const;
+  }));
+  const readOld = async (rel: string | null) => {
+    const p = rel ? path.join(UPLOADS_ROOT, rel) : null;
+    return p && fs.existsSync(p) ? new Uint8Array(await fs.promises.readFile(p)) : null;
+  };
+  const swapRep = (t: string) => {
+    if (!representative) return t;
+    const strip = (v: string) => v.normalize("NFC").replace(/\s+/g, "");
+    return t.split(strip(representative.from)).join(strip(representative.to));
+  };
+  type Out = { file: (typeof files)[number]; unsigned?: Uint8Array; unsignedName?: string; unsignedSha?: string; pageCount?: number; signed?: Uint8Array; signedName?: string; signedSha?: string };
+  const build = async (lang: Lang) => {
+    const outs: Out[] = []; const drift: RestampDrift[] = [];
+    const check = async (file: (typeof files)[number], which: "unsigned" | "signed", oldBytes: Uint8Array | null, fresh: Uint8Array, usesRep: boolean) => {
+      if (!oldBytes) { drift.push({ fileId: file.id, title: file.title, which, old: "(попереднього файла немає на диску)", fresh: "" }); return; }
+      const was = await pdfTextAndImages(oldBytes), now = await pdfTextAndImages(fresh);
+      const want = usesRep ? swapRep(was.text) : was.text, got = now.text;
+      if (want !== got) {
+        let i = 0; while (i < want.length && i < got.length && want[i] === got[i]) i++;
+        drift.push({ fileId: file.id, title: file.title, which, old: want.slice(Math.max(0, i - 60), i + 120), fresh: got.slice(Math.max(0, i - 60), i + 120) });
+      } else if (was.images !== now.images) {
+        // текст той самий, а картинок інша кількість: зник чи зʼявився підпис (шаблон лишився без місця підпису тощо)
+        drift.push({ fileId: file.id, title: file.title, which, old: `зображень у файлі: ${was.images}`, fresh: `зображень у файлі: ${now.images}` });
+      }
+    };
+    for (const file of files) {
+      const tpl = tpls.find(t => t.id === file.templateId)!;
+      const body = bodiesOf(tpl.id)[lang] || bodiesOf(tpl.id).pl || "";
+      const { usesRep, hasCompanySig } = needOf.get(file.id)!;
+      const oldUnsigned = await readOld(file.unsignedPath);
+      // печатка на чернетці (stampDraftWithCompany): у старому превʼю на одне зображення більше, ніж у тому самому
+      // документі без печатки
+      let stampedDraft = false;
+      if (hasCompanySig && oldUnsigned) {
+        const bare = await renderHtmlToPdf(substitutePlaceholders(body, data));
+        stampedDraft = (await pdfTextAndImages(oldUnsigned)).images > (await pdfTextAndImages(bare)).images;
+      }
+      const needUnsigned = !!file.unsignedPath && (usesRep || stampedDraft);
+      const needSigned = !!file.signedPath && (usesRep || (signedByBoth && hasCompanySig));
+      if (!needUnsigned && !needSigned) continue;
+      const out: Out = { file };
+      if (needUnsigned) {
+        out.unsigned = await renderHtmlToPdf(substitutePlaceholders(body, data, stampedDraft ? { companyStampDataUrl: stamp } : {}));
+        out.unsignedName = makeStoredName(`restamped-${file.id}.pdf`);
+        out.unsignedSha = crypto.createHash("sha256").update(out.unsigned).digest("hex");
+        out.pageCount = (await PDFDocument.load(out.unsigned)).getPageCount();
+        await check(file, "unsigned", oldUnsigned, out.unsigned, usesRep);
+      }
+      if (needSigned) {
+        // підпис керівника BHP — лише документу, який фірма підписала вже ПРИ ЦЬОМУ файлі підпису: Karta szkolenia,
+        // підписана до його появи (06.12.2026), лишається без нього. Файл замінили пізніше — підпису не ставимо, і
+        // звірка кількості зображень відмовить, а не підмінить підпис мовчки (ревʼю codex / agy 17.12.2026)
+        const supPath = signedByBoth && SUPERVISOR_SIG_RE.test(body) ? supervisorSignaturePath() : null;
+        const supervisor = supPath && c.companySignedAt && c.companySignedAt >= (await fs.promises.stat(supPath)).mtime ? await supervisorSignatureDataUrl() : undefined;
+        out.signed = await renderHtmlToPdf(substitutePlaceholders(body, data, signedByBoth
+          ? { workerSignatureDataUrl, companyStampDataUrl: stamp, supervisorSignatureDataUrl: supervisor } : { workerSignatureDataUrl }));
+        const oldSigned = await readOld(file.signedPath);
+        out.signedName = makeStoredName(`signed-${file.id}.pdf`);
+        out.signedSha = crypto.createHash("sha256").update(out.signed).digest("hex");
+        await check(file, "signed", oldSigned, out.signed, usesRep);
+      }
+      outs.push(out);
+    }
+    return { lang, outs, drift };
+  };
+  let plan = await build(langs[0]!);
+  for (const lang of langs.slice(1)) {
+    if (!plan.drift.length) break;
+    const alt = await build(lang);
+    if (!alt.drift.length) plan = alt;
+  }
+  // маркер мови дописуємо лише доведеній: звірено текст КОЖНОГО документа пакета. Мова, якою жоден шаблон пакета
+  // не має тексту, насправді дала польський документ — так і записуємо, щоб пізніший переклад шаблону його не змінив
+  const provenLang: Lang = files.some(f => bodiesOf(f.templateId!)[plan.lang]) ? plan.lang : "pl";
+  const langFixed = !explicitLang && !plan.drift.length && plan.outs.length === files.length
+    && plan.outs.every(o => (o.unsigned || !o.file.unsignedPath) && (o.signed || !o.file.signedPath));
+  const result: ContractRestampResult = {
+    applied: false, status: c.status, lang: langFixed ? provenLang : plan.lang, langFixed, representative, drift: plan.drift,
+    files: plan.outs.map(o => ({ fileId: o.file.id, title: o.file.title, unsigned: !!o.unsigned, signed: !!o.signed })),
+  };
+  if (opts.dryRun || !plan.outs.length) return result;
+  // allowDrift — свідоме рішення по конкретній умові; без маркера мови воно не діє: мову не доведено, і документ
+  // міг би вийти іншою мовою, ніж підписаний
+  if (plan.drift.length && (!opts.allowDrift || !explicitLang)) {
+    throw new ContractRestampError("Текст документа після перерендеру відрізняється від підписаного — шаблон міняли після генерації або мова документа інша", "textDrift", { drift: plan.drift });
+  }
+
+  const written: string[] = [];
+  try {
+    for (const o of plan.outs) {
+      if (o.unsigned) { await fs.promises.writeFile(path.join(CONTRACTS_DIR, o.unsignedName!), o.unsigned); written.push(o.unsignedName!); }
+      if (o.signed) { await fs.promises.writeFile(path.join(CONTRACTS_DIR, o.signedName!), o.signed); written.push(o.signedName!); }
+    }
+    const batch = crypto.randomUUID();
+    // у data дописуємо лише свої ключі (jsonb ||): паралельна зміна дат пише в той самий обʼєкт
+    const patch = { ...(representative ? { [REPRESENTATIVE_KEY]: representative.to } : {}), ...(langFixed ? { [DATA_LANG]: provenLang } : {}) };
+    await db.transaction(async tx => {
+      const [moved] = await tx.update(contractsTable).set({ data: sql`${contractsTable.data} || ${JSON.stringify(patch)}::jsonb`, updatedAt: new Date() })
+        .where(and(eq(contractsTable.id, contractId), eq(contractsTable.status, c.status))).returning({ id: contractsTable.id });
+      if (!moved) throw new ContractRestampError("Умову щойно змінили — оновіть сторінку", "conflict");
+      for (const o of plan.outs) {
+        // файл за час рендеру не міняли (печатка на чернетку, дати, підпис працівника йдуть без нашого замка)
+        const [same] = await tx.update(contractFilesTable).set({
+          ...(o.unsigned ? { unsignedPath: path.join("contracts", o.unsignedName!), unsignedSha256: o.unsignedSha!, pageCount: o.pageCount! } : {}),
+          ...(o.signed ? { signedPath: path.join("contracts", o.signedName!), signedSha256: o.signedSha! } : {}),
+        }).where(and(eq(contractFilesTable.id, o.file.id),
+          sql`${contractFilesTable.unsignedPath} is not distinct from ${o.file.unsignedPath}`, sql`${contractFilesTable.unsignedSha256} is not distinct from ${o.file.unsignedSha256}`,
+          sql`${contractFilesTable.signedPath} is not distinct from ${o.file.signedPath}`, sql`${contractFilesTable.signedSha256} is not distinct from ${o.file.signedSha256}`))
+          .returning({ id: contractFilesTable.id });
+        if (!same) throw new ContractRestampError("Файл умови щойно змінили — оновіть сторінку", "conflict");
+        await tx.insert(signatureEventsTable).values({
+          contractId, event: "company_restamped", docSha256: o.signedSha ?? o.unsignedSha,
+          extra: {
+            batch, by: opts.adminId ?? null, fileId: o.file.id, status: c.status, representative, lang: result.lang, langFixed, drift: plan.drift.some(d => d.fileId === o.file.id),
+            previous: { unsignedPath: o.file.unsignedPath, unsignedSha256: o.file.unsignedSha256, signedPath: o.file.signedPath, signedSha256: o.file.signedSha256, pageCount: o.file.pageCount },
+          },
+        });
+      }
+    });
+  } catch (e) {
+    for (const name of written) await fs.promises.unlink(path.join(CONTRACTS_DIR, name)).catch(() => {});
+    throw e;
+  }
+  logger.info({ contractId, status: c.status, files: plan.outs.length, representative: !!representative, lang: plan.lang }, "company signer updated — files re-rendered with the current stamp");
+  return { ...result, applied: true };
+}
+
 // ── Підпис працівника ─────────────────────────────────────────────────────────
 // Зберігає PNG на диск (доказова база), перерендерює кожен файл пакета з
 // підставленим підписом у місце {%Podpis odręczny pracownik(a)%}. Статус →
@@ -1077,11 +1273,14 @@ export async function contractLegalityChanged(workerId: number): Promise<void> {
 // переводить у термінальний signed, супersede-ить попередню версію в
 // межах (workerId, factoryId)-ланцюга.
 // Печатка+підпис нашої фірми: uploads/company/stamp-<companyId>.png, фолбек COMPANY_STAMP_PNG.
-async function supervisorSignatureDataUrl(): Promise<string | undefined> {
+function supervisorSignaturePath(): string | null {
   const own = path.join(UPLOADS_ROOT, "company", "bhp-supervisor.png");
   const p = fs.existsSync(own) ? own : process.env.BHP_SUPERVISOR_SIGNATURE_PNG;
-  if (!p || !fs.existsSync(p)) return undefined;
-  return `data:image/png;base64,${(await fs.promises.readFile(p)).toString("base64")}`;
+  return p && fs.existsSync(p) ? p : null;
+}
+async function supervisorSignatureDataUrl(): Promise<string | undefined> {
+  const p = supervisorSignaturePath();
+  return p ? `data:image/png;base64,${(await fs.promises.readFile(p)).toString("base64")}` : undefined;
 }
 async function companyStampDataUrl(companyId: number | null): Promise<string | undefined> {
   const perCompany = companyId ? path.join(UPLOADS_ROOT, "company", `stamp-${companyId}.png`) : null;
