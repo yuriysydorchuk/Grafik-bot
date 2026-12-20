@@ -1133,7 +1133,10 @@ if (typeof window !== "undefined") window.addEventListener("scroll", () => hideF
 // затінюється градієнтом замість CSS-трикрапки: text-overflow:ellipsis
 // вкорочує текстові фрагменти, і Chrome не малює підсвітку Ctrl+F навіть на
 // видимій частині (інцидент 14.10.2026); overflow:clip лише обрізає малювання,
-// тож збіг підсвічується. Обрізане імʼя — спливайка одразу при наведенні
+// тож збіг підсвічується. Обрізане імʼя — спливайка одразу при наведенні.
+// Імʼя не вужче за min-w-20: коли значків у клітинці забагато (порізаний рядок —
+// «?», борг, «усі оформлені», 🧩), вони переносяться на другий рядок, а не
+// стискають імʼя до нуля (20.12.2026: DAWTONA — імені не видно й не натиснути)
 function NameLabel({ name, className, children }: { name: string; className?: string; children: ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [tip, setTip] = useState(false);
@@ -1144,7 +1147,7 @@ function NameLabel({ name, className, children }: { name: string; className?: st
   return (
     <>
       <span ref={ref} onMouseEnter={onEnter} onMouseLeave={() => setTip(false)} onMouseDownCapture={() => setTip(false)}
-        className={`min-w-0 flex-1 overflow-clip whitespace-nowrap font-medium text-slate-700 [mask-image:linear-gradient(to_right,#000_calc(100%-18px),transparent)] ${className ?? ""}`}>
+        className={`min-w-20 flex-1 overflow-clip whitespace-nowrap font-medium text-slate-700 [mask-image:linear-gradient(to_right,#000_calc(100%-18px),transparent)] ${className ?? ""}`}>
         {children}
       </span>
       {/* поза clip-спаном (той обрізає малювання); позиціонується від sticky-td, накриває клітинку */}
@@ -1506,7 +1509,7 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
                 ) : null,
                 <tr key={r.id} className={`group/row transition ${r.mismatch || isUnlegalized(r) ? "bg-rose-50/70 hover:bg-rose-100/60" : `${i % 2 ? "bg-slate-50/70" : ""} hover:bg-red-50/30`}`}>
                   <td className={`sticky left-0 z-10 px-3 py-1 ${r.mismatch || isUnlegalized(r) ? "border-l-2 border-rose-400 bg-rose-50" : `${i % 2 ? "bg-slate-50" : "bg-white"} group-hover/row:bg-red-50/60`}`}>
-                    <span className="flex w-56 items-center gap-1.5">
+                    <span className={`flex w-56 flex-wrap items-center gap-x-1.5 gap-y-0.5 ${locked ? "" : "pr-5"}`}>
                       {r.manual && <PencilLine className="h-3 w-3 shrink-0 text-sky-500" aria-label={t("є ручні правки")} />}
                       {r.workerId
                         ? <NameLabel name={r.workerName ?? r.rawName}><Link href={`/workers/${r.workerId}`} onClick={saveScroll} className="hover:text-red-600 hover:underline">{r.workerName ?? r.rawName}</Link></NameLabel>
@@ -1571,10 +1574,11 @@ function FactoryTable({ month, city, label, rows, checks, sensitive, visible, ci
                           🧩{r.segments!.length}{openSegs.has(r.id) ? " ▾" : " ▸"}
                         </button>
                       )}
+                      {/* поза потоком (місце тримає pr-5): невидима кнопка не переноситься сама на порожній другий рядок */}
                       {!locked && (
                         <button type="button" title={t("Видалити рядок")}
                           onClick={async () => { if (await confirm({ title: t("Видалити рядок?"), message: `${r.rawName} — ${t("рядок зникне зі сводної цього місяця")}. ${t("Перенесені в нього зняття (бадання, одяг, штрафи, пропуски, залічки) повернуться у «до зняття».")}`, confirmText: t("Видалити") })) removeRow.mutate(r.id); }}
-                          className="invisible ml-0.5 rounded p-0.5 text-slate-300 transition hover:bg-rose-50 hover:text-rose-500 group-hover/row:visible">
+                          className="invisible absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-300 transition hover:bg-rose-50 hover:text-rose-500 group-hover/row:visible">
                           <Trash2 className="h-3 w-3" />
                         </button>
                       )}
