@@ -12,7 +12,8 @@ import {
 import { workerFactoriesTable } from "@workspace/db";
 import { ensureUploadDirs } from "../lib/uploads.ts";
 import { closeBrowser } from "./contracts.ts";
-import { ensureAutoRules } from "./taskAutoRules.ts";
+import { ensureAutoRules, runAutoTasks } from "./taskAutoRules.ts";
+import { runTaskAction } from "./taskResolve.ts";
 import { fireDueTerminations } from "./workerFire.ts";
 import { applyDueContractTerminations } from "./contractTermination.ts";
 import { addDaysStr } from "../lib/dates.ts";
@@ -133,4 +134,21 @@ test("майбутня дата для всього: план у профілі 
     const c = cs.find(x => x.id === id)!;
     assert.equal(c.dateTo, d); assert.ok((c.data as any)._closedByFire, `#${id} закрито звільненням`);
   }
+});
+
+test("задача «кінець умови» → «Звільнити» закінчує лише фабрику цієї умови, людина лишається на іншій", opts, async () => {
+  const s = await seed();
+  const { adminId } = await seedAdmin({ role: "owner", isMain: true });
+  const end = addDaysStr(today, -2);
+  // умова на SUSHI (додаткова фабрика) скінчилась позавчора й не продовжена
+  await db.update(contractsTable).set({ status: "signed", dateTo: end }).where(eq(contractsTable.id, s.cb.id));
+  await runAutoTasks(today);
+  const [task] = (await db.select().from(tasksTable)).filter(t => t.source === "auto:contract_end" && t.contractId === s.cb.id);
+  assert.ok(task, "задача-рішення є");
+  const msg = await runTaskAction(task!, "fire_at_end", { adminId, name: "Main" });
+  assert.match(msg, /інших фабриках/);
+  const [w] = await db.select().from(workersTable).where(eq(workersTable.id, s.w.id));
+  assert.equal(w!.isActive, true, "не звільнено цілком");
+  const [wf] = await db.select().from(workerFactoriesTable).where(eq(workerFactoriesTable.factoryId, s.b.id));
+  assert.equal(wf!.validTo, end, "SUSHI закінчено датою кінця умови");
 });

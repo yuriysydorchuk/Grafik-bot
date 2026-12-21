@@ -549,9 +549,19 @@ export async function runTaskAction(task: Task, rawCode: string, actor: { adminI
       if (!c?.dateTo) throw new Error("Умову не знайдено або без дати кінця");
       // задача могла застаріти: зʼявилась нова умова/аннекс → умова більше не «закінчилась» (ревʼю 10.09)
       if (!(await mod.collectContractEndCandidates()).some(x => x.contractId === c.id)) throw new Error("Умова вже продовжена або є нова — звільняти з цієї задачі не можна; закрийте її");
-      const r = await (await import("./workerFire")).fireWorker({ workerId: w.id, date: String(c.dateTo).slice(0, 10), adminId: actor.adminId, source: "web" });
+      // лише фабрика цієї умови (21.12.2026, скарга Антона: людину з умовами на кількох фабриках ця кнопка
+      // звільняла цілком); остання фабрика — звичайне звільнення (endWorkerAtFactory → fireWorker)
+      const end = String(c.dateTo).slice(0, 10);
+      const wf = await import("./workerFire");
+      const live = await wf.liveFactoriesOf(w, end);
+      const r = c.factoryId != null && live.some(f => f.factoryId === c.factoryId)
+        ? await wf.endWorkerAtFactory({ workerId: w.id, factoryId: c.factoryId, date: end, adminId: actor.adminId, source: "web" })
+        : live.length ? { ok: false as const, error: "Людина вже не працює на фабриці цієї умови — закрийте задачу" }
+        : await wf.fireWorker({ workerId: w.id, date: end, adminId: actor.adminId, source: "web" });
       if (!r.ok) throw new Error(r.error);
-      message = `Звільнено з ${fmtDate(String(c.dateTo).slice(0, 10))}; zaświadczenie згенерується і зʼявиться окремою задачею`;
+      const whole = !("firedWhole" in r) || r.firedWhole;
+      message = whole ? `Звільнено з ${fmtDate(end)}; zaświadczenie згенерується і зʼявиться окремою задачею`
+        : `Роботу на фабриці цієї умови закінчено з ${fmtDate(end)}; на інших фабриках людина працює далі. Zaświadczenie — окремою задачею`;
       break;
     }
     case "send_sign": {
