@@ -161,7 +161,7 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
       return `<table class="kv">
         <tr><th>Podpis Zleceniodawcy</th><td>${esc(fmtWhen(e.at))} — ${x.auto ? "automatycznie przez system po podpisie Zleceniobiorcy (dokument wydawany przez Zleceniodawcę)" : `zatwierdził: ${esc(adminName(x.by))}`}</td></tr>
         <tr><th>Pieczęć i podpis</th><td>${!x.stamp ? "brak pliku pieczęci — status zmieniony bez naniesienia pieczęci"
-          : perFile ? "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach oznaczonych w tabeli poniżej (pozostałe nie mają pola podpisu Zleceniodawcy)"
+          : perFile ? "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach oznaczonych w tabeli poniżej jako „pieczęć: tak”"
           : "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach z polem podpisu Zleceniodawcy"}</td></tr>
       </table>
       ${fl.length ? `<p class="small"><b>Skróty SHA-256 dokumentów po podpisie Zleceniodawcy:</b></p><table class="hash">${fl.map(f => `<tr><td>${esc(titlePl(f.title))}</td>${perFile ? `<td>${f.stamped ? "pieczęć: tak" : "pieczęć: nie"}</td>` : ""}<td class="mono">${esc(f.sha256 ?? "—")}</td></tr>`).join("")}</table>` : ""}`;

@@ -11,6 +11,8 @@ DO $do$
 DECLARE
   e record; tid int; body_ text; cnt int; n_upd int := 0;
 BEGIN
+  -- замок до перевірки маркера: паралельний запуск чекає й бачить маркер, правка шаблону в панелі не затирається
+  LOCK TABLE document_templates IN SHARE ROW EXCLUSIVE MODE;
   IF EXISTS (SELECT 1 FROM settings WHERE key = 'andros_wnioski_zlecenie_2026_12_21') THEN
     RAISE NOTICE 'вже застосовано — пропуск'; RETURN;
   END IF;
