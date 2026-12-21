@@ -71,10 +71,12 @@ test("історія анкети: без workerDocs не видна, «Вида
   assert.equal(asClerk.status, 200);
   assert.ok(!asClerk.body.some((c: any) => c.field.startsWith("q.")), "IBAN/паспорт з історії анкети — лише з workerDocs");
 
-  const [row] = await qRows(w!.id);
-  const del = await request(app).delete(`/api/svodni/profile-change/${row!.id}`).set("Cookie", owner.cookie).set(H);
+  // назва банку підставилась з номера рахунку (перелік NBP, #86) — теж рядок історії
+  const rows = await qRows(w!.id);
+  assert.equal(rows.length, 2);
+  const del = await request(app).delete(`/api/svodni/profile-change/${rows[0]!.id}`).set("Cookie", owner.cookie).set(H);
   assert.equal(del.status, 400);
-  assert.equal((await qRows(w!.id)).length, 1);
+  assert.equal((await qRows(w!.id)).length, 2);
 });
 
 test("новий паспорт підтверджено → розбіжність з анкетою; «Оновити анкету» — дані + історія, анкета лишається перевіреною", opts, async () => {

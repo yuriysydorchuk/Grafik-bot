@@ -28,7 +28,7 @@ export const DATA_FIELDS: Record<string, readonly string[]> = {
   declarations: ["ankietaInnyPracodawca", "ankietaEmeryt", "ankietaRencista", "ankietaNiepelnosprawnosc", "ankietaSkladkaChorobowa",
     "hasOtherEmployment", "otherEmploymentNote", "isRegisteredUnemployed"],
   payoutMethod: ["payoutMethod"],
-  education: ["isStudent", "schoolName"],
+  education: ["isStudent", "schoolName", "schoolUuid"], // schoolUuid — вуз з довідника RAD-on (#86), без власного журналу
   status: ["status"],
 };
 const PROFILE_FIELDS = new Set(["lastName", "firstName", "middleName", "fullName", "birthDate", "pesel"]);

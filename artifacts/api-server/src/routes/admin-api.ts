@@ -1871,6 +1871,13 @@ router.get("/reference/kzis", (_req, res) => {
   res.setHeader("Cache-Control", "private, max-age=86400");
   ok(res, { version: KZIS_VERSION, codes: KZIS_CODES });
 });
+// Довідник вузів з RAD-on (#86, services/radon.ts): увесь (~540 рядків) — пошук робить поле вводу в браузері.
+// Публічні дані реєстру.
+router.get("/reference/schools", async (_req, res) => {
+  const { schoolsCompact } = await import("../services/radon");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  ok(res, await schoolsCompact());
+});
 
 // ─── Per-worker documents ───────────────────────────────────────────────────────
 router.get("/workers/:id/documents", WORKERS_RO, async (req, res) => {

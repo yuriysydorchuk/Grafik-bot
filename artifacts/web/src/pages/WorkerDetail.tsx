@@ -34,6 +34,8 @@ import {
   MISMATCH_LABEL, REQUIRED_MISSING_LABEL, NAT_GROUP_LABEL, reasonText, daysUntil,
 } from "../lib/legality";
 import { KzisInput } from "../components/KzisInput";
+import { SchoolInput, useSchools } from "../components/SchoolInput";
+import { useBankAutofill } from "../lib/bankAutofill";
 import { RestoreKindChoice, fireUndoText, type RestoreKind, type FireUndo } from "../components/RestoreKind";
 import { fieldsFor, typeMatchesNationality, isEuNationality, type DocField, type DocFieldKey } from "../lib/documentFields";
 import { stayArticleOf } from "../lib/stayArticles";
@@ -976,6 +978,14 @@ const DOC_STATUS: Record<string, { label: string; color: "green" | "rose" | "amb
 };
 const isExpired = (iso?: string | null) => !!iso && new Date(iso + "T00:00:00").getTime() < Date.now();
 
+// «Навчальний заклад» анкети з довідником RAD-on (#86) — офісна модалка анкети
+function QSchool({ name, uuid, onChange }: { name: string; uuid: string | null; onChange: (name: string, uuid: string | null) => void }) {
+  const t = useT();
+  const { data } = useSchools();
+  return <SchoolInput name={name} uuid={uuid} schools={data?.schools} onChange={onChange}
+    text={{ placeholder: t("почніть вводити назву вузу"), ok: t("RAD-on: Działająca"), bad: t("RAD-on: {status} — заклад не рахується"), free: t("Не з довідника RAD-on — виберіть зі списку, якщо заклад там є"), formerly: t("раніше: {name}") }} />;
+}
+
 type Questionnaire = {
   id: number; workerId: number; status: string;
   passportNumber: string | null; passportCountry: string | null;
@@ -985,7 +995,7 @@ type Questionnaire = {
   motherName: string | null; fatherName: string | null;
   bankName: string | null; bankIban: string | null; phone: string | null; email: string | null;
   taxOffice: string | null; nfzBranch: string | null;
-  isStudent: boolean; schoolName: string | null;
+  isStudent: boolean; schoolName: string | null; schoolUuid?: string | null;
   hasOtherEmployment: boolean; otherEmploymentNote: string | null;
   isRegisteredUnemployed: boolean;
   emergencyContact: string | null;
@@ -1073,6 +1083,7 @@ function QuestionnaireModal({ workerId, onClose }: { workerId: number; onClose: 
     onError: (e: any) => toast.error(e.message),
   });
   const set = (k: string, v: any) => setForm(f => ({ ...f, [k]: v }));
+  useBankAutofill(form.bankIban, q?.bankIban, n => set("bankName", n)); // назва банку з номера рахунку (перелік NBP, #86)
   const setNameField = (k: keyof typeof name) => (v: string) => setName(n => ({ ...n, [k]: v }));
   // «Скопіювати все» (зголошення #14, 03.11.2026): основні дані одним блоком «поле: значення», дати — ДД.ММ.РРРР
   const copyAll = () => {
@@ -1157,7 +1168,7 @@ function QuestionnaireModal({ workerId, onClose }: { workerId: number; onClose: 
             <label htmlFor={`q-student-${workerId}`} className="text-sm text-slate-600">{t("Студент")}</label>
           </div>
           {form.isStudent && (
-            <div><Label>{t("Навчальний заклад")}</Label><CopyInput value={form.schoolName ?? ""} onChange={e => set("schoolName", e.target.value)} /></div>
+            <div><Label>{t("Навчальний заклад")}</Label><QSchool name={form.schoolName ?? ""} uuid={form.schoolUuid ?? null} onChange={(n, u) => { set("schoolName", n); set("schoolUuid", u); }} /></div>
           )}
           <div className="flex items-center gap-2">
             <input type="checkbox" checked={!!form.hasOtherEmployment} onChange={e => set("hasOtherEmployment", e.target.checked)} id={`q-otherjob-${workerId}`} />
@@ -4135,7 +4146,7 @@ function pairFields(fields: DocField[]): DocField[][] {
   const rows: DocField[][] = [];
   let buf: DocField[] = [];
   for (const f of fields) {
-    if (f.kind === "text" || f.kind === "date" || f.kind === "number") {
+    if ((f.kind === "text" || f.kind === "date" || f.kind === "number") && !f.school) {
       buf.push(f);
       if (buf.length === 2) { rows.push(buf); buf = []; }
     } else {
@@ -4186,6 +4197,9 @@ function DocModal({ workerId, doc, type, restrictCodes, defaultEmployerCompanyId
   const [studyMode, setStudyMode] = useState<string>((doc?.attrs?.studyMode as string | undefined) ?? "");
   const [purpose, setPurpose] = useState<string>((doc?.attrs?.purpose as string | undefined) ?? ""); // мета TRC (attrs.purpose)
   const [article, setArticle] = useState<string>((doc?.attrs?.article as string | undefined) ?? ""); // стаття decyzji (attrs.article, lib/stayArticles.ts)
+  // заклад довідки студента / диплома з RAD-on (#86): attrs.schoolUuid + ручна перевірка офісу attrs.schoolManualOk {by, at}
+  const [schoolUuid, setSchoolUuid] = useState<string | null>((doc?.attrs?.schoolUuid as string | undefined) ?? null);
+  const [schoolManualOk, setSchoolManualOk] = useState<boolean>(!!doc?.attrs?.schoolManualOk);
   // powiadomienie_ua: фабрика/фактичний перший день/години/ставка/посада/KZiS — attrs, як пише робот praca.gov.pl
   const UA_ATTR_KEYS = ["factory", "dateFromActual", "hoursPerMonth", "hourlyRate", "position", "kzis"] as const;
   type UaAttrKey = typeof UA_ATTR_KEYS[number];
@@ -4195,6 +4209,7 @@ function DocModal({ workerId, doc, type, restrictCodes, defaultEmployerCompanyId
   const [showAllTypes, setShowAllTypes] = useState(false);
   const selectedType = types.find(ty => String(ty.id) === docTypeId) ?? type ?? null;
   const fields = fieldsFor(selectedType);
+  const { data: schoolList } = useSchools(fields.some(f => f.school));
   // «Власний» документ без каталожного типу або тип other — редагована назва
   // й ручний статус (present/missing/expired/pending); для каталожних типів
   // статус визначають дати й верифікація, поле ховаємо (відгук власника 03.09.2026).
@@ -4329,6 +4344,24 @@ function DocModal({ workerId, doc, type, restrictCodes, defaultEmployerCompanyId
         </div>
       );
     }
+    if (f.school) {
+      const sc = schoolUuid ? schoolList?.schools.find(x => x[0] === schoolUuid) : undefined;
+      const needsManual = !!issuer.trim() && !!schoolList && (!schoolUuid || (!!sc && !sc[4]));
+      const stamp = doc?.attrs?.schoolManualOk as { by?: number | null; at?: string } | undefined;
+      return (
+        <div key={f.key}><Label>{t(f.label)}{req}</Label>
+          <SchoolInput name={issuer} uuid={schoolUuid} schools={schoolList?.schools} disabled={fieldDisabled(f)}
+            onChange={(n, u) => { setIssuer(n); setSchoolUuid(u); if (u !== schoolUuid) setSchoolManualOk(false); }}
+            text={{ placeholder: t("почніть вводити назву вузу"), ok: t("RAD-on: Działająca"), bad: t("RAD-on: {status} — заклад не рахується"), free: t("Не з довідника RAD-on — виберіть зі списку, якщо заклад там є"), formerly: t("раніше: {name}") }} />
+          {needsManual && (
+            <label className="mt-1 flex items-start gap-2 text-xs text-slate-600">
+              <input type="checkbox" checked={schoolManualOk} disabled={!canLegal} onChange={e => setSchoolManualOk(e.target.checked)} className="mt-0.5" />
+              <span>{t("Перевірено вручну — заклад справжній (закордонний вуз, школа тощо)")}{schoolManualOk && stamp?.at ? ` · ${fmtDocDate(stamp.at)}` : ""}</span>
+            </label>
+          )}
+        </div>
+      );
+    }
     if (f.key === "kzis" && !fieldDisabled(f)) {
       return (
         <div key={f.key}><Label>{t(f.label)}{req}</Label>
@@ -4368,12 +4401,13 @@ function DocModal({ workerId, doc, type, restrictCodes, defaultEmployerCompanyId
     caseStatus: caseStatus || null,
     replacesDocumentId: replacesDocumentId ? Number(replacesDocumentId) : null,
     // усі типоспецифічні атрибути — одним обʼєктом (окремі spread-и затирали б один одного)
-    ...(fields.some(f => f.key === "laborMarketAccess" || f.key === "studyMode" || f.key === "purpose" || f.key === "article" || isUaAttr(f.key)) ? {
+    ...(fields.some(f => f.key === "laborMarketAccess" || f.key === "studyMode" || f.key === "purpose" || f.key === "article" || f.school || isUaAttr(f.key)) ? {
       attrs: {
         ...(fields.some(f => f.key === "laborMarketAccess") ? { laborMarketAccess } : {}),
         ...(fields.some(f => f.key === "studyMode") ? { studyMode: studyMode || null } : {}),
         ...(fields.some(f => f.key === "purpose") ? { purpose: purpose || null } : {}),
         ...(fields.some(f => f.key === "article") ? { article: article || null } : {}),
+        ...(fields.some(f => f.school) ? { schoolUuid: schoolUuid || null, ...(schoolList ? { schoolManualOk } : {}) } : {}), // список не довантажився — позначку не чіпаємо
         // сервер зливає з наявними attrs (службові ключі робота лишаються); порожнє = прибрати ключ
         ...Object.fromEntries(fields.filter(f => isUaAttr(f.key)).map(f => { const k = f.key as UaAttrKey; const v = uaAttrs[k].trim(); return [k, !v ? null : k === "hoursPerMonth" ? Number(v) : v]; })),
       },

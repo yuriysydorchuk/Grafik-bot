@@ -18,3 +18,14 @@ export const NFZ_BRANCHES: string[] = [
   "Wielkopolski Oddział Narodowego Funduszu Zdrowia w Poznaniu",
   "Zachodniopomorski Oddział Narodowego Funduszu Zdrowia w Szczecinie",
 ];
+
+// Відділення NFZ за воєводством проживання (#86): одне відділення на воєводство. Приймає «lubelskie»,
+// «Lubelskie», «woj. lubelskie», без діакритики; невідоме — null.
+const nfzKey = (s: string) => s.toLocaleLowerCase("pl-PL").replace(/ł/g, "l").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/^woj(\.|ewodztwo)?\s*/, "").replace(/[^a-z]/g, "");
+const NFZ_BY_VOIV: Record<string, string> = Object.fromEntries(NFZ_BRANCHES.map(b => {
+  const adj = nfzKey(b.split(" Oddział")[0]!); // «Lubelski» → lubelski; «Kujawsko-Pomorski» → kujawskopomorski
+  return [adj.replace(/i$/, "ie"), b];          // → lubelskie, kujawskopomorskie
+}));
+export function nfzForVoivodeship(v: string | null | undefined): string | null {
+  return v ? NFZ_BY_VOIV[nfzKey(v)] ?? null : null;
+}

@@ -2483,6 +2483,7 @@ export const workerQuestionnairesTable = pgTable("worker_questionnaires", {
   nfzBranch: text("nfz_branch"),
   isStudent: boolean("is_student").notNull().default(false),
   schoolName: text("school_name"),               // лише якщо isStudent — довідка додається окремим worker_documents (тип "student")
+  schoolUuid: text("school_uuid"),               // #86: заклад з довідника RAD-on (ref_schools.uuid); schoolName — його назва на момент вибору
   hasOtherEmployment: boolean("has_other_employment").notNull().default(false),
   otherEmploymentNote: text("other_employment_note"),
   isRegisteredUnemployed: boolean("is_registered_unemployed").notNull().default(false), // зареєстрований як безробітний в PL (urząd pracy)
@@ -3193,3 +3194,19 @@ export const feedbackVotesTable = pgTable("feedback_votes", {
   adminId: integer("admin_id").notNull().references(() => adminsTable.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (t) => [uniqueIndex("feedback_votes_pk").on(t.reportId, t.adminId)]);
+
+// Довідник навчальних закладів з RAD-on (#86, 21.12.2026, services/radon.ts): лише uczelnie, оновлюється щоночі
+// о 04:00. Заклад рахується (дає право студенту на працю без zezwolenia), якщо статус «Działająca» (відповідь Антона
+// у зголошенні #86). Зниклий з RAD-on рядок не видаляється — missing_since, щоб старі довідки не втрачали назву.
+export const refSchoolsTable = pgTable("ref_schools", {
+  uuid: text("uuid").primaryKey(),
+  name: text("name").notNull(),
+  names: jsonb("names").notNull().default([]),   // [{name, dateFrom}] — усі назви, теперішня й попередні
+  kind: text("kind"),                            // iKindName: Uczelnia publiczna / niepubliczna / kościelna …
+  status: text("status"),                        // Działająca / W likwidacji / Zlikwidowana …
+  city: text("city"),
+  voivodeship: text("voivodeship"),
+  search: text("search").notNull().default(""),  // усі назви без діакритики, нижній регістр — для пошуку
+  missingSince: date("missing_since"),
+  refreshedAt: timestamp("refreshed_at").notNull().defaultNow(),
+});

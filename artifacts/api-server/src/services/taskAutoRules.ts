@@ -5,7 +5,7 @@
 // прострочення. Джерела вмикаються/вимикаються в task_auto_rules.
 import {
   db, tasksTable, workersTable, workerLegalityTable, workerDocumentsTable, documentTypesTable, factoriesTable,
-  workerChangesTable, scheduleEntriesTable, scheduleWeeksTable, candidatesTable, taskAutoRulesTable, adminsTable, workerQuestionnairesTable,
+  workerChangesTable, scheduleEntriesTable, scheduleWeeksTable, candidatesTable, taskAutoRulesTable, adminsTable, workerQuestionnairesTable, refSchoolsTable,
   type Task,
  type DayOfWeek } from "@workspace/db";
 import { and, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from "drizzle-orm";
@@ -61,12 +61,14 @@ export const AUTO_RULE_DEFS: AutoRuleDef[] = [
   { code: "permit_end", label: "Анулювати oświadczenie / zezwolenie після звільнення", description: "У звільненого (або того, хто пішов з фірми) є чинне oświadczenie o powierzeniu pracy чи zezwolenie na pracę typ A — задача на кожен такий документ у день звільнення; закривається вручну після подачі в уряд", leadDays: null, enabledByDefault: true },
   // Dowód wypłaty (services/cashPayouts.ts, #87): скан підписаного необовʼязковий, але без нього за N днів — тому, хто видав
   { code: "cash_payout_scan", label: "Скан підписаного Dowodu wypłaty", description: "Готівку видано з документом Dowód wypłaty, а скан/фото підписаного не завантажено — через N днів після видачі задача тому, хто видав (сторінка «Аванси» → «Скан»); закривається сама, коли скан додано або видачу скасовано", leadDays: 7, enabledByDefault: true },
+  // навчальний заклад довідки студента / диплома (#86, services/radon.ts): вибраний з RAD-on вуз не «Działająca»
+  { code: "school_check", label: "Перевірити навчальний заклад", description: "Довідка студента чи диплом з вузом, який у RAD-on не має статусу «Działająca» (у ліквідації, ліквідований, перетворений або зник з реєстру), — тому, хто веде документи людини: перевірити й позначити «Перевірено вручну» в документі або замінити документ. Закривається сама після позначки чи заміни", leadDays: 7, enabledByDefault: true },
   // SMS-кампанії (services/sms/automation.ts): групова задача на кампанію — подзвонити тим, хто відкрив сторінку, але в бот не зайшов
   { code: "sms_no_bot", label: "SMS: відкрили сторінку, не зайшли в бот", description: "Отримувачі SMS-кампанії відкрили персональну сторінку N+ днів тому і не зайшли в бот — список на обдзвон рекрутеру кампанії (вікно 7 днів)", leadDays: 2, enabledByDefault: true },
 ];
 
 // Ідемпотентний сід правил (нові коди додаються, наявні не чіпаються).
-const RELATIVE_DUE_RULES = new Set(["required_missing", "review_required", "pending_doc", "payroll_change", "doc_no_response", "absence_unexplained", "sms_no_bot", "nationality_missing"]);
+const RELATIVE_DUE_RULES = new Set(["required_missing", "review_required", "pending_doc", "payroll_change", "doc_no_response", "absence_unexplained", "sms_no_bot", "nationality_missing", "school_check"]);
 
 export async function ensureAutoRules(): Promise<void> {
   const have = new Set((await db.select({ code: taskAutoRulesTable.code }).from(taskAutoRulesTable)).map(r => r.code));
@@ -275,6 +277,30 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
       if (w.nationality || fromPassport.get(w.id) || legacy.has(w.id)) continue;
       out.push({ sourceKey: `nat:${w.id}`, rule: "nationality_missing", title: `Вказати громадянство: ${w.fullName}`, priority: "high", dueAt: addDaysStr(today, 3),
         workerId: w.id, factoryId: w.factoryId, autoParams: { workerName: w.fullName }, assign: { factoryId: w.factoryId, useScheduler: true } });
+    }
+  }
+
+  // 2c. Навчальний заклад (#86): чинна довідка студента / диплом з вузом із довідника RAD-on, який не «Działająca»,
+  //     і без ручної перевірки офісу. Документи без вибраного вузу сюди не йдуть — вони в списку «до розбору».
+  if (on("school_check")) {
+    const { schoolOk } = await import("./radon");
+    const schoolTypes = [...types.values()].filter(ty => ty.code === "student_cert" || ty.code === "diploma");
+    const sDocs = schoolTypes.length ? await db.select().from(workerDocumentsTable).where(and(inArray(workerDocumentsTable.workerId, ids),
+      inArray(workerDocumentsTable.docTypeId, schoolTypes.map(ty => ty.id)), eq(workerDocumentsTable.status, "present"),
+      sql`${workerDocumentsTable.attrs} ? 'schoolUuid'`, sql`not (${workerDocumentsTable.attrs} ? 'schoolManualOk')`,
+      sql`(${workerDocumentsTable.expiresAt} is null or ${workerDocumentsTable.expiresAt} >= ${today})`)) : [];
+    const uuids = [...new Set(sDocs.map(d => String((d.attrs as Record<string, unknown>).schoolUuid)))];
+    const schools = new Map(uuids.length ? (await db.select().from(refSchoolsTable).where(inArray(refSchoolsTable.uuid, uuids))).map(r => [r.uuid, r]) : []);
+    const schoolLead = lead("school_check") ?? 7;
+    for (const d of sDocs) {
+      if (legacy.has(d.workerId)) continue;
+      const sc = schools.get(String((d.attrs as Record<string, unknown>).schoolUuid));
+      if (!sc || schoolOk(sc)) continue;
+      const w = wById.get(d.workerId)!; const ty = types.get(d.docTypeId!);
+      const why = sc.missingSince ? `зник з RAD-on ${fmtDate(String(sc.missingSince))}` : `статус у RAD-on — «${sc.status ?? "невідомий"}»`;
+      out.push({ sourceKey: `school:${d.id}`, rule: "school_check", title: `Перевірити навчальний заклад: ${w.fullName}`, priority: "normal", dueAt: addDaysStr(today, schoolLead),
+        description: `${ty?.name ?? d.title}: ${sc.name} — ${why}.\nПеревірте документ: якщо заклад справжній і людина навчається, позначте «Перевірено вручну» в документі; інакше — попросіть новий документ.`,
+        workerId: w.id, factoryId: w.factoryId, documentId: d.id, autoParams: { workerName: w.fullName, school: sc.name, schoolStatus: sc.status, missingSince: sc.missingSince }, assign: { factoryId: w.factoryId } });
     }
   }
 

@@ -2,6 +2,8 @@
 // правиться на місці («діє з» + підстава), показує, звідки значення, і має історію по періодах.
 // Дані ті самі, що в профілі й анкеті: читає GET /workers/:id/data (services/workerData.ts), пише
 // наявними PUT /workers/:id/questionnaire і PATCH /workers/:id. Ключі груп — дзеркало DATA_FIELDS сервера.
+import { SchoolInput, useSchools } from "./SchoolInput";
+import { useBankAutofill } from "../lib/bankAutofill";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -28,7 +30,7 @@ interface WorkerDataResponse {
   anketa: { status: string; submittedAt: string | null; verifiedAt: string | null; imported: string | null; consents: number; consentsAt: string | null; consentsVersion: string | null } | null;
 }
 
-type Editor = { part: string; label: string; type?: "date" | "country" | "bool" | "taxOffice" | "nfz" | "sex" | "payout"; hint?: string; wide?: boolean };
+type Editor = { part: string; label: string; type?: "date" | "country" | "bool" | "taxOffice" | "nfz" | "sex" | "payout" | "school"; hint?: string; wide?: boolean };
 interface RowDef {
   key: string; label: string; edit: Editor[];
   /** яким документам потрібне поле; порожнє обовʼязкове — жовтий рядок */
@@ -90,7 +92,7 @@ const GROUPS: { key: string; title: string; rows: RowDef[] }[] = [
     { key: "payoutMethod", label: "Спосіб виплати у wniosku", edit: [{ part: "payoutMethod", label: "Спосіб виплати у wniosku", type: "payout" }], undated: true },
   ] },
   { key: "education", title: "Освіта", rows: [
-    { key: "education", label: "Студент", undated: true, edit: [{ part: "isStudent", label: "Студент", type: "bool" }, { part: "schoolName", label: "Навчальний заклад", wide: true }] },
+    { key: "education", label: "Студент", undated: true, edit: [{ part: "isStudent", label: "Студент", type: "bool" }, { part: "schoolName", label: "Навчальний заклад", type: "school", wide: true }] },
   ] },
 ];
 const ROW_BY_KEY = new Map(GROUPS.flatMap(g => g.rows.map(r => [r.key, { row: r, group: g.key }] as const)));
@@ -144,7 +146,7 @@ function show(key: string, v: Val, t: TFn, lang: string): { main: ReactNode; tex
       return plain(text, v.otherEmploymentNote ?? undefined);
     }
     case "payoutMethod": return plain(v.payoutMethod === "reka" ? t("готівкою (do rąk własnych)") : v.payoutMethod === "konto" ? t("на рахунок (na konto)") : null);
-    case "education": return plain(on(v.isStudent) ? t("так") : t("ні"), v.schoolName ?? undefined);
+    case "education": return plain(on(v.isStudent) ? t("так") : t("ні"), v.schoolName ? `${v.schoolName}${v.schoolUuid ? ` · ${t("з довідника RAD-on")}` : ""}` : undefined);
     case "status": return plain(({ draft: t("чернетка"), submitted: t("подано"), verified: t("перевірено") } as Record<string, string>)[v.status ?? ""] ?? v.status);
     default: return plain(v[Object.keys(v)[0]!]);
   }
@@ -393,14 +395,20 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
   const [before] = useState(() => values[row.key]!.value);
   const initial = (e: Editor) => e.type === "country" ? canonicalCountry(before[e.part]) || "" : before[e.part] ?? "";
   const [form, setForm] = useState<Record<string, string>>(() => Object.fromEntries(row.edit.map(e => [e.part, initial(e)])));
+  // вуз з довідника RAD-on (#86): uuid іде поруч із назвою; вписаний текст без вибору — без привʼязки
+  const hasSchool = row.edit.some(e => e.type === "school");
+  const [schoolUuid, setSchoolUuid] = useState<string | null>(before.schoolUuid ?? null);
+  const { data: schoolList } = useSchools(hasSchool);
+  useBankAutofill(row.key === "bank" ? form.bankIban : null, before.bankIban, n => set("bankName", n));
   const [from, setFrom] = useState(todayWarsaw());
   const [reason, setReason] = useState("");
   const set = (k: string, v: string) => setForm(x => ({ ...x, [k]: v }));
   const prefix = row.key === "addressZam" ? "zam" : row.key === "addressReg" ? "reg" : null;
   const legacy = prefix && !row.edit.some(e => before[e.part]) ? (prefix === "zam" ? [before.addressPl, before.postalCode, before.city].filter(Boolean).join(", ") : before.addressRegistered) : null;
 
-  const changed = row.edit.filter(e => (form[e.part] ?? "").trim() !== initial(e));
-  const bad = changed.filter(e => !e.type && !isLatin(form[e.part] ?? ""));
+  const schoolChanged = hasSchool && (schoolUuid ?? null) !== (before.schoolUuid ?? null);
+  const changed = row.edit.filter(e => (form[e.part] ?? "").trim() !== initial(e) || (e.type === "school" && schoolChanged));
+  const bad = changed.filter(e => (!e.type || e.type === "school") && !isLatin(form[e.part] ?? ""));
   const empty = changed.length > 0 && ["lastName", "firstName", "fullName"].includes(row.key) && !form[row.edit[0]!.part]!.trim();
   const err = bad.length ? t("Лише латиницею: {f}", { f: bad.map(e => t(e.label)).join(", ") })
     : empty ? t("Поле не може бути порожнім")
@@ -417,6 +425,7 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
       const meta = row.undated ? {} : { _effectiveDate: from, _reason: reason.trim() };
       // новий urząd — стара вписана вручну адреса йому не належить; порожня = з реєстру KAS
       if (body.taxOffice !== undefined && body.taxOfficeAddress === undefined) body.taxOfficeAddress = "";
+      if (body.schoolName !== undefined) body.schoolUuid = schoolUuid;
       if (row.profile || row.key === "birthDate") return patch(`/workers/${workerId}`, { ...body, ...meta });
       return put(`/workers/${workerId}/questionnaire`, { ...body, ...meta, ...(prefix ? { _address: [prefix] } : {}) });
     },
@@ -446,6 +455,8 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
                 {e.type === "country" ? <CountrySelect value={form[e.part]!} onChange={v => set(e.part, v)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
                   : e.type === "taxOffice" ? <SearchableSelect value={form[e.part]!} onChange={v => set(e.part, v)} options={TAX_OFFICES} />
                   : e.type === "nfz" ? <SearchableSelect value={form[e.part]!} onChange={v => set(e.part, v)} options={NFZ_BRANCHES} />
+                  : e.type === "school" ? <SchoolInput name={form[e.part]!} uuid={schoolUuid} schools={schoolList?.schools} onChange={(n, u) => { set(e.part, n); setSchoolUuid(u); }}
+                      text={{ placeholder: t("почніть вводити назву вузу"), ok: t("RAD-on: Działająca"), bad: t("RAD-on: {status} — заклад не рахується"), free: t("Не з довідника RAD-on — виберіть зі списку, якщо заклад там є"), formerly: t("раніше: {name}") }} />
                   : e.type === "sex" ? <Select value={form[e.part]!} onChange={x => set(e.part, x.target.value)}><option value="">—</option><option value="M">{t("Чоловіча")}</option><option value="F">{t("Жіноча")}</option></Select>
                   : e.type === "payout" ? <Select value={form[e.part]!} onChange={x => set(e.part, x.target.value)}>{!before[e.part] && <option value="">—</option>}<option value="konto">{t("на рахунок (na konto)")}</option><option value="reka">{t("готівкою (do rąk własnych)")}</option></Select>
                   : <Input autoFocus={i === 0} type={e.type === "date" ? "date" : "text"} value={form[e.part]} placeholder={e.hint ? t(e.hint) : undefined} onChange={x => set(e.part, x.target.value)} />}</>}

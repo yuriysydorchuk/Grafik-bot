@@ -12,6 +12,8 @@
 // підправлених) полів створює працівника. З 16.10.2026 нерозпізнані поля (або
 // все — «ввести вручну») людина вписує сама, фото паспорта обов'язкове;
 // вписаний працівником паспорт іде офісу на звірку (status pending).
+import { questionnaireSchoolPatch, schoolsCompact } from "../services/radon";
+import { bankNameFromIban } from "../lib/bankCodes";
 import { Router, type IRouter } from "express";
 import rateLimit from "express-rate-limit";
 import multer from "multer";
@@ -511,6 +513,10 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
   // Усі обов'язкові поля/формати/латиниця/згоди — lib/questionnaireRules (те саме на клієнті).
   const qv = validateQuestionnaire(b, { birthDate: workerRow?.birthDate ? String(workerRow.birthDate) : null });
   Object.assign(errors, qv.errors);
+  // навчальний заклад зі списку RAD-on (#86): uuid — лише з довідника; вписаний текст без вибору — без привʼязки
+  const [qSchool] = await db.select({ schoolName: workerQuestionnairesTable.schoolName }).from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, row.workerId));
+  const school = await questionnaireSchoolPatch({ schoolUuid: qv.values.isStudent ? b.schoolUuid : null }, qSchool, qv.values.schoolName);
+  if ("error" in school && !errors.schoolName) errors.schoolName = school.error;
   if (Object.keys(errors).length) return failFields(res, errors);
   const v = qv.values;
 
@@ -521,10 +527,10 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
     // «Немає рахунку» (16.10.2026) → банк порожній і виплата do rąk (у сталий пакет іде Wniosek
     // o wypłatę do rąk, services/contracts.ts). Назад на konto анкета НЕ перемикає: reka без
     // рахунку могла бути свідомим рішенням офісу — з'явився рахунок, офіс сам змінить у профілі.
-    bankName: v.noBankAccount ? null : v.bankName, bankIban: v.noBankAccount ? null : v.bankIban,
+    bankName: v.noBankAccount ? null : bankNameFromIban(v.bankIban) ?? v.bankName, bankIban: v.noBankAccount ? null : v.bankIban,
     ...(v.noBankAccount ? { payoutMethod: "reka" } : {}),
     phone: v.phone, email: v.email, taxOffice: v.taxOffice, nfzBranch: v.nfzBranch,
-    isStudent: v.isStudent, schoolName: v.schoolName, hasOtherEmployment: v.hasOtherEmployment, otherEmploymentNote: v.otherEmploymentNote,
+    isStudent: v.isStudent, schoolName: v.schoolName, ...("error" in school ? {} : { schoolUuid: school.schoolUuid ?? null }), hasOtherEmployment: v.hasOtherEmployment, otherEmploymentNote: v.otherEmploymentNote,
     isRegisteredUnemployed: v.isRegisteredUnemployed, emergencyContact: v.emergencyContact, nip: v.nip, pit0: v.pit0,
     ankietaInnyPracodawca: v.ankietaInnyPracodawca, ankietaEmeryt: v.ankietaEmeryt, ankietaRencista: v.ankietaRencista,
     ankietaNiepelnosprawnosc: v.ankietaNiepelnosprawnosc, ankietaSkladkaChorobowa: v.ankietaSkladkaChorobowa,
@@ -569,6 +575,14 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
 // кроку анкети (замість окремого походу через бот пізніше). Той самий сервіс,
 // що й самозавантаження в боті (applyWorkerDocumentUpload) — status=pending,
 // офіс перевіряє актуальність.
+// Довідник вузів RAD-on для поля «Навчальний заклад» анкети (#86) — за чинним лінком; дані публічні
+router.get("/passport-scan/:token/schools", async (req, res) => {
+  const [row] = await db.select({ expiresAt: passportScanTokensTable.expiresAt }).from(passportScanTokensTable).where(eq(passportScanTokensTable.token, String(req.params.token)));
+  if (!row || new Date(row.expiresAt).getTime() < Date.now()) return fail(res, 404, "Лінк недійсний.");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  ok(res, await schoolsCompact());
+});
+
 router.post("/passport-scan/:token/student-cert", uploadScan.single("file"), async (req, res) => {
   const [row] = await db.select().from(passportScanTokensTable).where(eq(passportScanTokensTable.token, String(req.params.token)));
   if (!row) return fail(res, 404, "Лінк недійсний.");

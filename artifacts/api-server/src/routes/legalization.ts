@@ -464,6 +464,9 @@ router.patch("/worker-documents/:id/legal", LG, async (req, res) => {
       const ALLOWED: Record<string, "boolean" | "string" | "number"> = {
         laborMarketAccess: "boolean", studyMode: "string", purpose: "string", article: "string",
         factory: "string", dateFromActual: "string", hoursPerMonth: "number", hourlyRate: "string", position: "string", kzis: "string",
+        // заклад довідки студента / диплома з довідника RAD-on (#86): uuid вузу; schoolManualOk — офіс перевірив заклад,
+        // якого нема в RAD-on або він не «Działająca» (закордонний вуз тощо): хто й коли — ставить сервер
+        schoolUuid: "string", schoolManualOk: "boolean",
       };
       const ENUMS: Record<string, string[]> = { studyMode: ["stationary", "part_time", "school"], purpose: ["work", "study", "family", "business", "other"], article: STAY_ARTICLE_CODES };
       // злиття з наявними attrs: службові ключі робота (source, submissionId, confirmationNo, …) не затираються;
@@ -478,8 +481,19 @@ router.patch("/worker-documents/:id/legal", LG, async (req, res) => {
           try { parseKzis(v, typeof merged.kzis === "string" ? merged.kzis : null); } catch (e: any) { return fail(res, 400, `attrs.kzis: ${e.message}`); }
         }
         if (k === "hoursPerMonth" && v !== null && (!Number.isInteger(v) || (v as number) <= 0)) return fail(res, 400, "attrs.hoursPerMonth: ціле число > 0");
+        if (k === "schoolUuid" && v) {
+          const { schoolByUuid } = await import("../services/radon");
+          if (!(await schoolByUuid(String(v)))) return fail(res, 400, "attrs.schoolUuid: закладу нема в довіднику");
+        }
+        if (k === "schoolManualOk") { // true → печатка {by, at} (наявну не переписуємо); false/null → зняти
+          if (v === true) { if (!merged.schoolManualOk) merged.schoolManualOk = { by: adminOf(req).adminId, at: warsawToday() }; }
+          else delete merged.schoolManualOk;
+          continue;
+        }
         if (v === null || v === "") delete merged[k]; else merged[k] = typeof v === "string" ? v.trim() : v;
       }
+      // інший заклад — давня ручна перевірка стосувалась попереднього; знімаємо, якщо в цьому ж запиті її не поставили знову
+      if ("schoolUuid" in b.attrs && !("schoolManualOk" in b.attrs) && (merged.schoolUuid ?? null) !== (((before.attrs as Record<string, unknown> | null) ?? {}).schoolUuid ?? null)) delete merged.schoolManualOk;
       // виправили фабрику документа вручну — службовий factoryId робота більше не чинний (фабрика — з назви)
       if ("factory" in b.attrs && merged.factory !== ((before.attrs as Record<string, unknown> | null) ?? {}).factory) delete merged.factoryId;
       // мета — зі статті: коли статтю змінили без явної мети, стара мета зі злиття не має лишатись

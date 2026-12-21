@@ -148,6 +148,17 @@ export async function runBankApiSyncCycle(): Promise<import("./bankApi").BankApi
 export function startScheduler() {
   stopScheduler();
 
+  // порожній довідник вузів (перший запуск після міграції) — заповнити одразу, не чекаючи ночі
+  if (process.env.RADON_SYNC_ENABLED !== "0") setTimeout(() => {
+    void (async () => {
+      const { db, refSchoolsTable } = await import("@workspace/db");
+      const [one] = await db.select({ uuid: refSchoolsTable.uuid }).from(refSchoolsTable).limit(1);
+      if (one) return;
+      const { syncRadonSchools } = await import("./radon");
+      logger.info(await syncRadonSchools(), "🎓 RAD-on: довідник вузів заповнено");
+    })().catch(e => logger.warn({ err: e }, "radon initial sync failed"));
+  }, 30_000).unref();
+
   // SMS-кампанії: черга батчами у вікні розкладу (кожні 5 хв) і статуси доставки (кожні 15 хв)
   smsSendTask = cron.schedule("*/5 * * * *", async () => {
     try { const { runSmsSender } = await import("./sms/sender"); await runSmsSender(); }
@@ -218,6 +229,11 @@ export function startScheduler() {
       await pruneNotifications();
       try { const { pruneActivity } = await import("./adminActivity"); await pruneActivity(); } catch (e) { logger.warn({ err: e }, "admin activity prune failed"); }
       try { const { archiveAndPruneReplays } = await import("./screenReplay"); const r = await archiveAndPruneReplays(); if (r.archived || r.pruned) logger.info(r, "🎥 screen replay: архів/чистка"); } catch (e) { logger.warn({ err: e }, "screen replay archive failed"); }
+      // довідник вузів з RAD-on (#86): назви, статус «Działająca», зниклі — missing_since
+      if (process.env.RADON_SYNC_ENABLED !== "0") {
+        try { const { syncRadonSchools } = await import("./radon"); logger.info(await syncRadonSchools(), "🎓 RAD-on: довідник вузів оновлено"); }
+        catch (e) { logger.warn({ err: e }, "radon sync failed"); }
+      }
       // протухлі тимчасові скани karta pobytu (analyze без confirm, >24 год)
       try { const { cleanupResidenceCardTmp } = await import("../routes/residenceCardScan"); cleanupResidenceCardTmp(); } catch { /* best-effort */ }
       try {

@@ -89,7 +89,7 @@ export async function adminName(id: number | null): Promise<string> {
 // Правила «по документах людини» (06.12.2026, рішення власника): задача йде тому, хто веде документи саме
 // цієї людини, — журнали показали, що запасний виконавець правила збирав усе на одному адміні, а документи
 // реально вносять і перевіряють офіс-менеджери своїх міст.
-export const DOC_HANDLER_RULES: ReadonlySet<string> = new Set(["doc_expiring", "doc_expired", "pending_doc", "required_missing", "review_required", "nationality_missing"]);
+export const DOC_HANDLER_RULES: ReadonlySet<string> = new Set(["doc_expiring", "doc_expired", "pending_doc", "required_missing", "review_required", "nationality_missing", "school_check"]);
 const DOC_HANDLER_DAYS = 90;
 // Останній, хто за DOC_HANDLER_DAYS днів працював з документами цієї людини (запит, внесення, файл, перевірка):
 // активний, не головний, роль з workerDocs, людина досі в його доступі (скоуп міг змінитись).

@@ -191,7 +191,7 @@ test("POST .../questionnaire: після confirm() зберігає поля, st
   assert.equal(q!.zamUlica, "Testowa", "zamSame → адреса проживання = zameldowania");
   assert.equal(q!.motherName, "Maria Kowalska");
   assert.equal(q!.fatherName, "Jan Kowalski");
-  assert.equal(q!.bankName, "PKO BP");
+  assert.equal(q!.bankName, "Erste Bank Polska S.A.", "назва банку — з переліку NBP за номером рахунку, не вписана (#86)");
   assert.equal(q!.bankIban, "61109010140000071219812874", "рахунок нормалізується до 26 цифр (без PL/пробілів)");
   assert.equal(q!.phone, "+48123456789");
   assert.deepEqual(q!.consents, CONSENTS_OK);

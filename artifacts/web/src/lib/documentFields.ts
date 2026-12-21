@@ -26,6 +26,8 @@ export interface DocField {
   auto?: "ukrEnd" | "plus730";
   // поле з LEGAL_FIELD_KEYS, яке тут НЕ legal (йде звичайним збереженням документа, без cap legalization)
   open?: boolean;
+  // issuer = навчальний заклад: поле з довідником вузів RAD-on (#86, components/SchoolInput.tsx) → attrs.schoolUuid
+  school?: boolean;
 }
 
 const F = (key: DocFieldKey, label: string, kind: DocField["kind"], o: Partial<DocField> = {}): DocField => ({ key, label, kind, ...o });
@@ -158,12 +160,12 @@ export const DOC_FIELD_SPEC: Record<string, DocField[]> = {
       ],
       hint: "Право на працю без zezwolenia дає лише стаціонар університету; інші форми — студентська ставка (до 26 років) за прапорцем у профілі",
     }),
-    F("issuer", "Навчальний заклад", "text", { required: true }),
+    F("issuer", "Навчальний заклад", "text", { required: true, school: true }),
     F("validFrom", "З", "date", { required: true }),
     F("expiresAt", "До", "date", { required: true }),
   ],
   diploma: [
-    F("issuer", "Навчальний заклад", "text", { required: true }),
+    F("issuer", "Навчальний заклад", "text", { required: true, school: true }),
     // data ukończenia studiów: з неї право на працю і кінець студентства (довідка студента далі не рахується)
     F("issuedAt", "Дата закінчення студій", "date", { required: true, open: true, hint: "З цієї дати людина вже не студент для виплат; право на працю за дипломом — теж від неї" }),
   ],

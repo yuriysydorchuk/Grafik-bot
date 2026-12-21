@@ -135,6 +135,15 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
   if (body.status === "submitted") patch.submittedAt = new Date();
 
   const [existing] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, workerId));
+  // навчальний заклад з довідника RAD-on (#86)
+  const sp = await (await import("../services/radon")).questionnaireSchoolPatch(body, existing, patch.schoolName as string | null | undefined);
+  if ("error" in sp) return fail(res, 400, "Навчального закладу нема в довіднику RAD-on");
+  Object.assign(patch, sp);
+  // новий номер рахунку без вписаної назви банку — назва з переліку NBP (#86)
+  if (typeof patch.bankIban === "string" && patch.bankIban !== (existing?.bankIban ?? null) && !patch.bankName) {
+    const bn = (await import("../lib/bankCodes")).bankNameFromIban(patch.bankIban);
+    if (bn) patch.bankName = bn;
+  }
   // адреса з вкладки «Dane» (#86) правиться лише по полях; текстові рядки для «Pełny adres …» збираємо з них,
   // як і у веб-анкеті працівника, — щоб одну адресу не вводити двічі
   const derive: string[] = Array.isArray(body._address) ? body._address : [];

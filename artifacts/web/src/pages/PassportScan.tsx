@@ -7,13 +7,14 @@
 // більше не блокує реєстрацію; «✍️ Ввести дані вручну» — фото без OCR);
 // confirm() із фінальних полів створює працівника. БЕЗ сесії — токен єдина
 // авторизація (той самий підхід, що /sign/:token).
+import { SchoolInput, type SchoolCompact } from "../components/SchoolInput";
 import { useEffect, useRef, useState } from "react";
 import { useRoute } from "wouter";
 import { Card, Button, Spinner, SearchableSelect } from "../components/ui";
 import { TAX_OFFICES } from "../lib/taxOffices";
 import { validatePassport, validateQuestionnaire, passportIssuedError, CONSENT_KEYS, type ConsentKey } from "../lib/questionnaireRules";
 import { COUNTRY_NAMES, COUNTRY_NAMES_TOP, canonicalCountry } from "../lib/countries";
-import { NFZ_BRANCHES } from "../lib/nfzBranches";
+import { NFZ_BRANCHES, nfzForVoivodeship } from "../lib/nfzBranches";
 
 type Lang = "uk" | "en" | "es" | "ru" | "pl";
 type DupInfo = { id: number | null; fullName: string; workerCode: string | null; isActive: boolean; inScope: boolean };
@@ -169,6 +170,11 @@ const STR: Record<string, Record<Lang, string>> = {
   hintEmail: { uk: "напр. jan.kowalski@gmail.com", en: "e.g. jan.kowalski@gmail.com", es: "p. ej. jan.kowalski@gmail.com", ru: "напр. jan.kowalski@gmail.com", pl: "np. jan.kowalski@gmail.com" },
   hintTaxOffice: { uk: "почни вводити місто й обери зі списку, напр. Lublin", en: "start typing the city and pick from the list, e.g. Lublin", es: "empieza a escribir la ciudad y elige de la lista, p. ej. Lublin", ru: "начни вводить город и выбери из списка, напр. Lublin", pl: "zacznij wpisywać miasto i wybierz z listy, np. Lublin" },
   hintNfz: { uk: "обери воєводство зі списку, напр. Lubelski", en: "pick your voivodeship from the list, e.g. Lubelski", es: "elige tu voivodato de la lista, p. ej. Lubelski", ru: "выбери воеводство из списка, напр. Lubelski", pl: "wybierz województwo z listy, np. Lubelski" },
+  schoolPh: { uk: "почніть вводити назву", en: "start typing the name", es: "empieza a escribir el nombre", ru: "начните вводить название", pl: "zacznij wpisywać nazwę" },
+  schoolOk: { uk: "є в реєстрі вузів RAD-on", en: "listed in the RAD-on register", es: "figura en el registro RAD-on", ru: "есть в реестре вузов RAD-on", pl: "jest w rejestrze RAD-on" },
+  schoolBad: { uk: "у реєстрі RAD-on: {status}", en: "RAD-on register: {status}", es: "registro RAD-on: {status}", ru: "в реестре RAD-on: {status}", pl: "w rejestrze RAD-on: {status}" },
+  schoolFree: { uk: "якщо ваш вуз є в списку — виберіть його", en: "if your university is on the list, pick it", es: "si tu universidad está en la lista, elígela", ru: "если ваш вуз есть в списке — выберите его", pl: "jeśli uczelnia jest na liście — wybierz ją" },
+  schoolFormerly: { uk: "раніше: {name}", en: "formerly: {name}", es: "antes: {name}", ru: "ранее: {name}", pl: "dawniej: {name}" },
   hintSchool: { uk: "напр. Uniwersytet Marii Curie-Skłodowskiej", en: "e.g. Uniwersytet Marii Curie-Skłodowskiej", es: "p. ej. Uniwersytet Marii Curie-Skłodowskiej", ru: "напр. Uniwersytet Marii Curie-Skłodowskiej", pl: "np. Uniwersytet Marii Curie-Skłodowskiej" },
   hintOtherJob: { uk: "де і ким, латиницею", en: "where and as what, Latin letters", es: "dónde y como qué, letras latinas", ru: "где и кем, латиницей", pl: "gdzie i jako kto" },
   hintEmergency: { uk: "необов'язково, напр. Anna Kowalska +48 600 000 000", en: "optional, e.g. Anna Kowalska +48 600 000 000", es: "opcional, p. ej. Anna Kowalska +48 600 000 000", ru: "необязательно, напр. Anna Kowalska +48 600 000 000", pl: "opcjonalnie, np. Anna Kowalska +48 600 000 000" },
@@ -477,7 +483,7 @@ export default function PassportScan() {
           // Поля ім'я/по-батькові/прізвище тут — лише коли скану в ЦІЙ сесії не
           // було (needsPassportScan=false): ConfirmForm їх уже спитав і записав,
           // питати вдруге поспіль — зайве.
-          <QuestionnaireForm s={s} busy={busy} error={analyzeErr} serverErrors={serverErrors} initial={meta.questionnaire} initialPesel={meta.pesel}
+          <QuestionnaireForm token={token} s={s} busy={busy} error={analyzeErr} serverErrors={serverErrors} initial={meta.questionnaire} initialPesel={meta.pesel}
             birthDate={birthDate} companyName={meta.companyName}
             showNameFields={!meta.needsPassportScan} nameDraft={meta.nameDraft}
             // дата видачі паспорта — те саме правило, що на сервері: порожня в анкеті (скан до 14.10.2026) і скану в цій сесії не було
@@ -811,8 +817,8 @@ const CONSENT_LABEL: Record<ConsentKey, keyof typeof STR> = { rodo_info: "cRodoI
 // кожним полем, згоди RODO — короткі рядки з галочками в кінці. Правила —
 // lib/questionnaireRules (копія серверного файлу): підсвічуємо тут, сервер
 // перевіряє ще раз і відповідає 400 fields.
-function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel, birthDate, companyName, showNameFields, nameDraft, showIssuedAt, onSubmit }: {
-  s: S; busy: boolean; error: string | null; serverErrors: Errs;
+function QuestionnaireForm({ token, s, busy, error, serverErrors, initial, initialPesel, birthDate, companyName, showNameFields, nameDraft, showIssuedAt, onSubmit }: {
+  token: string; s: S; busy: boolean; error: string | null; serverErrors: Errs;
   initial: Record<string, unknown> | null; initialPesel: string | null; birthDate: string | null; companyName: string | null;
   showNameFields: boolean; nameDraft: NameDraft | null; showIssuedAt: boolean;
   onSubmit: (fields: Record<string, unknown>, certFile: File | null) => void;
@@ -832,6 +838,13 @@ function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel
   const [fatherName, setFatherName] = useState(str("fatherName"));
   const [bankName, setBankName] = useState(str("bankName"));
   const [bankIban, setBankIban] = useState(str("bankIban"));
+  // назва банку — з номера рахунку за переліком NBP (#86); таблиця — окремим шматком, вантажиться за першим IBAN
+  useEffect(() => {
+    if (bankIban.replace(/\D/g, "").length < 26) return;
+    let live = true;
+    void import("../lib/bankCodes").then(m => { const n = m.bankNameFromIban(bankIban); if (live && n) setBankName(n); });
+    return () => { live = false; };
+  }, [bankIban]);
   // «немає рахунку» сервер зберігає як payoutMethod=reka без IBAN — так і відновлюємо галочку
   const [noBankAccount, setNoBankAccount] = useState(initial?.payoutMethod === "reka" && !str("bankIban"));
   const [phone, setPhone] = useState(str("phone"));
@@ -840,6 +853,13 @@ function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel
   const [nfzBranch, setNfzBranch] = useState(str("nfzBranch"));
   const [isStudent, setIsStudent] = useState(bool("isStudent"));
   const [schoolName, setSchoolName] = useState(str("schoolName"));
+  // вуз зі списку RAD-on (#86): uuid іде разом із назвою; вписаний без вибору текст — як є
+  const [schoolUuid, setSchoolUuid] = useState<string | null>(str("schoolUuid") || null);
+  const [schools, setSchools] = useState<SchoolCompact[] | undefined>(undefined);
+  useEffect(() => {
+    if (!isStudent || schools || !token) return;
+    apiGet<{ schools: SchoolCompact[] }>(`/passport-scan/${token}/schools`).then(r => setSchools(r.schools)).catch(() => setSchools([]));
+  }, [isStudent, schools, token]);
   const [certFile, setCertFile] = useState<File | null>(null);
   const [hasOtherEmployment, setHasOtherEmployment] = useState(bool("hasOtherEmployment"));
   const [otherEmploymentNote, setOtherEmploymentNote] = useState(str("otherEmploymentNote"));
@@ -861,6 +881,12 @@ function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel
     wojewodztwo: str("zamWojewodztwo"), powiat: str("zamPowiat"), gmina: str("zamGmina"),
     miejscowosc: str("zamMiejscowosc"), ulica: str("zamUlica"), numerDomu: str("zamNumerDomu"), kodPocztowy: str("zamKodPocztowy"),
   });
+  // відділення NFZ — за воєводством проживання в Польщі (#86): підставляємо, поки людина не вибрала інше сама
+  const nfzAuto = useRef<string | null>(null);
+  useEffect(() => {
+    const n = nfzForVoivodeship(zamAddr.wojewodztwo);
+    if (n && (!nfzBranch || nfzBranch === nfzAuto.current)) { setNfzBranch(n); nfzAuto.current = n; }
+  }, [zamAddr.wojewodztwo]);
   const [consents, setConsents] = useState<Record<ConsentKey, boolean>>({ rodo_info: false, processing: false, storage: false, sharing: false, e_comm: false });
   const [tried, setTried] = useState(false);
   const [touched, setTouched] = useState<Record<string, true>>({});
@@ -873,7 +899,7 @@ function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel
     ...(showNameFields ? { firstName, middleName, lastName } : {}),
     ...(showIssuedAt ? { passportIssuedAt } : {}),
     birthPlace, pesel, motherName, fatherName, bankName, bankIban, noBankAccount, phone, email, taxOffice, nfzBranch,
-    isStudent, schoolName, hasOtherEmployment, otherEmploymentNote, isRegisteredUnemployed, emergencyContact, nip, pit0,
+    isStudent, schoolName, schoolUuid, hasOtherEmployment, otherEmploymentNote, isRegisteredUnemployed, emergencyContact, nip, pit0,
     ankietaInnyPracodawca, ankietaEmeryt, ankietaRencista, ankietaNiepelnosprawnosc, ankietaSkladkaChorobowa,
     ...addrBody("reg", regAddr), ...addrBody("zam", zamAddr), zamSame, consents,
   };
@@ -938,8 +964,8 @@ function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel
         {check(s("noBankAccount"), noBankAccount, setNoBankAccount)}
         {!noBankAccount && (
           <>
-            <Field label={s("bankName")} required hint={s("hintBank")} error={er("bankName")}>{txt("bankName", setBankName)}</Field>
             <Field label={s("bankIban")} required hint={s("hintNrb")} error={er("bankIban")}>{txt("bankIban", setBankIban, { autoCapitalize: "characters", autoComplete: "off", spellCheck: false })}</Field>
+            <Field label={s("bankName")} required hint={s("hintBank")} error={er("bankName")}>{txt("bankName", setBankName)}</Field>
           </>
         )}
         <Field label={s("phone")} required hint={s("hintPhone")} error={er("phone")}>{txt("phone", setPhone, { type: "tel", inputMode: "tel" })}</Field>
@@ -953,7 +979,9 @@ function QuestionnaireForm({ s, busy, error, serverErrors, initial, initialPesel
         {check(s("isStudent"), isStudent, setIsStudent)}
         {isStudent && (
           <>
-            <Field label={s("schoolName")} required hint={s("hintSchool")} error={er("schoolName")}>{txt("schoolName", setSchoolName)}</Field>
+            <Field label={s("schoolName")} required hint={s("hintSchool")} error={er("schoolName")}><SchoolInput name={schoolName} uuid={schoolUuid} schools={schools} className={cls("schoolName")} invalid={!!er("schoolName")}
+              onChange={(n, u) => { setSchoolName(n); setSchoolUuid(u); touch("schoolName"); }}
+              text={{ placeholder: s("schoolPh"), ok: s("schoolOk"), bad: s("schoolBad"), free: s("schoolFree"), formerly: s("schoolFormerly") }} /></Field>
             <Field label={s("certLabel")}>
               <input type="file" accept="image/*,application/pdf" onChange={e => setCertFile(e.target.files?.[0] ?? null)} className="block w-full text-sm text-slate-600" />
             </Field>
