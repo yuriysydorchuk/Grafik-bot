@@ -35,6 +35,8 @@ import { generateContract, updateContractDates, finalizeContractSignature, contr
 import { ensureDocumentType } from "../services/workerDocuments";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
 import { addressText, changeMeta, loadWorkerData } from "../services/workerData";
+import { learnTaxOffice, linkAddress } from "../services/addressRegistry";
+import { ADDR_KEYS as ADDR_PARTS } from "../lib/questionnaireRules";
 import { randomInviteCode } from "../lib/invite";
 import { sendSignLink } from "../bot/notify";
 import { logger } from "../lib/logger";
@@ -44,7 +46,7 @@ router.use(authRequired);
 const WD = requireCap("workerDocs");
 
 const ok = (res: any, data: any) => res.json(data);
-const fail = (res: any, code: number, msg: string) => res.status(code).json({ error: msg });
+const fail = (res: any, code: number, msg: string, extra?: Record<string, unknown>) => res.status(code).json({ error: msg, ...extra });
 
 const isRealDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 
@@ -92,6 +94,7 @@ const QUESTIONNAIRE_TEXT_FIELDS = [
   "emergencyContact", "otherEmploymentNote", "nip", "taxOfficeAddress",
   "regWojewodztwo", "regPowiat", "regGmina", "regMiejscowosc", "regUlica", "regNumerDomu", "regKodPocztowy",
   "zamWojewodztwo", "zamPowiat", "zamGmina", "zamMiejscowosc", "zamUlica", "zamNumerDomu", "zamKodPocztowy",
+  "regLokal", "zamLokal",
 ] as const;
 const QUESTIONNAIRE_DATE_FIELDS = ["passportIssuedAt", "passportExpiresAt"] as const;
 const QUESTIONNAIRE_BOOL_FIELDS = [
@@ -143,6 +146,20 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
   if (typeof patch.bankIban === "string" && patch.bankIban !== (existing?.bankIban ?? null) && !patch.bankName) {
     const bn = (await import("../lib/bankCodes")).bankNameFromIban(patch.bankIban);
     if (bn) patch.bankName = bn;
+  }
+  // адреса з довідника PRG (#86): вибрана місцевість/вулиця → назви з довідника, індекс — один з індексів вулиці;
+  // «вручну» — як вписано; правка полів адреси без вибору з довідника знімає стару привʼязку («до розбору»)
+  for (const a of ["reg", "zam"] as const) {
+    const sent = body[`${a}Simc`] !== undefined || body[`${a}Manual`] !== undefined;
+    const touched = ADDR_PARTS.some(k => patch[`${a}${k}`] !== undefined);
+    if (!sent && !touched) continue;
+    if (!sent) { Object.assign(patch, { [`${a}Simc`]: null, [`${a}Ulic`]: null, [`${a}Manual`]: false }); continue; }
+    const cur = { ...existing, ...patch } as Record<string, unknown>;
+    const names = Object.fromEntries(ADDR_PARTS.map(k => [k, String(cur[`${a}${k}`] ?? "").trim()])) as Parameters<typeof linkAddress>[2];
+    const r = await linkAddress(a, body, names);
+    if (Object.keys(r.errors).length) return fail(res, 400, "Адреса не збігається з довідником адрес (місцевість, вулиця або поштовий індекс) — виберіть зі списку або «ввести вручну»", { fields: r.errors });
+    for (const k of ADDR_PARTS) if (r.names[k] !== names[k] || patch[`${a}${k}`] !== undefined) patch[`${a}${k}`] = r.names[k] || null;
+    Object.assign(patch, { [`${a}Simc`]: r.link.simc, [`${a}Ulic`]: r.link.ulic, [`${a}Manual`]: r.link.manual });
   }
   // адреса з вкладки «Dane» (#86) правиться лише по полях; текстові рядки для «Pełny adres …» збираємо з них,
   // як і у веб-анкеті працівника, — щоб одну адресу не вводити двічі
@@ -235,6 +252,8 @@ router.post("/workers/:id/questionnaire/verify", WD, async (req: AuthedRequest, 
     status: "verified", verifiedBy: req.admin?.adminId ?? null, verifiedAt: new Date(), updatedAt: new Date(),
   }).where(eq(workerQuestionnairesTable.workerId, workerId)).returning();
   await journalQuestionnaire(workerId, existing, { status: "verified" }, req.admin?.adminId ?? null);
+  // офіс підтвердив urząd для адреси проживання в місті з кількома urzędami → підказка наступним з цієї вулиці (#86)
+  if (q?.zamSimc && !q.zamManual) await learnTaxOffice(q.zamSimc, q.zamUlic, q.taxOffice).catch(err => logger.warn({ err }, "learnTaxOffice"));
   await syncProfileFromQuestionnaire(workerId, {
     citizenship: q?.citizenship ?? null, sex: q?.sex ?? null,
     passportNumber: q?.passportNumber ?? null, passportExpiresAt: q?.passportExpiresAt ?? null,

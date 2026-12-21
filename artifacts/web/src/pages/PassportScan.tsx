@@ -8,6 +8,7 @@
 // confirm() із фінальних полів створює працівника. БЕЗ сесії — токен єдина
 // авторизація (той самий підхід, що /sign/:token).
 import { SchoolInput, type SchoolCompact } from "../components/SchoolInput";
+import { AddressInput, addrBody, addrFromRow, useTaxOfficeHint, type AddrLookup, type AddrValue } from "../components/AddressInput";
 import { useEffect, useRef, useState } from "react";
 import { useRoute } from "wouter";
 import { Card, Button, Spinner, SearchableSelect } from "../components/ui";
@@ -184,7 +185,21 @@ const STR: Record<string, Record<Lang, string>> = {
   hintGmina: { uk: "напр. Lublin", en: "e.g. Lublin", es: "p. ej. Lublin", ru: "напр. Lublin", pl: "np. Lublin" },
   hintMiejscowosc: { uk: "напр. Lublin", en: "e.g. Lublin", es: "p. ej. Lublin", ru: "напр. Lublin", pl: "np. Lublin" },
   hintUlica: { uk: "напр. Długa", en: "e.g. Długa", es: "p. ej. Długa", ru: "напр. Długa", pl: "np. Długa" },
-  hintNrDomu: { uk: "будинок/квартира, напр. 5/12", en: "house/flat, e.g. 5/12", es: "casa/piso, p. ej. 5/12", ru: "дом/квартира, напр. 5/12", pl: "dom/mieszkanie, np. 5/12" },
+  hintNrDomu: { uk: "лише будинок, напр. 5 або 5A (квартира — окремим полем)", en: "house only, e.g. 5 or 5A (flat in its own field)", es: "solo la casa, p. ej. 5 o 5A (piso en su propio campo)", ru: "только дом, напр. 5 или 5A (квартира — отдельным полем)", pl: "tylko dom, np. 5 lub 5A (mieszkanie w osobnym polu)" },
+  // ── адреса з довідника адрес (#86) ──
+  addrPlace: { uk: "Населений пункт або поштовий індекс", en: "Town/village or postal code", es: "Localidad o código postal", ru: "Населённый пункт или почтовый индекс", pl: "Miejscowość lub kod pocztowy" },
+  addrPlacePh: { uk: "почни вводити, напр. Lublin або 20-0", en: "start typing, e.g. Lublin or 20-0", es: "empieza a escribir, p. ej. Lublin o 20-0", ru: "начни вводить, напр. Lublin или 20-0", pl: "zacznij pisać, np. Lublin lub 20-0" },
+  addrStreet: { uk: "Вулиця", en: "Street", es: "Calle", ru: "Улица", pl: "Ulica" },
+  addrStreetPh: { uk: "почни вводити назву вулиці", en: "start typing the street name", es: "empieza a escribir la calle", ru: "начни вводить название улицы", pl: "zacznij pisać nazwę ulicy" },
+  addrNoStreetName: { uk: "(без назви вулиці)", en: "(no street name)", es: "(sin nombre de calle)", ru: "(без названия улицы)", pl: "(bez nazwy ulicy)" },
+  fieldLokal: { uk: "Квартира", en: "Flat", es: "Piso", ru: "Квартира", pl: "Numer lokalu" },
+  addrCodePick: { uk: "На цій вулиці кілька індексів — вибери свій", en: "This street has several postal codes — choose yours", es: "Esta calle tiene varios códigos — elige el tuyo", ru: "На этой улице несколько индексов — выбери свой", pl: "Ta ulica ma kilka kodów — wybierz swój" },
+  addrManual: { uk: "Немає в списку або адреса не в Польщі — ввести вручну", en: "Not on the list or the address is outside Poland — enter manually", es: "No está en la lista o la dirección no está en Polonia — escribir a mano", ru: "Нет в списке или адрес не в Польше — ввести вручную", pl: "Brak na liście lub adres poza Polską — wpisz ręcznie" },
+  addrBackToList: { uk: "вибрати зі списку адрес", en: "choose from the address list", es: "elegir de la lista de direcciones", ru: "выбрать из списка адресов", pl: "wybierz z listy adresów" },
+  addrNotFound: { uk: "Нічого не знайдено — перевір написання або введи вручну", en: "Nothing found — check the spelling or enter manually", es: "No se encontró nada — revisa la ortografía o escribe a mano", ru: "Ничего не найдено — проверь написание или введи вручную", pl: "Nic nie znaleziono — sprawdź pisownię lub wpisz ręcznie" },
+  addrUnlinked: { uk: "Адресу введено вручну.", en: "The address was typed in manually.", es: "La dirección se escribió a mano.", ru: "Адрес введён вручную.", pl: "Adres wpisano ręcznie." },
+  errRegistry: { uk: "Не збігається з довідником адрес — вибери зі списку", en: "Doesn't match the address register — choose from the list", es: "No coincide con el registro de direcciones — elige de la lista", ru: "Не совпадает со справочником адресов — выбери из списка", pl: "Nie zgadza się z rejestrem adresów — wybierz z listy" },
+  taxOfficeMany: { uk: "За твоєю адресою: {list}", en: "For your address: {list}", es: "Para tu dirección: {list}", ru: "По твоему адресу: {list}", pl: "Dla Twojego adresu: {list}" },
   hintKod: { uk: "Польща: 20-076 (можна 20076); інші країни — як у країні, напр. 20142, 050000", en: "Poland: 20-076 (or 20076); other countries — local format, e.g. 20142, 050000", es: "Polonia: 20-076 (o 20076); otros países — formato local, p. ej. 20142, 050000", ru: "Польша: 20-076 (можно 20076); другие страны — как в стране, напр. 20142, 050000", pl: "Polska: 20-076 (lub 20076); inne kraje — format lokalny, np. 20142, 050000" },
   consentsTitle: { uk: "Згоди", en: "Consents", es: "Consentimientos", ru: "Согласия", pl: "Zgody" },
   consentsHint: { uk: "Відміть усі, щоб завершити.", en: "Tick all to finish.", es: "Marca todas para terminar.", ru: "Отметь все, чтобы завершить.", pl: "Zaznacz wszystkie, aby zakończyć." },
@@ -207,7 +222,6 @@ type Meta = {
 };
 // 400 з мапою field → код помилки (lib/questionnaireRules) — форма підсвічує поля
 export class FieldError extends Error { fields: Record<string, string>; constructor(msg: string, fields: Record<string, string>) { super(msg); this.fields = fields; } }
-type AddrParts = { wojewodztwo: string; powiat: string; gmina: string; miejscowosc: string; ulica: string; numerDomu: string; kodPocztowy: string };
 // full — MRZ з валідними чек-сумами; partial — розпізнано частину; none — нічого; manual — без OCR («ввести вручну»)
 type Recognized = "full" | "partial" | "none" | "manual";
 type Draft = {
@@ -664,6 +678,7 @@ function errText(s: S, code: string | undefined): string | null {
     case "issuedBirth": return s("errIssuedBirth");
     case "list": return s("errList");
     case "consent": return s("errConsent");
+    case "registry": return s("errRegistry");
     default: return code ? s("errFormat") : null;
   }
 }
@@ -782,31 +797,27 @@ function ConfirmForm({ s, draft, recognized, preview, busy, error, serverErrors,
   );
 }
 
-// 7 гранульних полів адреси (województwo/powiat/gmina/miejscowość/ulica/nr
-// domu/kod pocztowy) — Oświadczenie podatkowe; вільнотекстові «Pełny adres …»
-// для umowy/wniosków сервер збирає з цих самих полів (08.09.2026: адресу
-// вводять один раз).
-function AddrFields({ s, prefix, value, onChange, errs, touch }: {
-  s: S; prefix: "reg" | "zam"; value: AddrParts; onChange: (v: AddrParts) => void; errs: Errs; touch: (k: string) => void;
+// Адреса з довідника адрес PRG (#86): місцевість/індекс → вулиця → будинок + квартира, індекс сам; «вручну» — 7 полів
+// (закордонна адреса замельдування, нове будівництво). Вільнотекстові «Pełny adres …» сервер збирає з полів.
+const ADDR_HINT: Partial<Record<string, keyof typeof STR>> = { wojewodztwo: "hintWoj", powiat: "hintPowiat", gmina: "hintGmina", miejscowosc: "hintMiejscowosc", ulica: "hintUlica", numerDomu: "hintNrDomu", kodPocztowy: "hintKod" };
+function AddrFields({ s, prefix, value, onChange, errs, touch, lookup }: {
+  s: S; prefix: "reg" | "zam"; value: AddrValue; onChange: (v: AddrValue) => void; errs: Errs; touch: (k: string) => void; lookup: AddrLookup;
 }) {
-  const f = (k: keyof AddrParts, label: keyof typeof STR, hint: keyof typeof STR, extra?: Record<string, string>) => {
-    const key = `${prefix}${k[0]!.toUpperCase()}${k.slice(1)}`;
-    return (
-      <Field label={s(label)} required hint={s(hint)} error={errText(s, errs[key])}>
-        <input value={value[k]} onChange={e => { onChange({ ...value, [k]: e.target.value }); touch(key); }} className={errs[key] ? inputErrCls : inputCls} {...extra} />
-      </Field>
-    );
-  };
+  const key = (f: string) => `${prefix}${f[0]!.toUpperCase()}${f.slice(1)}`;
+  const errors = Object.fromEntries(["wojewodztwo", "powiat", "gmina", "miejscowosc", "ulica", "numerDomu", "kodPocztowy", "lokal"].map(f => [f, errs[key(f)]]));
   return (
-    <>
-      {f("wojewodztwo", "fieldWojewodztwo", "hintWoj")}
-      {f("powiat", "fieldPowiat", "hintPowiat")}
-      {f("gmina", "fieldGmina", "hintGmina")}
-      {f("miejscowosc", "fieldMiejscowosc", "hintMiejscowosc")}
-      {f("ulica", "fieldUlica", "hintUlica")}
-      {f("numerDomu", "fieldNumerDomu", "hintNrDomu")}
-      {f("kodPocztowy", "fieldKodPocztowy", "hintKod", { placeholder: "20-076 / 20142", autoCapitalize: "characters", autoComplete: "postal-code" })}
-    </>
+    <AddressInput value={value} onChange={onChange} lookup={lookup} errors={errors} onTouch={f => touch(key(f))} inputClass={inputCls} invalidClass={inputErrCls}
+      text={{
+        place: s("addrPlace"), placePh: s("addrPlacePh"), street: s("addrStreet"), streetPh: s("addrStreetPh"), noStreetName: s("addrNoStreetName"),
+        house: s("fieldNumerDomu"), flat: s("fieldLokal"), code: s("fieldKodPocztowy"), codePick: s("addrCodePick"),
+        manual: s("addrManual"), backToList: s("addrBackToList"), notFound: s("addrNotFound"), unlinked: s("addrUnlinked"),
+        fields: { wojewodztwo: s("fieldWojewodztwo"), powiat: s("fieldPowiat"), gmina: s("fieldGmina"), miejscowosc: s("fieldMiejscowosc"), ulica: s("fieldUlica"), numerDomu: s("fieldNumerDomu"), kodPocztowy: s("fieldKodPocztowy") },
+      }}
+      wrap={({ label, field, hint, required, children }) => {
+        const h = hint ?? (ADDR_HINT[field] && (!value.simc || field === "numerDomu") ? s(ADDR_HINT[field]!) : undefined);
+        const err = field === "miejscowosc" ? errs[key("miejscowosc")] ?? errs[key("wojewodztwo")] ?? errs[key("powiat")] ?? errs[key("gmina")] : errs[key(field)];
+        return <Field label={label} required={required} hint={h} error={errText(s, err)}>{children}</Field>;
+      }} />
   );
 }
 
@@ -872,29 +883,28 @@ function QuestionnaireForm({ token, s, busy, error, serverErrors, initial, initi
   const [ankietaRencista, setAnkietaRencista] = useState(bool("ankietaRencista"));
   const [ankietaNiepelnosprawnosc, setAnkietaNiepelnosprawnosc] = useState(bool("ankietaNiepelnosprawnosc"));
   const [ankietaSkladkaChorobowa, setAnkietaSkladkaChorobowa] = useState(bool("ankietaSkladkaChorobowa"));
-  const [regAddr, setRegAddr] = useState<AddrParts>({
-    wojewodztwo: str("regWojewodztwo"), powiat: str("regPowiat"), gmina: str("regGmina"),
-    miejscowosc: str("regMiejscowosc"), ulica: str("regUlica"), numerDomu: str("regNumerDomu"), kodPocztowy: str("regKodPocztowy"),
-  });
+  const [regAddr, setRegAddr] = useState<AddrValue>(() => addrFromRow(initial, "reg"));
   const [zamSame, setZamSame] = useState(false);
-  const [zamAddr, setZamAddr] = useState<AddrParts>({
-    wojewodztwo: str("zamWojewodztwo"), powiat: str("zamPowiat"), gmina: str("zamGmina"),
-    miejscowosc: str("zamMiejscowosc"), ulica: str("zamUlica"), numerDomu: str("zamNumerDomu"), kodPocztowy: str("zamKodPocztowy"),
-  });
+  const [zamAddr, setZamAddr] = useState<AddrValue>(() => addrFromRow(initial, "zam"));
+  const liveZam = zamSame ? regAddr : zamAddr;
+  const addrLookup: AddrLookup = (kind, params) => apiGet(`/passport-scan/${token}/address/${kind}?${new URLSearchParams(params)}`);
   // відділення NFZ — за воєводством проживання в Польщі (#86): підставляємо, поки людина не вибрала інше сама
   const nfzAuto = useRef<string | null>(null);
   useEffect(() => {
-    const n = nfzForVoivodeship(zamAddr.wojewodztwo);
+    const n = nfzForVoivodeship(liveZam.wojewodztwo);
     if (n && (!nfzBranch || nfzBranch === nfzAuto.current)) { setNfzBranch(n); nfzAuto.current = n; }
-  }, [zamAddr.wojewodztwo]);
+  }, [liveZam.wojewodztwo]);
+  // urząd skarbowy — за адресою проживання з довідника (#86): один на адресу — підставляємо; кілька — підказка
+  const taxHint = useTaxOfficeHint(addrLookup, liveZam.manual ? null : liveZam.simc, liveZam.ulic);
+  const taxAuto = useRef<string | null>(null);
+  useEffect(() => {
+    const o = taxHint.exact ? taxHint.offices[0] : undefined;
+    if (o && TAX_OFFICES.includes(o) && (!taxOffice || taxOffice === taxAuto.current)) { setTaxOffice(o); taxAuto.current = o; }
+  }, [taxHint]);
   const [consents, setConsents] = useState<Record<ConsentKey, boolean>>({ rodo_info: false, processing: false, storage: false, sharing: false, e_comm: false });
   const [tried, setTried] = useState(false);
   const [touched, setTouched] = useState<Record<string, true>>({});
 
-  const addrBody = (prefix: "reg" | "zam", a: AddrParts) => ({
-    [`${prefix}Wojewodztwo`]: a.wojewodztwo, [`${prefix}Powiat`]: a.powiat, [`${prefix}Gmina`]: a.gmina, [`${prefix}Miejscowosc`]: a.miejscowosc,
-    [`${prefix}Ulica`]: a.ulica, [`${prefix}NumerDomu`]: a.numerDomu, [`${prefix}KodPocztowy`]: a.kodPocztowy,
-  });
   const body: Record<string, unknown> = {
     ...(showNameFields ? { firstName, middleName, lastName } : {}),
     ...(showIssuedAt ? { passportIssuedAt } : {}),
@@ -970,7 +980,7 @@ function QuestionnaireForm({ token, s, busy, error, serverErrors, initial, initi
         )}
         <Field label={s("phone")} required hint={s("hintPhone")} error={er("phone")}>{txt("phone", setPhone, { type: "tel", inputMode: "tel" })}</Field>
         <Field label={s("email")} required hint={s("hintEmail")} error={er("email")}>{txt("email", setEmail, { type: "email", inputMode: "email", autoCapitalize: "none" })}</Field>
-        <Field label={s("taxOffice")} required hint={s("hintTaxOffice")} error={er("taxOffice")}>
+        <Field label={s("taxOffice")} required hint={taxHint.offices.length > 1 ? s("taxOfficeMany").replace("{list}", taxHint.offices.join(" / ")) : s("hintTaxOffice")} error={er("taxOffice")}>
           <SearchableSelect value={taxOffice} onChange={v => { setTaxOffice(v); touch("taxOffice"); }} options={TAX_OFFICES} className={cls("taxOffice")} />
         </Field>
         <Field label={s("nfzBranch")} required hint={s("hintNfz")} error={er("nfzBranch")}>
@@ -1002,11 +1012,11 @@ function QuestionnaireForm({ token, s, busy, error, serverErrors, initial, initi
         {check(s("ankietaSkladkaChorobowa"), ankietaSkladkaChorobowa, setAnkietaSkladkaChorobowa)}
 
         <h3 className="pt-1 text-sm font-semibold text-slate-800">{s("regAddressTitle")}</h3>
-        <AddrFields s={s} prefix="reg" value={regAddr} onChange={setRegAddr} errs={errs} touch={touch} />
+        <AddrFields s={s} prefix="reg" value={regAddr} onChange={setRegAddr} errs={errs} touch={touch} lookup={addrLookup} />
 
         <h3 className="pt-1 text-sm font-semibold text-slate-800">{s("zamAddressTitle")}</h3>
         {check(s("zamSameAsReg"), zamSame, setZamSame)}
-        {!zamSame && <AddrFields s={s} prefix="zam" value={zamAddr} onChange={setZamAddr} errs={errs} touch={touch} />}
+        {!zamSame && <AddrFields s={s} prefix="zam" value={zamAddr} onChange={setZamAddr} errs={errs} touch={touch} lookup={addrLookup} />}
 
         <h3 className="pt-1 text-sm font-semibold text-slate-800">{s("consentsTitle")}</h3>
         <p className="-mt-2 text-xs text-slate-400">{s("consentsHint")}</p>

@@ -49,6 +49,7 @@ import { EndWorkModal } from "../components/EndWorkModal";
 import { TerminationEmailModal } from "../components/TerminationEmailModal";
 import { copyText, dateForCopy, linkNotSentToast } from "../lib/clipboard";
 import { CopyBtn, CopyInput } from "../components/CopyField";
+import { AddressInput, addrBody, addrFromRow, panelAddrLookup, useAddressText, useTaxOfficeHint } from "../components/AddressInput";
 import { useConfirm } from "../components/confirm";
 import { useMe } from "../lib/hooks";
 import { useLeadDays, expiryTone, expiryTextCls, leadDaysCache } from "../lib/leadDays";
@@ -1047,7 +1048,10 @@ function QuestionnaireModal({ workerId, onClose }: { workerId: number; onClose: 
   const { data: worker } = useQuery<{ firstName?: string | null; middleName?: string | null; lastName?: string | null; pesel?: string | null }>({ queryKey: ["worker", String(workerId)], queryFn: () => get(`/workers/${workerId}`) });
   const [form, setForm] = useState<Record<string, any>>({});
   const [name, setName] = useState({ firstName: "", middleName: "", lastName: "" });
-  useEffect(() => { setForm(q ?? {}); }, [q]);
+  const [addrKey, setAddrKey] = useState(0); // нова анкета з сервера — поля адреси перебудовуються з неї
+  useEffect(() => { setForm(q ?? {}); setAddrKey(k => k + 1); }, [q]);
+  const addrText = useAddressText(t);
+  const taxHint = useTaxOfficeHint(panelAddrLookup, form.zamManual ? null : form.zamSimc ?? null, form.zamUlic ?? null);
   useEffect(() => { if (worker) setName({ firstName: worker.firstName ?? "", middleName: worker.middleName ?? "", lastName: worker.lastName ?? "" }); }, [worker]);
   const inv = () => qc.invalidateQueries({ queryKey: ["worker-questionnaire", workerId] });
   // status не шлемо: форма — це весь рядок з GET, а сервер приймає лише draft|submitted
@@ -1160,7 +1164,10 @@ function QuestionnaireModal({ workerId, onClose }: { workerId: number; onClose: 
           <div><Label>IBAN</Label><CopyInput value={form.bankIban ?? ""} onChange={e => set("bankIban", e.target.value)} /></div>
           <div><Label>{t("Телефон")}</Label><CopyInput value={form.phone ?? ""} onChange={e => set("phone", e.target.value)} /></div>
           <div><Label>Email</Label><CopyInput value={form.email ?? ""} onChange={e => set("email", e.target.value)} /></div>
-          <div><Label><span className="flex items-center justify-between">{t("Urząd skarbowy")}<CopyBtn value={form.taxOffice} /></span></Label><SearchableSelect value={form.taxOffice ?? ""} onChange={v => set("taxOffice", v)} options={TAX_OFFICES} /></div>
+          <div><Label><span className="flex items-center justify-between">{t("Urząd skarbowy")}<CopyBtn value={form.taxOffice} /></span></Label><SearchableSelect value={form.taxOffice ?? ""} onChange={v => set("taxOffice", v)} options={TAX_OFFICES} />
+            {taxHint.offices.length > 0 && !taxHint.offices.includes(form.taxOffice ?? "") && (
+              <p className="mt-0.5 text-[11px] text-amber-700">{t("За адресою проживання")}: {taxHint.offices.map(o => (
+                <button key={o} type="button" className="mr-1.5 underline" onClick={() => set("taxOffice", o)}>{o}</button>))}</p>)}</div>
           <div><Label><span className="flex items-center justify-between">NFZ<CopyBtn value={form.nfzBranch} /></span></Label><SearchableSelect value={form.nfzBranch ?? ""} onChange={v => set("nfzBranch", v)} options={NFZ_BRANCHES} /></div>
           <div className="sm:col-span-2"><Label>{t("Контакт для екстрених випадків")}</Label><CopyInput value={form.emergencyContact ?? ""} onChange={e => set("emergencyContact", e.target.value)} /></div>
           <div className="flex items-center gap-2">
@@ -1206,20 +1213,15 @@ function QuestionnaireModal({ workerId, onClose }: { workerId: number; onClose: 
             ))}
           </div>
 
-          <div className="sm:col-span-2 text-xs font-semibold uppercase tracking-wide text-slate-400">{t("Адреса замельдування (гранульно)")}</div>
-          {([
-            ["regWojewodztwo", "Województwo"], ["regPowiat", "Powiat"], ["regGmina", "Gmina"], ["regMiejscowosc", "Miejscowość"],
-            ["regUlica", "Ulica"], ["regNumerDomu", "Numer domu"], ["regKodPocztowy", "Kod pocztowy"],
-          ] as const).map(([k, label]) => (
-            <div key={k}><Label>{label}</Label><CopyInput value={form[k] ?? ""} onChange={e => set(k, e.target.value)} /></div>
-          ))}
-
-          <div className="sm:col-span-2 text-xs font-semibold uppercase tracking-wide text-slate-400">{t("Адреса проживання (гранульно)")}</div>
-          {([
-            ["zamWojewodztwo", "Województwo"], ["zamPowiat", "Powiat"], ["zamGmina", "Gmina"], ["zamMiejscowosc", "Miejscowość"],
-            ["zamUlica", "Ulica"], ["zamNumerDomu", "Numer domu"], ["zamKodPocztowy", "Kod pocztowy"],
-          ] as const).map(([k, label]) => (
-            <div key={k}><Label>{label}</Label><CopyInput value={form[k] ?? ""} onChange={e => set(k, e.target.value)} /></div>
+          {/* адреси — полем з довідника адрес PRG (#86); біля кожного поля — копіювання значення */}
+          {(["reg", "zam"] as const).map(p => (
+            <Fragment key={p}>
+              <div className="sm:col-span-2 text-xs font-semibold uppercase tracking-wide text-slate-400">{t(p === "reg" ? "Адреса замельдування (гранульно)" : "Адреса проживання (гранульно)")}</div>
+              <AddressInput key={`${p}:${addrKey}`} value={addrFromRow(form, p)} onChange={v => setForm(f => ({ ...f, ...addrBody(p, v) }))} lookup={panelAddrLookup} text={addrText}
+                wrap={({ label, field, hint, children }) => (
+                  <div><Label><span className="flex items-center justify-between">{label}<CopyBtn value={form[`${p}${field[0]!.toUpperCase()}${field.slice(1)}`]} /></span></Label>{children}
+                    {hint && <p className="mt-0.5 text-[11px] text-slate-500">{hint}</p>}</div>)} />
+            </Fragment>
           ))}
         </div>
       )}

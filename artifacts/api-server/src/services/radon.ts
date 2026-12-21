@@ -84,6 +84,8 @@ export async function syncRadonSchools(fetcher: typeof fetch = fetch): Promise<R
   } else if (skippedMissing) {
     logger.warn({ got: rows.length, have: n }, "radon: відповідь підозріло мала — «зниклих» не позначаємо");
   }
+  const { setRegistryState } = await import("./addressRegistry");
+  await setRegistryState("radon", { rows: rows.length, ok: true });
   return { fetched: all.length, universities: unis.length, upserted: rows.length, missing, ...(skippedMissing ? { skippedMissing } : {}) };
 }
 

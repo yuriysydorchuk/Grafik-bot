@@ -29,6 +29,7 @@ import { loadLeadDays } from "./legalityRecompute";
 import { documentChanged } from "./documentEvents";
 import { notifyAdminById } from "../bot/notify";
 import { logger } from "../lib/logger";
+import { houseWithFlat } from "../lib/questionnaireRules";
 
 export const UA_RULE = "ua_notification";
 export const UA_SOURCE = `auto:${UA_RULE}`;
@@ -446,7 +447,7 @@ export async function uaCard(workerId: number, companyId: number | null = null):
   const sinceCompany = cid ? (await (await import("./legalityRecompute")).loadWorkerEmployers({ id: w.id, factoryId: w.factoryId, companyId: w.companyId }, warsawToday())).find(e => e.companyId === cid)?.since ?? null : null;
   const start = sinceCompany ?? dateStr(w.firstWorkDate) ?? dateStr(w.employmentStartDate) ?? dateStr(contract?.dateFrom) ?? "";
   const addr = (parts: (string | null | undefined)[]) => parts.filter(Boolean).join(", ");
-  const regAddr = q ? addr([q.regUlica && q.regNumerDomu ? `ul. ${q.regUlica} ${q.regNumerDomu}` : q.regUlica, q.regKodPocztowy, q.regMiejscowosc, q.regGmina ? `gm. ${q.regGmina}` : null, q.regPowiat ? `pow. ${q.regPowiat}` : null, q.regWojewodztwo ? `woj. ${q.regWojewodztwo}` : null]) || (q.addressRegistered ?? "") : "";
+  const regAddr = q ? addr([q.regUlica && q.regNumerDomu ? `ul. ${q.regUlica} ${houseWithFlat(q.regNumerDomu, q.regLokal)}` : q.regUlica, q.regKodPocztowy, q.regMiejscowosc, q.regGmina ? `gm. ${q.regGmina}` : null, q.regPowiat ? `pow. ${q.regPowiat}` : null, q.regWojewodztwo ? `woj. ${q.regWojewodztwo}` : null]) || (q.addressRegistered ?? "") : "";
   const plAddr = q?.addressPl || addr([q?.postalCode, q?.city]) || regAddr;
   const sex = w.gender === "male" ? "mężczyzna" : w.gender === "female" ? "kobieta" : (q?.sex === "M" ? "mężczyzna" : q?.sex === "F" ? "kobieta" : "");
   const groups: UaCard["groups"] = [

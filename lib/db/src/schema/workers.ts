@@ -2525,6 +2525,17 @@ export const workerQuestionnairesTable = pgTable("worker_questionnaires", {
   zamUlica: text("zam_ulica"),
   zamNumerDomu: text("zam_numer_domu"),
   zamKodPocztowy: text("zam_kod_pocztowy"),
+  // #86 (21.12.2026): номер квартири окремо від номера будинку (документи показують «будинок/квартира» разом —
+  // lib/address.ts houseWithFlat), привʼязка до реєстру адрес PRG (simc місцевості + ulic вулиці; '' — без вулиці)
+  // і позначка «вписано вручну» (адреси нема в реєстрі / закордонна — у список «до розбору» не йде лише закордонна)
+  regLokal: text("reg_lokal"),
+  regSimc: text("reg_simc"),
+  regUlic: text("reg_ulic"),
+  regManual: boolean("reg_manual").notNull().default(false),
+  zamLokal: text("zam_lokal"),
+  zamSimc: text("zam_simc"),
+  zamUlic: text("zam_ulic"),
+  zamManual: boolean("zam_manual").notNull().default(false),
   ocrRaw: jsonb("ocr_raw"),                       // сирі сутності OCR (доказ походження, дебаг)
   ocrDocId: integer("ocr_doc_id").references(() => workerDocumentsTable.id),
   // Згоди RODO, відмічені працівником в кінці веб-анкети (рішення 08.09.2026: короткі рядки
@@ -3210,3 +3221,50 @@ export const refSchoolsTable = pgTable("ref_schools", {
   missingSince: date("missing_since"),
   refreshedAt: timestamp("refreshed_at").notNull().defaultNow(),
 });
+
+// Реєстр адрес (#86, 21.12.2026, services/addressRegistry.ts) — з PRG GUGiK (punkty adresowe), оновлюється раз на
+// місяць на сервері (джерело відкривається лише звідти). Зведено до місцевостей, вулиць і поштових кодів; номерів
+// будинків не тримаємо, крім вулиць з кількома кодами (код залежить від номера).
+export const refAddrPlacesTable = pgTable("ref_addr_places", {
+  simc: text("simc").primaryKey(),              // ідентифікатор місцевості SIMC
+  name: text("name").notNull(),
+  terytGmi: text("teryt_gmi").notNull(),         // 7 цифр: woj+pow+gmi+rodzaj (1/2/3) — за ним urząd skarbowy
+  gmina: text("gmina").notNull(),
+  search: text("search").notNull(),              // назва без діакритики
+  points: integer("points").notNull().default(0),
+}, (t) => [index("ref_addr_places_search_idx").on(t.search), index("ref_addr_places_gmi_idx").on(t.terytGmi)]);
+
+export const refAddrStreetsTable = pgTable("ref_addr_streets", {
+  simc: text("simc").notNull(),
+  ulic: text("ulic").notNull(),                  // '' — адреси місцевості без вулиці
+  name: text("name").notNull(),                  // '' для «без вулиці»
+  codes: text("codes").array().notNull(),        // поштові коди на цій вулиці
+  search: text("search").notNull(),
+  points: integer("points").notNull().default(0),
+}, (t) => [uniqueIndex("ref_addr_streets_uniq").on(t.simc, t.ulic)]);
+
+export const refAddrCodesTable = pgTable("ref_addr_codes", {
+  kod: text("kod").notNull(),
+  simc: text("simc").notNull(),
+  ulic: text("ulic").notNull(),
+  numbers: text("numbers").array(),              // лише коли на вулиці кілька кодів: номери будинків з цим кодом
+}, (t) => [uniqueIndex("ref_addr_codes_uniq").on(t.kod, t.simc, t.ulic), index("ref_addr_codes_simc_idx").on(t.simc, t.ulic)]);
+
+// Стан довідників (вкладка «Довідники»): коли й скільки оновлено кожне джерело
+export const refRegistryStateTable = pgTable("ref_registry_state", {
+  key: text("key").primaryKey(),                 // radon | prg:06 | …
+  refreshedAt: timestamp("refreshed_at"),
+  rows: integer("rows"),
+  error: text("error"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+// Urząd skarbowy у місті з кількома urzędami: офіс підтвердив анкету з вулицею → лічильник «вулиця → urząd»,
+// підказка для наступних людей з цієї вулиці (#86)
+export const refTaxOfficeStreetsTable = pgTable("ref_tax_office_streets", {
+  simc: text("simc").notNull(),
+  ulic: text("ulic").notNull(),
+  office: text("office").notNull(),
+  confirmations: integer("confirmations").notNull().default(1),
+  lastAt: timestamp("last_at").notNull().defaultNow(),
+}, (t) => [uniqueIndex("ref_tax_office_streets_uniq").on(t.simc, t.ulic, t.office)]);

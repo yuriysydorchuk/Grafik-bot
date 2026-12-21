@@ -3,6 +3,7 @@
 // Дані ті самі, що в профілі й анкеті: читає GET /workers/:id/data (services/workerData.ts), пише
 // наявними PUT /workers/:id/questionnaire і PATCH /workers/:id. Ключі груп — дзеркало DATA_FIELDS сервера.
 import { SchoolInput, useSchools } from "./SchoolInput";
+import { AddressInput, addrBody, addrFromRow, panelAddrLookup, useAddressText, type AddrValue } from "./AddressInput";
 import { useBankAutofill } from "../lib/bankAutofill";
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,7 +16,7 @@ import { CountrySelect, countryFlag, countryLabel } from "../lib/nationality";
 import { canonicalCountry } from "../lib/countries";
 import { fmtIban } from "../lib/iban";
 import { peselCheck } from "../lib/pesel";
-import { isLatin, nipOk, normalizeNrb, normalizePhone } from "../lib/questionnaireRules";
+import { houseWithFlat, isLatin, nipOk, normalizeNrb, normalizePhone } from "../lib/questionnaireRules";
 import { TAX_OFFICES } from "../lib/taxOffices";
 import { NFZ_BRANCHES } from "../lib/nfzBranches";
 import { linkNotSentToast } from "../lib/clipboard";
@@ -129,7 +130,7 @@ function show(key: string, v: Val, t: TFn, lang: string): { main: ReactNode; tex
     }
     case "addressZam": case "addressReg": {
       const p = key === "addressZam" ? "zam" : "reg", g = (k: string) => v[`${p}${k}`];
-      const line = [[g("Ulica"), g("NumerDomu")].filter(Boolean).join(" "), [g("KodPocztowy"), g("Miejscowosc")].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+      const line = [[g("Ulica"), houseWithFlat(g("NumerDomu"), g("Lokal"))].filter(Boolean).join(" "), [g("KodPocztowy"), g("Miejscowosc")].filter(Boolean).join(" ")].filter(Boolean).join(", ");
       if (line) return plain(line, [g("Gmina") && `gm. ${g("Gmina")}`, g("Powiat") && `pow. ${g("Powiat")}`, g("Wojewodztwo") && `woj. ${g("Wojewodztwo")}`].filter(Boolean).join(" · ") || undefined);
       const legacy = p === "zam" ? [v.addressPl, [v.postalCode, v.city].filter(Boolean).join(" ")].filter(Boolean).join(", ") : v.addressRegistered;
       return plain(legacy, t("вписана одним рядком — розкладіть по полях"));
@@ -405,15 +406,23 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
   const set = (k: string, v: string) => setForm(x => ({ ...x, [k]: v }));
   const prefix = row.key === "addressZam" ? "zam" : row.key === "addressReg" ? "reg" : null;
   const legacy = prefix && !row.edit.some(e => before[e.part]) ? (prefix === "zam" ? [before.addressPl, before.postalCode, before.city].filter(Boolean).join(", ") : before.addressRegistered) : null;
+  // адреса — полем з довідника адрес PRG (#86); привʼязку (simc/ulic/«вручну») бере з анкети
+  const { data: qRow } = useQuery<Record<string, unknown> | null>({ queryKey: ["worker-questionnaire", workerId], queryFn: () => get(`/workers/${workerId}/questionnaire`), enabled: !!prefix });
+  const [addrV, setAddrV] = useState<AddrValue | null>(null);
+  const [addrKey, setAddrKey] = useState(0); // «така сама, як проживання» — нове значення ззовні, поле перебудовується
+  const addrStart = prefix && qRow !== undefined ? addrFromRow({ ...(qRow ?? {}), ...before }, prefix) : null;
+  const addrCur = addrV ?? addrStart;
+  const addrText = useAddressText(t);
+  const addrChanged = !!(prefix && addrCur && addrStart) && JSON.stringify(addrBody(prefix, addrCur)) !== JSON.stringify(addrBody(prefix, addrStart));
 
   const schoolChanged = hasSchool && (schoolUuid ?? null) !== (before.schoolUuid ?? null);
-  const changed = row.edit.filter(e => (form[e.part] ?? "").trim() !== initial(e) || (e.type === "school" && schoolChanged));
+  const changed = prefix ? (addrChanged ? row.edit : []) : row.edit.filter(e => (form[e.part] ?? "").trim() !== initial(e) || (e.type === "school" && schoolChanged));
   const bad = changed.filter(e => (!e.type || e.type === "school") && !isLatin(form[e.part] ?? ""));
   const empty = changed.length > 0 && ["lastName", "firstName", "fullName"].includes(row.key) && !form[row.edit[0]!.part]!.trim();
   const err = bad.length ? t("Лише латиницею: {f}", { f: bad.map(e => t(e.label)).join(", ") })
     : empty ? t("Поле не може бути порожнім")
     : row.key === "pesel" && form.pesel && !/^\d{11}$/.test(form.pesel.trim()) ? t("PESEL — 11 цифр")
-    : legacy && changed.length && [...(prefix === "zam" ? ["KodPocztowy"] : []), "NumerDomu", "Miejscowosc"].some(k => !form[`${prefix}${k}`]?.trim()) ? t("Впишіть адресу повністю: номер будинку, код і місцевість")
+    : legacy && addrCur && changed.length && ([...(prefix === "zam" ? ["kodPocztowy" as const] : []), "numerDomu" as const, "miejscowosc" as const]).some(k => !addrCur[k].trim()) ? t("Впишіть адресу повністю: номер будинку, код і місцевість")
     : !row.undated && !from ? t("Вкажіть дату «діє з»") : null;
   const warn = row.key === "pesel" && form.pesel && peselCheck(form.pesel, null, null).invalid ? t("Контрольна сума PESEL не сходиться — перевірте цифри")
     : row.key === "bank" && form.bankIban && !normalizeNrb(form.bankIban) ? t("Номер рахунку не проходить перевірку — перевірте цифри")
@@ -426,6 +435,7 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
       // новий urząd — стара вписана вручну адреса йому не належить; порожня = з реєстру KAS
       if (body.taxOffice !== undefined && body.taxOfficeAddress === undefined) body.taxOfficeAddress = "";
       if (body.schoolName !== undefined) body.schoolUuid = schoolUuid;
+      if (prefix && addrCur) Object.assign(body, addrBody(prefix, addrCur));
       if (row.profile || row.key === "birthDate") return patch(`/workers/${workerId}`, { ...body, ...meta });
       return put(`/workers/${workerId}/questionnaire`, { ...body, ...meta, ...(prefix ? { _address: [prefix] } : {}) });
     },
@@ -444,10 +454,16 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
   return (
     <form className="my-2 rounded-lg border border-slate-200 bg-slate-50 p-3" onSubmit={e => { e.preventDefault(); submit(); }} onKeyDown={e => { if (e.key === "Escape") onClose(); }}>
       {legacy && <p className="mb-2 text-xs text-slate-500">{t("Зараз одним рядком")}: <b className="font-medium text-slate-700">{legacy}</b></p>}
-      {copyFrom && other.zamMiejscowosc && (
-        <button type="button" className="mb-2 text-xs text-sky-700 hover:underline" onClick={() => setForm(Object.fromEntries(row.edit.map(e => [e.part, other[e.part.replace(/^reg/, "zam")] ?? ""])))}>{t("така сама, як проживання в Польщі")}</button>)}
+      {copyFrom && other.zamMiejscowosc && qRow !== undefined && (
+        <button type="button" className="mb-2 text-xs text-sky-700 hover:underline" onClick={() => { setAddrV(addrFromRow({ ...(qRow ?? {}), ...other }, "zam")); setAddrKey(k => k + 1); }}>{t("така сама, як проживання в Польщі")}</button>)}
+      {prefix && !addrCur && <Spinner />}
+      {prefix && addrCur && (
+        <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <AddressInput key={addrKey} value={addrCur} onChange={setAddrV} lookup={panelAddrLookup} text={addrText}
+            wrap={({ label, hint, children }) => <div><Label>{label}</Label>{children}{hint && <p className="mt-0.5 text-[11px] text-slate-500">{hint}</p>}</div>} />
+        </div>)}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {row.edit.map((e, i) => (
+        {!prefix && row.edit.map((e, i) => (
           <div key={e.part} className={cn(e.wide && "sm:col-span-2")}>
             {e.type === "bool"
               ? <label className="flex h-full items-center gap-2 pt-1 text-sm text-slate-600"><input type="checkbox" checked={form[e.part] === "true"} onChange={x => set(e.part, String(x.target.checked))} /> {t(e.label)}</label>

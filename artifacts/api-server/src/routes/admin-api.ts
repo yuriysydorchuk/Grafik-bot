@@ -1871,6 +1871,13 @@ router.get("/reference/kzis", (_req, res) => {
   res.setHeader("Cache-Control", "private, max-age=86400");
   ok(res, { version: KZIS_VERSION, codes: KZIS_CODES });
 });
+// Реєстр адрес PRG для поля адреси (#86, services/addressRegistry.ts): місцевості / вулиці / код за номером / urzędy
+router.get("/reference/address/:kind", async (req, res) => {
+  const { addressLookup } = await import("../services/addressRegistry");
+  const r = await addressLookup(String(req.params.kind), req.query as Record<string, unknown>);
+  if (r === null) return fail(res, 404, "Не знайдено");
+  ok(res, r);
+});
 // Довідник вузів з RAD-on (#86, services/radon.ts): увесь (~540 рядків) — пошук робить поле вводу в браузері.
 // Публічні дані реєстру.
 router.get("/reference/schools", async (_req, res) => {

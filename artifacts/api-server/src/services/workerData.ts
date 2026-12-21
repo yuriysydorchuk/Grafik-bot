@@ -9,6 +9,7 @@ import {
 import { and, asc, eq, inArray, like, or, sql } from "drizzle-orm";
 import { buildHistory, type DataChange, type DataValue, type DataEvent, type DataPeriod } from "../lib/dataPeriods";
 import type { QChangeMeta } from "./questionnaireJournal";
+import { houseWithFlat } from "../lib/questionnaireRules";
 
 const ADDR = ["Wojewodztwo", "Powiat", "Gmina", "Miejscowosc", "Ulica", "NumerDomu", "KodPocztowy"] as const;
 type AddrPrefix = "zam" | "reg";
@@ -20,8 +21,8 @@ export const DATA_FIELDS: Record<string, readonly string[]> = {
   parents: ["motherName", "fatherName"],
   pesel: ["pesel"], passport: ["passportNumber", "passportCountry", "passportIssuedAt", "passportExpiresAt"],
   idCard: ["seriaINumerDowodu"], nip: ["nip"],
-  addressZam: [...ADDR.map(k => `zam${k}`), "addressPl", "postalCode", "city"],
-  addressReg: [...ADDR.map(k => `reg${k}`), "addressRegistered"],
+  addressZam: [...ADDR.map(k => `zam${k}`), "zamLokal", "addressPl", "postalCode", "city"],
+  addressReg: [...ADDR.map(k => `reg${k}`), "regLokal", "addressRegistered"],
   phone: ["phone"], email: ["email"], emergencyContact: ["emergencyContact"],
   bank: ["bankIban", "bankName"],
   taxOffice: ["taxOffice", "taxOfficeAddress"], nfzBranch: ["nfzBranch"], pit0: ["pit0"], waivesTaxAdvance: ["waivesTaxAdvance"],
@@ -122,7 +123,7 @@ export function changeMeta(body: unknown): QChangeMeta | string {
 
 function addressLines(prefix: AddrPrefix, row: Record<string, unknown>): Record<string, string | null> {
   const v = (k: string) => String(row[`${prefix}${k}`] ?? "").trim();
-  const line = [[v("Ulica"), v("NumerDomu")].filter(Boolean).join(" "), [v("KodPocztowy"), v("Miejscowosc")].filter(Boolean).join(" ")].filter(Boolean).join(", ") || null;
+  const line = [[v("Ulica"), houseWithFlat(v("NumerDomu"), v("Lokal"))].filter(Boolean).join(" "), [v("KodPocztowy"), v("Miejscowosc")].filter(Boolean).join(" ")].filter(Boolean).join(", ") || null;
   return prefix === "reg" ? { addressRegistered: line } : { addressPl: line, postalCode: v("KodPocztowy") || null, city: v("Miejscowosc") || null };
 }
 /**

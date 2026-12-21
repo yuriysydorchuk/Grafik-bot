@@ -89,6 +89,7 @@ let tasksNightlyTask: ScheduledTask | null = null;   // 06:30 перерахун
 let tasksRolloverTask: ScheduledTask | null = null;  // 00:05 перенос невиконаного з плану дня
 let tasksDigestTask: ScheduledTask | null = null;    // */5 хв: ранковий дайджест / вечірній підсумок за часом із налаштувань
 let tasksWeeklyTask: ScheduledTask | null = null;    // пн 08:00 звіт контролю головному
+let addressRegistryTask: ScheduledTask | null = null; // 3-го числа 02:30 — реєстр адрес PRG (#86)
 let reminderHour = 18;
 
 // Фінансові алерти йдуть ролям, які самі підписані на тип "finance_alerts"
@@ -147,6 +148,20 @@ export async function runBankApiSyncCycle(): Promise<import("./bankApi").BankApi
 
 export function startScheduler() {
   stopScheduler();
+
+  // реєстр адрес PRG (#86): раз на місяць (джерело — лише з сервера; ~16 архівів по ~40 МБ), порожній — одразу після старту
+  if (process.env.ADDRESS_SYNC_ENABLED !== "0") {
+    const runAddr = async (onlyIfEmpty: boolean) => {
+      const { db, refAddrPlacesTable } = await import("@workspace/db");
+      if (onlyIfEmpty && (await db.select({ simc: refAddrPlacesTable.simc }).from(refAddrPlacesTable).limit(1)).length) return;
+      const { syncAddressRegistry } = await import("./addressRegistry");
+      const r = await syncAddressRegistry();
+      logger.info(r, "🏠 PRG: реєстр адрес оновлено");
+      if (r.failed.length) void sendAlert({ service: "cron", kind: "prg", source: "addressRegistry", message: `Реєстр адрес: не оновлено воєводства ${r.failed.join(", ")}` });
+    };
+    addressRegistryTask = cron.schedule("30 2 3 * *", () => { void runAddr(false).catch(e => logger.warn({ err: e }, "PRG sync failed")); }, { timezone: TZ });
+    setTimeout(() => { void runAddr(true).catch(e => logger.warn({ err: e }, "PRG initial sync failed")); }, 60_000).unref();
+  }
 
   // порожній довідник вузів (перший запуск після міграції) — заповнити одразу, не чекаючи ночі
   if (process.env.RADON_SYNC_ENABLED !== "0") setTimeout(() => {
@@ -499,6 +514,7 @@ export function stopScheduler() {
   tasksRolloverTask?.stop();  tasksRolloverTask = null;
   tasksDigestTask?.stop();    tasksDigestTask = null;
   tasksWeeklyTask?.stop();    tasksWeeklyTask = null;
+  addressRegistryTask?.stop(); addressRegistryTask = null;
 }
 
 export function setReminderHour(hour: number) {

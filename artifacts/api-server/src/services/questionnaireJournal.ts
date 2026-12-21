@@ -24,6 +24,7 @@ const JOURNALED = new Set([
   "emergencyContact", "otherEmploymentNote", "nip", "taxOfficeAddress",
   "regWojewodztwo", "regPowiat", "regGmina", "regMiejscowosc", "regUlica", "regNumerDomu", "regKodPocztowy",
   "zamWojewodztwo", "zamPowiat", "zamGmina", "zamMiejscowosc", "zamUlica", "zamNumerDomu", "zamKodPocztowy",
+  "regLokal", "zamLokal", // квартира (#86); привʼязка до довідника (simc/ulic/manual) — технічна, не журналиться
   // поля самого профілю, що показує вкладка «Dane» (#86): теж під q. — не застарюють лок сводної
   "pesel", "fullName",
 ]);

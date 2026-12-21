@@ -32,6 +32,7 @@ import { warsawToday as warsawDateStr } from "./taskUtils";
 import { normalizeName, nameScore } from "../bot/workerMatch";
 import { addDaysStr } from "../lib/dates";
 import { logger } from "../lib/logger";
+import { houseWithFlat } from "../lib/questionnaireRules";
 
 export type ExportMode = "active" | "fired" | "blacklist" | "all";
 type YesNo = "" | "yes" | "no";
@@ -313,8 +314,8 @@ const LEGALITY_OPTS = [["ok", "OK"], ["warning", "Uwaga"], ["blocked", "Brak pod
 const CONTRACT_OPTS = [["signed", "podpisana"], ["worker_signed", "podpisana przez pracownika"], ["sent", "wysłana do podpisu"], ["viewed", "otwarta"], ["approved", "zatwierdzona"], ["none", "brak"], ["expired", "wygasła"]] as const;
 const DOC_STATUS_OPTS = [["present", "jest"], ["pending", "do sprawdzenia"], ["expired", "wygasł"], ["missing", "brak (żądany)"], ["none", "nie ma wpisu"]] as const;
 const NAT_OPTS = [["ukraine", "Ukraina"], ["belarus", "Białoruś"], ["poland", "Polska"], ["moldova", "Mołdawia"], ["romania", "Rumunia"], ["georgia", "Gruzja"], ["azerbaijan", "Azerbejdżan"], ["turkey", "Turcja"], ["eu_other", "UE (inne)"], ["africa", "Afryka"], ["latin_america", "Ameryka Łacińska"], ["central_asia", "Azja Środkowa"], ["south_asia", "Azja Południowa"], ["other", "Inne"]] as const;
-const addrZam = (q: ExportRow["q"]) => q ? [q.zamUlica, q.zamNumerDomu, q.zamKodPocztowy, q.zamMiejscowosc].filter(Boolean).join(", ") || (q.addressPl ?? "") : "";
-const addrReg = (q: ExportRow["q"]) => q ? [q.regUlica, q.regNumerDomu, q.regKodPocztowy, q.regMiejscowosc].filter(Boolean).join(", ") || (q.addressRegistered ?? "") : "";
+const addrZam = (q: ExportRow["q"]) => q ? [q.zamUlica, houseWithFlat(q.zamNumerDomu, q.zamLokal), q.zamKodPocztowy, q.zamMiejscowosc].filter(Boolean).join(", ") || (q.addressPl ?? "") : "";
+const addrReg = (q: ExportRow["q"]) => q ? [q.regUlica, houseWithFlat(q.regNumerDomu, q.regLokal), q.regKodPocztowy, q.regMiejscowosc].filter(Boolean).join(", ") || (q.addressRegistered ?? "") : "";
 const opts = (o: readonly (readonly [string, string])[]) => o.map(([value, label]) => ({ value, label }));
 
 export type FieldType = "text" | "date" | "number" | "bool" | "enum" | "list";
@@ -373,7 +374,7 @@ export const WORKER_FIELDS: ExportField[] = [
   F("addrZam", "Adres zamieszkania", "Адреса проживання", "anketa", "text", 34, r => addrZam(r.q) || null),
   F("addrReg", "Adres zameldowania", "Адреса прописки", "anketa", "text", 34, r => addrReg(r.q) || null),
   F("qStreet", "Ulica", "Вулиця (проживання)", "anketa", "text", 18, r => r.q?.zamUlica ?? null),
-  F("qHouse", "Numer domu", "Номер дому (проживання)", "anketa", "text", 8, r => r.q?.zamNumerDomu ?? null),
+  F("qHouse", "Numer domu", "Номер дому (проживання)", "anketa", "text", 8, r => houseWithFlat(r.q?.zamNumerDomu, r.q?.zamLokal) || null),
   F("qCity", "Miejscowość", "Місто проживання", "anketa", "text", 14, r => r.q?.zamMiejscowosc ?? r.q?.city ?? null),
   F("qPostal", "Kod pocztowy", "Поштовий індекс", "anketa", "text", 10, r => r.q?.zamKodPocztowy ?? r.q?.postalCode ?? null),
   F("qGmina", "Gmina", "Гміна", "anketa", "text", 14, r => r.q?.zamGmina ?? null),
@@ -616,7 +617,7 @@ export function gratyfikantRecord(r: ExportRow): string[] {
     r.pesel ?? "", q?.seriaINumerDowodu ?? "", "", "",
     r.passport?.number ?? "", r.passport?.issuedAt ?? "", r.passport?.expiresAt ?? "",
     r.passport?.number ?? "", r.passport?.issuedAt ?? "", r.passport?.expiresAt ?? "",
-    q?.zamUlica ?? "", q?.zamNumerDomu ?? "", q?.zamMiejscowosc ?? "", q?.zamKodPocztowy ?? "", q?.zamGmina ?? "", q?.zamPowiat ?? "",
+    q?.zamUlica ?? "", houseWithFlat(q?.zamNumerDomu, q?.zamLokal), q?.zamMiejscowosc ?? "", q?.zamKodPocztowy ?? "", q?.zamGmina ?? "", q?.zamPowiat ?? "",
     (q?.zamWojewodztwo ?? "").toUpperCase(), q?.zamMiejscowosc ? "Polska" : "", r.kzisCode ?? "",
   ];
 }

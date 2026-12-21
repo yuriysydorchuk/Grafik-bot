@@ -598,3 +598,26 @@ test("POST .../confirm (office): автор лінка зі скоупом — �
   const r2 = await request(app).post(`/api/passport-scan/${anon}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Anna", lastName: "Nowak" });
   assert.deepEqual(r2.body.duplicateCandidate, { id: null, fullName: "Nowak Anna", workerCode: null, isActive: false, inScope: false });
 });
+
+test("POST .../questionnaire: адреса з довідника адрес (#86) — назви з довідника, квартира окремо, чужий індекс — помилка поля", opts, async () => {
+  const { newAgg, addPoint, saveVoivodeship } = await import("../services/addressRegistry.ts");
+  const agg = newAgg();
+  for (const [nr, kod] of [["13", "20-020"], ["15", "20-024"]] as const)
+    addPoint(agg, { ID_SIMC: "0950463", NAZWA_MSC: "Lublin", TERYT_GMI: "0663011", NAZWA_GMI: "Lublin", ID_ULIC: "11139", NAZWA_ULC: "Lipowa", NUMER_PORZ: nr, KOD_POCZT: kod });
+  await saveVoivodeship("06", agg);
+  const token = await mkAnalyzedToken({ purpose: "self" });
+  const confirmed = await request(app).post(`/api/passport-scan/${token}/confirm`).set(H).send({ ...PASSPORT_OK, firstName: "Jan", lastName: "Kowalski" });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  const reg = { regSimc: "0950463", regUlic: "11139", regManual: false, regWojewodztwo: "lubelskie", regPowiat: "x", regGmina: "x", regMiejscowosc: "Lublin", regUlica: "Lipowa", regNumerDomu: "15", regLokal: "2", regKodPocztowy: "20-024" };
+
+  const bad = await request(app).post(`/api/passport-scan/${token}/questionnaire`).set(H).send({ ...ANKETA_OK, ...reg, regKodPocztowy: "20-002" });
+  assert.equal(bad.status, 400);
+  assert.equal(bad.body.fields.regKodPocztowy, "registry");
+
+  const res = await request(app).post(`/api/passport-scan/${token}/questionnaire`).set(H).send({ ...ANKETA_OK, ...reg });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const [q] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, confirmed.body.worker.id));
+  assert.deepEqual([q!.regPowiat, q!.regGmina, q!.regSimc, q!.regLokal], ["Lublin", "Lublin", "0950463", "2"]);
+  assert.deepEqual([q!.zamSimc, q!.zamLokal, q!.zamUlica], ["0950463", "2", "Lipowa"], "zamSame — та сама привʼязка й квартира");
+  assert.equal(q!.addressPl, "Lipowa 15/2, 20-024 Lublin");
+});

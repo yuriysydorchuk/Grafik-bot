@@ -23,6 +23,7 @@ import { taxOfficeAddressOf } from "../lib/taxOfficeAddresses";
 import { fmtIban } from "../lib/iban";
 import { countryNamePl, citizenshipZus } from "../lib/countries";
 import { positionForFactory, contractPositionChoice } from "./workerPositions";
+import { houseWithFlat } from "../lib/questionnaireRules";
 
 export type Lang = "pl" | "en" | "es" | "ru" | "uk";
 const LANGS: Lang[] = ["pl", "en", "es", "ru", "uk"];
@@ -407,14 +408,14 @@ export async function buildContractData(
     "Gmina pracownika": questionnaire?.regGmina ?? "",
     "Miejscowość pracownika": questionnaire?.regMiejscowosc ?? "",
     "Ulica pracownika": questionnaire?.regUlica ?? "",
-    "Numer domu pracownika": questionnaire?.regNumerDomu ?? "",
+    "Numer domu pracownika": houseWithFlat(questionnaire?.regNumerDomu, questionnaire?.regLokal),
     "Kod pocztowy pracownika": questionnaire?.regKodPocztowy ?? "",
     "Zamieszkania województwo pracownika": questionnaire?.zamWojewodztwo ?? "",
     "Zamieszkania powiat pracownika": questionnaire?.zamPowiat ?? "",
     "Zamieszkania gmina pracownika": questionnaire?.zamGmina ?? "",
     "Zamieszkania miejscowość pracownika": questionnaire?.zamMiejscowosc ?? "",
     "Zamieszkania ulica pracownika": questionnaire?.zamUlica ?? "",
-    "Zamieszkania numer domu pracownika": questionnaire?.zamNumerDomu ?? "",
+    "Zamieszkania numer domu pracownika": houseWithFlat(questionnaire?.zamNumerDomu, questionnaire?.zamLokal),
     "Zamieszkania kod pocztowy pracownika": questionnaire?.zamKodPocztowy ?? "",
     "Stanowisko": official.stanowisko.text,
     // крапку в кінці ставить шаблон («… czynności: {%Czynności%}.») — вписана в «Дані для умов» давала «magazynie..»

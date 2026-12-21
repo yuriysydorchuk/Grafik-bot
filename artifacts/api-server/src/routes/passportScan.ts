@@ -39,7 +39,8 @@ import { logger } from "../lib/logger";
 import { journalQuestionnaire } from "../services/questionnaireJournal";
 import { ensureDocumentType, applyWorkerDocumentUpload } from "../services/workerDocuments";
 import { requestRehire } from "../bot/handlers/rehire";
-import { validatePassport, validateQuestionnaire, passportIssuedError, trimStr, CONSENTS_VERSION } from "../lib/questionnaireRules";
+import { validatePassport, validateQuestionnaire, passportIssuedError, trimStr, CONSENTS_VERSION, addressLineOf } from "../lib/questionnaireRules";
+import { addressLookup, linkAddress } from "../services/addressRegistry";
 import { companiesTable } from "@workspace/db";
 import { OWNER } from "../lib/roles";
 import { resolveScope, workerInScope } from "../lib/scope";
@@ -517,8 +518,14 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
   const [qSchool] = await db.select({ schoolName: workerQuestionnairesTable.schoolName }).from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, row.workerId));
   const school = await questionnaireSchoolPatch({ schoolUuid: qv.values.isStudent ? b.schoolUuid : null }, qSchool, qv.values.schoolName);
   if ("error" in school && !errors.schoolName) errors.schoolName = school.error;
+  // адреси з довідника PRG (#86): назви — з довідника, індекс — один з індексів вулиці; «вручну» — як вписано
+  const regLink = await linkAddress("reg", b, qv.values.reg);
+  const zamLink = qv.values.zamSame ? regLink : await linkAddress("zam", b, qv.values.zam);
+  for (const [k, c] of Object.entries({ ...regLink.errors, ...zamLink.errors })) if (!errors[k]) errors[k] = c;
   if (Object.keys(errors).length) return failFields(res, errors);
   const v = qv.values;
+  v.reg = regLink.names; v.zam = zamLink.names;
+  v.addressPl = addressLineOf(v.zam, v.zamLokal); v.addressRegistered = addressLineOf(v.reg, v.regLokal); v.city = v.zam.Miejscowosc;
 
   const patch: Record<string, unknown> = {
     status: "submitted", submittedAt: new Date(), updatedAt: new Date(),
@@ -538,6 +545,8 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
     regUlica: v.reg.Ulica, regNumerDomu: v.reg.NumerDomu, regKodPocztowy: v.reg.KodPocztowy,
     zamWojewodztwo: v.zam.Wojewodztwo, zamPowiat: v.zam.Powiat, zamGmina: v.zam.Gmina, zamMiejscowosc: v.zam.Miejscowosc,
     zamUlica: v.zam.Ulica, zamNumerDomu: v.zam.NumerDomu, zamKodPocztowy: v.zam.KodPocztowy,
+    regLokal: v.regLokal, regSimc: regLink.link.simc, regUlic: regLink.link.ulic, regManual: regLink.link.manual,
+    zamLokal: v.zamLokal, zamSimc: zamLink.link.simc, zamUlic: zamLink.link.ulic, zamManual: zamLink.link.manual,
     // Вільнотекстові адреси старих плейсхолдерів («Pełny adres …») — похідні від структурованих,
     // працівник їх більше не вводить окремо (рішення 08.09.2026)
     addressPl: v.addressPl, addressRegistered: v.addressRegistered, postalCode: v.postalCode, city: v.city,
@@ -581,6 +590,15 @@ router.get("/passport-scan/:token/schools", async (req, res) => {
   if (!row || new Date(row.expiresAt).getTime() < Date.now()) return fail(res, 404, "Лінк недійсний.");
   res.setHeader("Cache-Control", "private, max-age=3600");
   ok(res, await schoolsCompact());
+});
+
+// Реєстр адрес PRG для адреси в анкеті (#86) — за чинним лінком; дані публічні
+router.get("/passport-scan/:token/address/:kind", async (req, res) => {
+  const [row] = await db.select({ expiresAt: passportScanTokensTable.expiresAt }).from(passportScanTokensTable).where(eq(passportScanTokensTable.token, String(req.params.token)));
+  if (!row || new Date(row.expiresAt).getTime() < Date.now()) return fail(res, 404, "Лінк недійсний.");
+  const r = await addressLookup(String(req.params.kind), req.query as Record<string, unknown>);
+  if (r === null) return fail(res, 404, "Не знайдено");
+  ok(res, r);
 });
 
 router.post("/passport-scan/:token/student-cert", uploadScan.single("file"), async (req, res) => {
