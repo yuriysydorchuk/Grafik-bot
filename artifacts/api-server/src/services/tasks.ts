@@ -168,9 +168,9 @@ export async function claimFiringTaskKey(key: string, keep?: (t: Task) => boolea
   return !moved;
 }
 
-/** Виконана задача ZWUA на ту саму дату звільнення — уже зроблено для цієї події, нової не треба. */
+/** Закрита виконанням (офісом чи внесеним документом) задача на ту саму дату — подію вже оброблено, нової не треба. */
 export const sameFiringDone = (fireDate: string) => (t: Task) =>
-  t.status === "done" && (t.autoParams as { fireDate?: string } | null)?.fireDate === fireDate;
+  (t.status === "done" || t.status === "auto_resolved") && (t.autoParams as { fireDate?: string } | null)?.fireDate === fireDate;
 
 
 export async function createTask(input: CreateTaskInput, actorAdminId: number | null): Promise<Task> {

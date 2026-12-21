@@ -108,7 +108,8 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
     // нічним синком/тестами); кілька фірм — по задачі на фірму з ключем zwua:<worker>:<company>
     const list: (number | null)[] = companyIds.size ? [...companyIds] : [null];
     const perCompany = list.length > 1;
-    for (const companyId of list) {
+    // try на кожну фірму: збій однієї (паралельне звільнення, unique) не лишає без задачі інші
+    for (const companyId of list) try {
       const zwuaKey = perCompany ? `zwua:${worker.id}:${companyId}` : `zwua:${worker.id}`;
       // стара задача без фірми покриває лише фірму профілю — інші фірми отримують свою
       if (perCompany && exOld && companyId === worker.companyId) continue;
@@ -129,7 +130,7 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
         await db.update(tasksTable).set({ status: "cancelled", completedAt: new Date(), resolutionNote: "звільнення скасовано (помилкове)", sourceKey: sql`${tasksTable.sourceKey} || ':undone:' || ${tasksTable.id}::text`, updatedAt: new Date() }).where(eq(tasksTable.id, zt.id));
         return;
       }
-    }
+    } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id, companyId }, "termination ZWUA task failed"); }
   } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id }, "termination ZWUA tasks failed"); }
 
   // 3) анулювати oświadczenie / zezwolenie na pracę в уряді — у кого воно є (services/permitEnd.ts, 08.12.2026)
@@ -201,6 +202,7 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
       if (remaining.some(r => !events.has(r.id))) continue; // з цією фірмою ще працює — ZWUA не потрібна
       leftCompanyIds.push(companyId);
       const zwuaKey = `zwua:${worker.id}:${companyId}`;
+      try {
       if (await claimFiringTaskKey(zwuaKey, sameFiringDone(endDate))) continue;
       const [co] = await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId));
       const assignee = await resolveAssignee({ factoryId: null, ruleCode: "termination_zus" });
@@ -210,6 +212,7 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
         autoParams: { workerName: worker.fullName, fireDate: endDate, docTypeCode: "zus_zwua", companyId, factoryEnd: true },
         checklist: normalizeChecklist([{ id: "", text: "Подати ZUS ZWUA (Płatnik / PUE ZUS)", done: false }, { id: "", text: "Внести підтвердження ZWUA в профіль", done: false, auto: "entered" }]),
       }, actorAdminId);
+      } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id, factoryId, companyId }, "factory end ZWUA task failed"); }
     }
     // дозвіл на працю, виданий на фірму, з якої людина пішла, — анулювати (services/permitEnd.ts)
     try {

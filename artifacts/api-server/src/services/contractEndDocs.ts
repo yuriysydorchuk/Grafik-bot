@@ -198,8 +198,9 @@ export async function issueEventDocId(opts: {
     if (legacy) return null;
   }
   // відкрита задача = документ уже в роботі; закрита — з попереднього звільнення (людину повернули й
-  // звільнили знову, 21.12.2026): новий документ, крім виконаної задачі на ту саму дату (дубль)
-  if (await claimFiringTaskKey(key, t => t.status === "done" && (t.autoParams as { dateTo?: string } | null)?.dateTo === opts.dateTo)) return null;
+  // звільнили знову, 21.12.2026): новий документ, крім задачі на ту саму дату, закритої виконанням
+  // («done» офісом або auto_resolved — пакет надіслано/підписано): інакше був би дубль документа
+  if (await claimFiringTaskKey(key, t => (t.status === "done" || t.status === "auto_resolved") && (t.autoParams as { dateTo?: string } | null)?.dateTo === opts.dateTo)) return null;
   const tpl = await pickEventTemplate(opts.kind, c.factoryId, c.companyId ?? null);
   if (!tpl) return null;
   const assignee = await resolveAssignee({ factoryId: c.factoryId, ruleCode: "termination_doc", useScheduler: true });

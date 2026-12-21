@@ -341,7 +341,7 @@ export async function buildTaskResolution(task: Task): Promise<{ context: TaskCo
       const ty = await typeByCode("zus_zwua");
       if (ty && worker) {
         // задача по фірмі (zwua:<w>:<company>) — лише ZWUA, внесений після неї (як taskAutoRules.zwuaSatisfied)
-        const perCompany = (task.sourceKey ?? "").split(":").length === 3;
+        const perCompany = (task.sourceKey ?? "").split(":prev:")[0]!.split(":").length === 3; // закрита задача давнього звільнення — ключ із :prev:<id>
         const d = workerDocs.find(x => x.d.docTypeId === ty.id && x.d.status !== "missing" && (!perCompany || x.d.createdAt > task.createdAt))?.d;
         ctx.document = d ? docCtx(d, ty.name, ty.code) : null;
         if (d) satisfied.add("entered");
