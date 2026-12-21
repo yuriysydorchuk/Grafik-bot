@@ -152,3 +152,35 @@ test("задача «кінець умови» → «Звільнити» зак
   const [wf] = await db.select().from(workerFactoriesTable).where(eq(workerFactoriesTable.factoryId, s.b.id));
   assert.equal(wf!.validTo, end, "SUSHI закінчено датою кінця умови");
 });
+
+test("умова, що й так закінчується в день звільнення, при іншій живій умові на фабриці: zaświadczenie без wypowiedzenia, фабрика лишається", opts, async () => {
+  const s = await seed();
+  const { cookie } = await seedAdmin({ role: "owner", isMain: true });
+  await db.update(contractsTable).set({ dateTo: today }).where(eq(contractsTable.id, s.ca.id));
+  await db.insert(contractsTable).values({ workerId: s.w.id, factoryId: s.a.id, companyId: s.es.id, status: "signed", dateFrom: addDaysStr(today, -10), dateTo: addDaysStr(today, 100), data: {} });
+  const r = await request(app).post(`/api/workers/${s.w.id}/end-work`).set("Cookie", cookie).set(H).send({ date: today, contractIds: [s.ca.id] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.errors, []); assert.equal(r.body.whole, false); assert.deepEqual(r.body.factories, []);
+  await waitTasks(t => t.source === "auto:termination_doc" && (t.autoParams as any)?.forContractId === s.ca.id && t.contractId != null, 1);
+  const docs = (await db.select().from(tasksTable)).filter(t => t.source === "auto:termination_doc");
+  assert.deepEqual(docs.map(t => [(t.autoParams as any).forContractId, (t.autoParams as any).docKind]), [[s.ca.id, "zaswiadczenie"]], "лише zaświadczenie на цю умову");
+  const [w] = await db.select().from(workersTable).where(eq(workersTable.id, s.w.id));
+  assert.equal(w!.isActive, true); assert.equal(w!.factoryId, s.a.id, "фабрика лишається основною");
+});
+
+test("«не приступив»: умова, що ще не почалась, не заважає звільнити з усіх — її анульовано", opts, async () => {
+  const [es] = await db.insert(companiesTable).values({ name: "ES" }).returning();
+  const [a] = await db.insert(factoriesTable).values({ name: "AGRAM", companyId: es!.id }).returning();
+  const [w] = await db.insert(workersTable).values({ fullName: "Olha Nova", firstName: "Olha", lastName: "Nova", factoryId: a!.id, companyId: es!.id, isActive: true } as any).returning();
+  const [c] = await db.insert(contractsTable).values({ workerId: w!.id, factoryId: a!.id, companyId: es!.id, status: "signed", dateFrom: addDaysStr(today, 3), dateTo: addDaysStr(today, 200), data: {} }).returning();
+  const { cookie } = await seedAdmin({ role: "owner", isMain: true });
+  const pv = await request(app).get(`/api/workers/${w!.id}/end-work?date=${today}`).set("Cookie", cookie);
+  assert.ok(pv.body.factories[0].contracts[0].notes.includes("startsLater"));
+  const r = await request(app).post(`/api/workers/${w!.id}/end-work`).set("Cookie", cookie).set(H).send({ date: today, contractIds: [], notStarted: true, note: "не вийшов" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.whole, true); assert.equal(r.body.firedNow, true);
+  const [after] = await db.select().from(workersTable).where(eq(workersTable.id, w!.id));
+  assert.equal(after!.isActive, false);
+  const [ca] = await db.select().from(contractsTable).where(eq(contractsTable.id, c!.id));
+  assert.equal(ca!.status, "cancelled");
+});

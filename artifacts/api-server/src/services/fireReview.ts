@@ -38,7 +38,7 @@ export type FrParams = { grouped: true; workers: FrWorker[]; done: FrDone[]; cou
 // elsewhere — слід роботи на ІНШИХ фабриках після останнього сліду на фабриці рядка (або за останні 45 днів):
 // людину могли перевести, а не звільняти. live — фабрика вже є в профілі (тоді «Звільнити» зніме лише цю);
 // інакше пропонуємо «Перевести» (sameCompany — та сама фірма, ZWUA не потрібна).
-export interface FrElsewhere extends ActivityPoint { factoryId: number; factoryName: string; live: boolean; sameCompany: boolean }
+export interface FrElsewhere extends ActivityPoint { lastExactDate?: string; factoryId: number; factoryName: string; live: boolean; sameCompany: boolean }
 export interface FrContextRow extends FrWorker { active: boolean; firedDate: string | null; last: LastActivity | null; otherFactories: number; elsewhere: FrElsewhere[] }
 
 const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -356,7 +356,10 @@ export async function frFire(task: Task, workerId: number, dateRaw: unknown, act
   const live = await liveFactoriesOf(w, date);
   // після цієї дати людина працювала на фабриці, якої немає в профілі, — схоже на переведення, не на звільнення
   // (етап 0 21.12.2026: ALMIZ → AGRO TRADE звільняли повністю, документи й ZWUA йшли даремно)
-  const after = ((await elsewhereOf([row], new Map(), new Map([[row.id, date]]))).get(row.id) ?? []).filter(e => !e.live && e.date > date);
+  // місячний слід (рапорт / години без днів) датується останнім днем місяця — блокує лише пізніший місяць
+  // або точний слід на тій фабриці після дати
+  const after = ((await elsewhereOf([row], new Map(), new Map([[row.id, date]]))).get(row.id) ?? [])
+    .filter(e => !e.live && (e.exact ? e.date > date : e.date.slice(0, 7) > date.slice(0, 7) || (e.lastExactDate ?? "") > date));
   if (after.length) {
     const e = after[0]!;
     throw new Error(`Після ${fmtDate(date)} ${row.name} працює на ${e.factoryName} (${e.source} ${fmtDate(e.date)}). Якщо людину перевели — натисніть «Перевести на ${e.factoryName}»; якщо там помилковий запис — спершу виправте облік`);

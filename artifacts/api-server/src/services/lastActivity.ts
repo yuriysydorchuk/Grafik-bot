@@ -54,15 +54,18 @@ export async function loadLastActivity(workerIds: number[], onlyFactory?: Map<nu
 // Слід роботи ПО ФАБРИКАХ (21.12.2026): «перевірити й звільнити» з обліку годин бачило лише фабрику рядка, тож
 // людину, яка вже працює на іншій фабриці (її перевели, а профіль не оновили), звільняли повністю. Повертає
 // останній слід на кожній фабриці, де він є (явка / день у файлі фабрики / рапорт з фабрикою).
-export async function loadActivityByFactory(workerIds: number[]): Promise<Map<number, Map<number, ActivityPoint>>> {
-  const out = new Map<number, Map<number, ActivityPoint>>();
+// `lastExactDate` — останній точний слід на фабриці, коли верхній слід місячний (рапорт за місяць пізніший за явку).
+export async function loadActivityByFactory(workerIds: number[]): Promise<Map<number, Map<number, ActivityPoint & { lastExactDate?: string }>>> {
+  const out = new Map<number, Map<number, ActivityPoint & { lastExactDate?: string }>>();
   const ids = [...new Set(workerIds.filter(Boolean))];
   if (!ids.length) return out;
   const bump = (workerId: number, factoryId: number | null, p: ActivityPoint) => {
     if (factoryId == null) return;
     let m = out.get(workerId); if (!m) { m = new Map(); out.set(workerId, m); }
     const cur = m.get(factoryId);
-    if (!cur || p.date > cur.date || (p.date === cur.date && p.exact && !cur.exact)) m.set(factoryId, p);
+    const lastExactDate = [cur?.lastExactDate, cur?.exact ? cur.date : undefined, p.exact ? p.date : undefined].filter((d): d is string => !!d).sort().at(-1);
+    const top = !cur || p.date > cur.date || (p.date === cur.date && p.exact && !cur.exact) ? p : cur;
+    m.set(factoryId, { date: top.date, source: top.source, exact: top.exact, ...(lastExactDate && !top.exact ? { lastExactDate } : {}) });
   };
   const ents = await db.select({ workerId: scheduleEntriesTable.workerId, factoryId: scheduleEntriesTable.factoryId, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
     .from(scheduleEntriesTable)

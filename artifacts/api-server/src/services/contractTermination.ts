@@ -156,11 +156,11 @@ export async function applyDueContractTerminations(today = warsawToday()): Promi
 
 /** Умову закрито без виходу з фабрики (інша жива умова лишилась): ZWUA по фірмі цієї умови, якщо з нею
  *  більше не працює, + zaświadczenie — той самий ланцюжок, що по фабриці (маркер _endedAtFactory уже стоїть). */
-export async function afterContractOnlyClose(workerId: number, factoryId: number, date: string, adminId: number | null, contractId: number): Promise<void> {
+export async function afterContractOnlyClose(workerId: number, factoryId: number, date: string, adminId: number | null, contractId: number, early = true): Promise<void> {
   const [w] = await db.select().from(workersTable).where(eq(workersTable.id, workerId));
   if (!w) return;
   const { startFactoryEndFlow } = await import("./terminationFlow");
-  await startFactoryEndFlow(w, factoryId, date, adminId, [contractId]).catch(err => logger.warn({ err: String(err), contractId }, "contract-only close: end flow failed"));
+  await startFactoryEndFlow(w, factoryId, date, adminId, early ? [contractId] : []).catch(err => logger.warn({ err: String(err), contractId }, "contract-only close: end flow failed"));
 }
 
 /**

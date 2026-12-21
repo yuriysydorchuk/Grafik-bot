@@ -45,6 +45,7 @@ export function EndWorkModal({ worker, contractId, onClose }: {
   const [offerReport, setOfferReport] = useState(!!worker.telegramId);
   const [result, setResult] = useState<EwResult | null>(null);
   const [mail, setMail] = useState<{ date: string; factoryId: number | null } | null>(null);
+  const [doneDate, setDoneDate] = useState(""); // дата, з якою справді виконано (поле могли змінити, поки йшов запит)
 
   const q = useQuery<EwPreview>({
     queryKey: ["end-work", worker.id, date, by],
@@ -72,32 +73,36 @@ export function EndWorkModal({ worker, contractId, onClose }: {
   const selF = pickedF ?? new Set<number>();
   const summary = useMemo(() => {
     if (!p) return null;
-    const covers = (c: EwContract) => sel.has(c.id) || (!!c.terminationDate && c.terminationDate <= date);
+    // «не приступив» анулює й умову, що ще не почалась, — як на сервері (planEndWork)
+    const coversNs = (ns: boolean) => (c: EwContract) => sel.has(c.id) || (!!c.terminationDate && c.terminationDate <= date) || (ns && c.notes.includes("startsLater"));
+    const covers = coversNs(notStarted);
     const signed = (f: EwFactory) => f.contracts.filter(c => SIGNED_LIKE.includes(c.status));
-    const covered = (f: EwFactory) => f.noContract ? selF.has(f.factoryId) : signed(f).every(covers);
+    const coveredBy = (cv: (c: EwContract) => boolean) => (f: EwFactory) => f.noContract ? selF.has(f.factoryId) : signed(f).every(cv);
+    const covered = coveredBy(covers);
     const acted = (f: EwFactory) => selF.has(f.factoryId) || f.contracts.some(c => sel.has(c.id));
     const live = p.factories.filter(f => f.live);
     const whole = live.every(covered);
     return {
       whole,
+      wholeNs: live.every(coveredBy(coversNs(true))),
       ends: live.filter(f => acted(f) && covered(f)).map(f => f.factoryName),
       stays: live.filter(f => !covered(f)).map(f => f.factoryName),
       toSign: p.factories.flatMap(f => f.contracts).filter(c => sel.has(c.id) && c.needsCompanySign).length,
       noDocs: p.factories.filter(f => selF.has(f.factoryId)).map(f => f.factoryName),
       empty: !sel.size && !selF.size,
     };
-  }, [p, sel, selF, date]);
-  useEffect(() => { if (summary && !summary.whole && notStarted) setNotStarted(false); }, [summary, notStarted]);
+  }, [p, sel, selF, date, notStarted]);
+  useEffect(() => { if (summary && !summary.wholeNs && notStarted) setNotStarted(false); }, [summary, notStarted]);
 
   const invalidate = () => {
     for (const k of [["worker"], ["workers"], ["worker-changes"], ["worker-contracts", worker.id], ["worker-factories", worker.id], ["worker-legality", worker.id], ["tasks"], ["end-work", worker.id]]) qc.invalidateQueries({ queryKey: k });
   };
   const run = useMutation({
-    mutationFn: () => post<EwResult>(`/workers/${worker.id}/end-work`, {
+    mutationFn: (date: string) => post<EwResult>(`/workers/${worker.id}/end-work`, {
       date, by, contractIds: [...sel], factoryIds: [...selF], note: note.trim() || undefined,
       notStarted: notStarted || undefined, offerReport: offerReport && summary?.whole && !notStarted ? true : undefined,
     }),
-    onSuccess: r => { invalidate(); setResult(r); if (!r.errors.length) toast.success(r.whole ? (r.firedNow ? t("Працівника звільнено") : t("Звільнення заплановано")) : t("Збережено")); },
+    onSuccess: (r, sentDate) => { invalidate(); setDoneDate(sentDate); setResult(r); if (!r.errors.length) toast.success(r.whole ? (r.firedNow ? t("Працівника звільнено") : t("Звільнення заплановано")) : t("Збережено")); },
     onError: (e: any) => toast.error(e.message),
   });
   const cancelPlanned = useMutation({
@@ -134,8 +139,8 @@ export function EndWorkModal({ worker, contractId, onClose }: {
         <div className="space-y-3 text-sm">
           <p className="font-medium text-slate-700">
             {result.whole
-              ? (result.firedNow ? t("Працівника звільнено {date}.", { date: fmt(date) }) : t("Звільнення заплановано на {date}: у цей день система закриє все сама.", { date: fmt(date) }))
-              : result.planned ? t("Заплановано на {date}.", { date: fmt(date) }) : t("Зроблено.")}
+              ? (result.firedNow ? t("Працівника звільнено {date}.", { date: fmt(doneDate) }) : t("Звільнення заплановано на {date}: у цей день система закриє все сама.", { date: fmt(doneDate) }))
+              : result.planned ? t("Заплановано на {date}.", { date: fmt(doneDate) }) : t("Зроблено.")}
           </p>
           {!!ended.length && !result.whole && <p className="text-xs text-slate-500">{t("Робота закінчується на")}: {ended.map(f => factoryName(f.factoryId)).join(", ")}</p>}
           <ul className="space-y-1">
@@ -161,7 +166,7 @@ export function EndWorkModal({ worker, contractId, onClose }: {
           )}
           <div className="flex justify-end gap-2">
             {!result.notStarted && !result.errors.length && (
-              <Button variant="secondary" onClick={() => setMail({ date, factoryId: result.whole ? null : result.factories[0]?.factoryId ?? null })}><Mail className="h-4 w-4" /> {t("лист роботодавцю")}</Button>
+              <Button variant="secondary" onClick={() => setMail({ date: doneDate, factoryId: result.whole ? null : result.factories[0]?.factoryId ?? null })}><Mail className="h-4 w-4" /> {t("лист роботодавцю")}</Button>
             )}
             <Button onClick={onClose}>{t("Закрити")}</Button>
           </div>
@@ -174,7 +179,7 @@ export function EndWorkModal({ worker, contractId, onClose }: {
     <Modal open onClose={onClose} title={t("Закінчити роботу — {name}", { name: worker.fullName })} size="lg">
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-[11rem_1fr]">
-          <div><Label>{t("Останній робочий день")}</Label><input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm" /></div>
+          <div><Label>{t("Останній робочий день")}</Label><input type="date" value={date} disabled={run.isPending} onChange={e => setDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm" /></div>
           <div>
             <Label>{t("Ініціатор")}</Label>
             <Select value={by} onChange={e => setBy(e.target.value as "worker" | "company")}>
@@ -252,11 +257,11 @@ export function EndWorkModal({ worker, contractId, onClose }: {
               </div>
             )}
 
-            <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${!summary?.whole ? "border-slate-100 bg-slate-50 opacity-60" : notStarted ? "border-amber-300 bg-amber-50" : "border-slate-200"}`}>
-              <input type="checkbox" className="mt-0.5" disabled={!summary?.whole} checked={notStarted} onChange={e => setNotStarted(e.target.checked)} />
+            <label className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${!summary?.wholeNs ? "border-slate-100 bg-slate-50 opacity-60" : notStarted ? "border-amber-300 bg-amber-50" : "border-slate-200"}`}>
+              <input type="checkbox" className="mt-0.5" disabled={!summary?.wholeNs} checked={notStarted} onChange={e => setNotStarted(e.target.checked)} />
               <span>
                 <span className="font-medium text-slate-700">{t("Не приступив до роботи")}</span>
-                <span className="block text-xs text-slate-500">{summary?.whole ? t("Людина оформилась, але не вийшла жодного дня: умови анулюються, задачі зголошення до ZUS скасовуються, документи звільнення не створюються") : t("лише коли закінчуються всі умови й фабрики")}</span>
+                <span className="block text-xs text-slate-500">{summary?.wholeNs ? t("Людина оформилась, але не вийшла жодного дня: умови анулюються, задачі зголошення до ZUS скасовуються, документи звільнення не створюються") : t("лише коли закінчуються всі умови й фабрики")}</span>
               </span>
             </label>
             <label className="block text-sm">
@@ -271,7 +276,7 @@ export function EndWorkModal({ worker, contractId, onClose }: {
             )}
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-              <Button variant="danger" loading={run.isPending} disabled={!summary || (summary.empty && p.factories.some(f => f.live)) || (notStarted && !note.trim())} onClick={() => run.mutate()}>
+              <Button variant="danger" loading={run.isPending} disabled={!summary || (summary.empty && !(notStarted && summary.whole) && p.factories.some(f => f.live)) || (notStarted && !note.trim())} onClick={() => run.mutate(date)}>
                 <UserX className="h-4 w-4" /> {summary?.whole ? t("Звільнити") : t("Закінчити роботу")}
               </Button>
             </div>

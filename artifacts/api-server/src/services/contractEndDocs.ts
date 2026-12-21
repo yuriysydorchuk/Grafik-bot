@@ -259,6 +259,10 @@ export async function retryEventDoc(task: typeof tasksTable.$inferSelect, actorA
   const tpl = await pickEventTemplate(kind, c.factoryId, c.companyId ?? null);
   if (!tpl) throw new Error("Немає активного шаблону цього документа в бібліотеці");
   const warn = await internalNameWarning(tpl, c.factoryId).catch(() => null);
+  // захоплення задачі одним UPDATE: два одночасні «Створити ще раз» не роблять двох документів (ревʼю codex)
+  const [claimed] = await db.update(tasksTable).set({ autoParams: sql`${tasksTable.autoParams} - 'genError'`, updatedAt: new Date() })
+    .where(and(eq(tasksTable.id, task.id), isNull(tasksTable.contractId), sql`${tasksTable.autoParams} ? 'genError'`)).returning({ id: tasksTable.id });
+  if (!claimed) throw new Error("Документ уже створюється або створений — оновіть задачу");
   try {
     const { docId, stamped } = await generateEventDoc({ kind, contract: c, worker, dateTo, stamp: kind !== WYPOW_KIND, actorAdminId, tpl });
     await db.update(tasksTable).set({

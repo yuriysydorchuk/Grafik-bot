@@ -50,7 +50,7 @@ export interface DataFieldInfo {
   periods: (DataPeriod & { docs?: { contractId: number; title: string; date: string | null }[] })[];
 }
 
-const str = (v: unknown): string | null => v == null || v === "" ? null : v instanceof Date ? v.toISOString().slice(0, 10) : String(v);
+const str = (v: unknown): string | null => v == null || v === "" ? null : v instanceof Date ? v.toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" }) : String(v); // дата — варшавська, не UTC
 const squash = (v: unknown) => String(v ?? "").replace(/\s+/g, "").toLowerCase();
 
 export async function loadWorkerData(workerId: number) {

@@ -158,10 +158,11 @@ export async function planEndWork(workerId: number, raw: Partial<EndWorkInput>, 
     if (!g.noContract) return { ok: false, status: 400, error: `На ${g.factoryName} є умова — закрийте саму умову` };
   }
   const liveGroups = preview.factories.filter(f => f.live);
-  if (!contractIds.length && !factoryIds.length && (liveGroups.length || all.some(c => SIGNED_LIKE.includes(c.status)))) return { ok: false, status: 400, error: "Виберіть умову або фабрику" };
+  if (!input.notStarted && !contractIds.length && !factoryIds.length && (liveGroups.length || all.some(c => SIGNED_LIKE.includes(c.status)))) return { ok: false, status: 400, error: "Виберіть умову або фабрику" };
 
   const picked = new Set(contractIds);
-  const covers = (c: EndWorkContract) => picked.has(c.id) || (!!c.terminationDate && c.terminationDate <= date);
+  // «не приступив» анулює й умову, що ще не почалась (fireWorker notStarted) — вона не заважає «з усіх»
+  const covers = (c: EndWorkContract) => picked.has(c.id) || (!!c.terminationDate && c.terminationDate <= date) || (!!input.notStarted && c.notes.includes("startsLater"));
   const signedOf = (g: EndWorkFactory) => g.contracts.filter(c => SIGNED_LIKE.includes(c.status));
   const covered = (g: EndWorkFactory) => g.noContract ? factoryIds.includes(g.factoryId) : signedOf(g).every(covers);
   const acted = (g: EndWorkFactory) => factoryIds.includes(g.factoryId) || g.contracts.some(c => picked.has(c.id));
@@ -248,6 +249,10 @@ export async function executeEndWork(workerId: number, plan: EndWorkPlan, adminI
     }
   }
 
+  // виповідзення хоч на одній умові не поставилось — далі не йдемо (ревʼю agy 21.12.2026): інакше людину звільнили б
+  // без зафіксованого кінця цієї умови; уже поставлені виповідзення видно в рядках умов і їх можна скасувати
+  if (res.errors.length) return res;
+
   // 3) робота: усе → звільнення; фабрика → закінчення на фабриці; решта умов — лише умова
   if (plan.whole) {
     const r = await setTerminationDate(workerId, date, adminId, null);
@@ -260,9 +265,16 @@ export async function executeEndWork(workerId: number, plan: EndWorkPlan, adminI
         else { res.factories.push({ factoryId: fid, endedNow: true }); if (r.firedWhole) res.firedNow = true; }
       }
       for (const c of picked) {
-        if (!marked.has(c.id) || plan.endFactories.includes(c.factoryId)) continue;
-        await closeContractByTermination(c.id, date);
-        await afterContractOnlyClose(workerId, c.factoryId, date, adminId, c.id);
+        if (plan.endFactories.includes(c.factoryId)) continue;
+        if (marked.has(c.id)) {
+          await closeContractByTermination(c.id, date);
+          await afterContractOnlyClose(workerId, c.factoryId, date, adminId, c.id);
+        } else if (c.dateTo && c.dateTo <= date) {
+          // умова й так закінчується в цей день (ревʼю codex 21.12.2026): без виповідзення, але документи
+          // звільнення (zaświadczenie) — інакше вибір «закінчити» не давав нічого, а нічна задача «кінець умови»
+          // не ставиться, бо на фабриці лишається інша умова
+          await afterContractOnlyClose(workerId, c.factoryId, date, adminId, c.id, false);
+        }
       }
     } else {
       // майбутня дата: умови з виповідзенням закриє крон (applyDueContractTerminations), фабрику без нього — профільне

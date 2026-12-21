@@ -262,7 +262,8 @@ export default function WorkerDetail() {
   };
   const dane = tab === "dane";
   const overview = tab === "overview";
-  const [anketaOpen, setAnketaOpen] = useState(false);
+  // посилання задачі ?open=anketa — одразу модалка анкети (лише з правом на анкету)
+  const [anketaOpen, setAnketaOpen] = useState(() => canData && new URLSearchParams(window.location.search).get("open") === "anketa");
   const phoneSave = useMutation({
     mutationFn: (phone: string) => put(`/workers/${id}/questionnaire`, { phone }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["worker", id] }); qc.invalidateQueries({ queryKey: ["worker-questionnaire", Number(id)] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); toast.success(t("Збережено")); },
@@ -1752,9 +1753,16 @@ function ContractChain({ workerId, title, subtitle, companyName, badge, list, mu
   const t = useT();
   const [showOlder, setShowOlder] = useState(false);
   // картка умови (21.12.2026): її документи (wypowiedzenie, zaświadczenie, аннекс) — під нею, а не окремими рядками
+  // ланцюжок глибший за один рівень (умова ← аннекс ← документ до аннексу) — усе під верхньою умовою
+  const byId = new Map(list.map(c => [c.id, c]));
+  const topOf = (c: ContractSummary): ContractSummary => {
+    let cur = c;
+    for (let i = 0; i < 10; i++) { const p = contractParentId(cur); const parent = p != null ? byId.get(p) : undefined; if (!parent || parent.id === c.id) break; cur = parent; }
+    return cur;
+  };
   const childrenOf = new Map<number, ContractSummary[]>();
-  for (const c of list) { const p = contractParentId(c); if (p != null && list.some(x => x.id === p)) childrenOf.set(p, [...(childrenOf.get(p) ?? []), c]); }
-  const roots = list.filter(c => { const p = contractParentId(c); return p == null || !list.some(x => x.id === p); });
+  for (const c of list) { const top = topOf(c); if (top.id !== c.id) childrenOf.set(top.id, [...(childrenOf.get(top.id) ?? []), c]); }
+  const roots = list.filter(c => topOf(c).id === c.id);
   const signed = roots.filter(c => c.status === "signed");
   const rest = roots.filter(c => c.status !== "signed").sort((a, b) => b.id - a.id);
   // є підписана чинна + кілька версій у роботі — показуємо лише найновішу, решту за кліком
