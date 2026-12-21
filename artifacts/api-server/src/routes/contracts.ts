@@ -1037,7 +1037,10 @@ router.get("/contracts/:id/signature-report", WD, async (req: AuthedRequest, res
   if (!Number.isInteger(id) || id <= 0) return fail(res, 400, "Некоректний id");
   try {
     const { buildSignatureReport } = await import("../services/signatureReport");
-    const r = await buildSignatureReport(id, { adminId: req.admin?.adminId ?? null, name: req.admin?.name ?? null });
+    // повна версія (історія змін після підпису) — лише головному адміну (рішення власника 21.12.2026)
+    const full = req.query.full === "1";
+    if (full && !req.admin?.isMain) return fail(res, 403, "Повний рапорт — лише головному адміну");
+    const r = await buildSignatureReport(id, { adminId: req.admin?.adminId ?? null, name: req.admin?.name ?? null }, { full });
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Content-Type", "application/pdf");

@@ -272,6 +272,15 @@ test("рапорт підписання: user_agent, link_sent, company_signed �
   const { buildSignatureReport } = await import("../services/signatureReport.ts");
   const { html } = await buildSignatureReport(contractId, { adminId: null, name: null });
   for (const s of ["CZĘŚĆ A", "CZĘŚĆ B", "Złożenie podpisu", UA, "link wydano w panelu biura", "zatwierdził:"]) assert.ok(html.includes(s), s);
+  assert.ok(!html.includes("CZĘŚĆ C") && !html.includes("Cofnięcie podpisu"), "звичайний рапорт — без історії змін");
+
+  // повна версія: частина C зі зміною після підпису; лише головному адміну
+  assert.equal((await request(app).post(`/api/contracts/${contractId}/company-unsign`).set("Cookie", owner).set(H)).status, 200);
+  const full = await buildSignatureReport(contractId, { adminId: null, name: null }, { full: true });
+  assert.ok(full.html.includes("CZĘŚĆ C") && full.html.includes("Cofnięcie podpisu Zleceniodawcy"), "повна версія показує зміни");
+  assert.equal((await request(app).get(`/api/contracts/${contractId}/signature-report?full=1`).set("Cookie", owner)).status, 403, "owner, але не головний");
+  const main = (await seedAdmin({ role: "owner", isMain: true })).cookie;
+  assert.equal((await request(app).get(`/api/contracts/${contractId}/signature-report?full=1`).set("Cookie", main)).status, 200);
 
   await seedRole("plain-rep", [], ["/"]);
   const plain = (await seedAdmin({ role: "plain-rep" })).cookie;

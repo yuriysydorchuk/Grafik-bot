@@ -2211,6 +2211,7 @@ function EditContractDates({ contractId, apt, initialFrom, initialTo, initialCon
 function ContractFilesList({ contractId, workerId }: { contractId: number; workerId: number }) {
   const t = useT();
   const { data, isLoading } = useQuery<{ files: ContractFileRow[]; status?: string }>({ queryKey: ["contract-detail", contractId], queryFn: () => get(`/contracts/${contractId}`) });
+  const me = useMe();
   const [openFile, setOpenFile] = useState<number | null>(null);
   const [sendFor, setSendFor] = useState<ContractFileRow | null>(null);
   if (isLoading) return <div className="px-4 py-2"><Spinner /></div>;
@@ -2245,6 +2246,12 @@ function ContractFilesList({ contractId, workerId }: { contractId: number; worke
           <a href={`/api/contracts/${contractId}/signature-report`} target="_blank" rel="noopener" className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t("Відкрити")}><ExternalLink className="h-3.5 w-3.5" /></a>
           <a href={`/api/contracts/${contractId}/signature-report?download=1`} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t("Скачати")}><Download className="h-3.5 w-3.5" /></a>
           <span className="text-slate-400">{t("куди й коли пішов лінк, перегляди, підпис працівника (час, IP, пристрій) і фірми")}</span>
+          {/* повна версія з історією змін після підпису — лише головному (рішення власника 21.12.2026) */}
+          {me?.isMain && (
+            <a href={`/api/contracts/${contractId}/signature-report?full=1&download=1`} className="ml-auto rounded px-1.5 py-0.5 text-slate-500 hover:bg-slate-100 hover:text-slate-700" title={t("Рапорт підписання + історія змін після підпису (дати, дані, печатки) з хешами до/після")}>
+              <Download className="mr-0.5 inline h-3 w-3" />{t("повний, зі змінами")}
+            </a>
+          )}
         </div>
       )}
       {sendFor && <SendFileModal workerId={workerId} title={sendFor.title} endpoint={`/contracts/${contractId}/files/${sendFor.id}/send`} onClose={() => setSendFor(null)} />}

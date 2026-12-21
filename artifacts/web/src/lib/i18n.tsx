@@ -3629,6 +3629,8 @@ const EN: Record<string, string> = {
   "Замінює попередню умову": "Replaces the previous contract",
   "Файлів ще немає.": "No files yet.",
   "Рапорт підписання": "Signing report",
+  "повний, зі змінами": "full, with changes",
+  "Рапорт підписання + історія змін після підпису (дати, дані, печатки) з хешами до/після": "Signing report + history of changes after signing (dates, data, stamps) with before/after hashes",
   "куди й коли пішов лінк, перегляди, підпис працівника (час, IP, пристрій) і фірми": "where and when the link was sent, views, worker signature (time, IP, device) and company signature",
   "підписано": "signed",
   "Умову згенеровано": "Contract generated",
