@@ -10,7 +10,7 @@
 import { db, tasksTable, documentTemplatesTable, contractsTable, contractFilesTable, factoriesTable, companiesTable, workersTable, documentTypesTable, workerDocumentsTable, type Worker } from "@workspace/db";
 import { and, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { addDaysStr } from "../lib/dates";
-import { createTask, resolveAssignee, loadTaskSettings, OPEN_STATUSES } from "./tasks";
+import { createTask, resolveAssignee, loadTaskSettings, OPEN_STATUSES, claimFiringTaskKey } from "./tasks";
 import { normalizeChecklist, dateStr } from "./taskUtils";
 import { logger } from "../lib/logger";
 import { effectiveViewOf } from "./effectiveStatus";
@@ -99,7 +99,9 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
   //    іншою фірмою, що скінчилась раніше, задачі не дає — 08.12.2026); без жодної умови — фірма профілю. Ключ zwua:<worker>:<company> (як у startFactoryEndFlow);
   //    старий ключ zwua:<worker> лишається дедуп-гардом для вже відкритих задач.
   const legacyBefore = (await loadTaskSettings()).legacyBefore;
-  if (!(legacyBefore && fireDate < legacyBefore)) {
+  // кожен крок ланцюжка — окремо: збій ZWUA не скасовує анулювання дозволу й документів (до 21.12.2026
+  // вставка задачі падала на повторному звільненні й обривала все, що нижче)
+  if (!(legacyBefore && fireDate < legacyBefore)) try {
     const [exOld] = await db.select({ id: tasksTable.id }).from(tasksTable).where(and(eq(tasksTable.sourceKey, `zwua:${worker.id}`), inArray(tasksTable.status, OPEN_STATUSES)));
     const companyIds = new Set(await zwuaCompaniesFor(worker.id, fireDate));
     // одна фірма (або жодної відомої) — одна задача зі старим ключем zwua:<worker> (сумісність з
@@ -108,9 +110,10 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
     const perCompany = list.length > 1;
     for (const companyId of list) {
       const zwuaKey = perCompany ? `zwua:${worker.id}:${companyId}` : `zwua:${worker.id}`;
-      const [exZ] = await db.select({ id: tasksTable.id }).from(tasksTable).where(and(eq(tasksTable.sourceKey, zwuaKey), inArray(tasksTable.status, OPEN_STATUSES)));
       // стара задача без фірми покриває лише фірму профілю — інші фірми отримують свою
-      if (exZ || (perCompany && exOld && companyId === worker.companyId)) continue;
+      if (perCompany && exOld && companyId === worker.companyId) continue;
+      // відкрита — уже є; закрита — від попереднього звільнення, її ключ звільняється
+      if (await claimFiringTaskKey(zwuaKey)) continue;
       const [co] = companyId != null ? await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId)) : [undefined];
       const coLabel = companyId != null ? (co?.name ?? `фірма #${companyId}`) : null;
       const assignee = await resolveAssignee({ factoryId: null, ruleCode: "termination_zus" });
@@ -127,7 +130,7 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
         return;
       }
     }
-  }
+  } catch (e: any) { logger.warn({ err: e?.message, workerId: worker.id }, "termination ZWUA tasks failed"); }
 
   // 3) анулювати oświadczenie / zezwolenie na pracę в уряді — у кого воно є (services/permitEnd.ts, 08.12.2026)
   try {
@@ -156,10 +159,8 @@ export async function startZwuaOnly(worker: Worker, fireDate: string, actorAdmin
   const perCompany = companyIds.length > 1;
   for (const companyId of companyIds) {
     const zwuaKey = perCompany && companyId != null ? `zwua:${worker.id}:${companyId}` : `zwua:${worker.id}`;
-    const [ex] = await db.select({ id: tasksTable.id, status: tasksTable.status }).from(tasksTable).where(eq(tasksTable.sourceKey, zwuaKey));
-    if (ex && OPEN_STATUSES.includes(ex.status as any)) continue;
-    // закрита задача попереднього звільнення тримає unique source_key — звільняємо його (як hireRegistration)
-    if (ex) await db.update(tasksTable).set({ sourceKey: `${zwuaKey}:${ex.id}` }).where(eq(tasksTable.id, ex.id));
+    // закрита задача попереднього звільнення тримає unique source_key — звільняємо його
+    if (await claimFiringTaskKey(zwuaKey)) continue;
     const [co] = companyId != null ? await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId)) : [undefined];
     const coLabel = companyId != null ? (co?.name ?? `фірма #${companyId}`) : null;
     await createTask({
@@ -200,8 +201,7 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
       if (remaining.some(r => !events.has(r.id))) continue; // з цією фірмою ще працює — ZWUA не потрібна
       leftCompanyIds.push(companyId);
       const zwuaKey = `zwua:${worker.id}:${companyId}`;
-      const [exZ] = await db.select({ id: tasksTable.id }).from(tasksTable).where(and(eq(tasksTable.sourceKey, zwuaKey), inArray(tasksTable.status, OPEN_STATUSES)));
-      if (exZ) continue;
+      if (await claimFiringTaskKey(zwuaKey)) continue;
       const [co] = await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId));
       const assignee = await resolveAssignee({ factoryId: null, ruleCode: "termination_zus" });
       await createTask({

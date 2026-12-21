@@ -112,3 +112,47 @@ test("аннекс: документ на підпис одразу (sent); пі
   assert.equal((await db.select().from(tasksTable)).length, 0, "жодних документних задач від аннексу");
   void w;
 });
+
+// 21.12.2026: повторне звільнення поверненої людини падало на вставці задачі (unique source_key
+// zwua:<w> закритої задачі першого звільнення) й обривало ланцюжок — ні ZWUA, ні документів.
+test("повторне звільнення: закриті задачі першого звільнення не блокують нову ZWUA і нові документи; нічний синк теж ставить ZWUA", opts, async () => {
+  await seedTemplates();
+  const { w, c } = await seedWorker(addDays(today, 60));
+  const first = addDays(today, -20);
+  const waitTasks = async (pred: (t: typeof tasksTable.$inferSelect) => boolean, n: number) => {
+    for (let i = 0; i < 80 && (await db.select().from(tasksTable)).filter(pred).length < n; i++) await new Promise(res => setTimeout(res, 250));
+  };
+  assert.ok((await fireWorker({ workerId: w.id, date: first, adminId: null, source: "web" })).ok);
+  await waitTasks(t => t.source === "auto:termination_doc", 2);
+  await waitTasks(t => t.source === "auto:termination_zus", 1);
+  // офіс закрив усе з першого звільнення
+  await db.update(tasksTable).set({ status: "done", completedAt: new Date() });
+  // людину повернули (умова знову жива) і звільнили вдруге — сьогодні
+  await db.update(contractsTable).set({ dateTo: addDays(today, 60), data: {} }).where(eq(contractsTable.id, c.id));
+  await db.update(workersTable).set({ isActive: true, firedAt: null }).where(eq(workersTable.id, w.id));
+  assert.ok((await fireWorker({ workerId: w.id, date: today, adminId: null, source: "web" })).ok);
+  await waitTasks(t => t.source === "auto:termination_doc" && t.status === "open", 2);
+  await waitTasks(t => t.source === "auto:termination_zus" && t.status === "open", 1);
+  const all = await db.select().from(tasksTable);
+  const zwua = all.filter(t => t.source === "auto:termination_zus");
+  assert.equal(zwua.filter(t => t.status === "open").length, 1, JSON.stringify(zwua.map(t => [t.sourceKey, t.status])));
+  const fresh = zwua.find(t => t.status === "open")!;
+  assert.equal(fresh.sourceKey, `zwua:${w.id}`); assert.equal((fresh.autoParams as any).fireDate, today);
+  assert.ok(zwua.some(t => t.status === "done" && t.sourceKey === `zwua:${w.id}:prev:${t.id}`), "ключ першої задачі звільнено суфіксом");
+  const docs = all.filter(t => t.source === "auto:termination_doc" && t.status === "open");
+  assert.deepEqual(docs.map(t => (t.autoParams as any).docKind).sort(), ["wypowiedzenie", "zaswiadczenie"]);
+  assert.ok(docs.every(t => (t.autoParams as any).dateTo === today));
+  // нічний синк ту саму задачу не дублює
+  await runAutoTasks(today);
+  assert.equal((await db.select().from(tasksTable)).filter(t => t.source === "auto:termination_zus" && t.status === "open").length, 1);
+
+  // ланцюжок не спрацював (як на проді до фіксу): закрита ZWUA першого звільнення — синк ставить нову
+  await db.delete(tasksTable).where(eq(tasksTable.id, fresh.id));
+  const [old] = await db.select().from(tasksTable).where(eq(tasksTable.source, "auto:termination_zus"));
+  await db.update(tasksTable).set({ sourceKey: `zwua:${w.id}` }).where(eq(tasksTable.id, old!.id));
+  await runAutoTasks(today);
+  const after = (await db.select().from(tasksTable)).filter(t => t.source === "auto:termination_zus");
+  const reopened = after.find(t => t.status === "open");
+  assert.ok(reopened && reopened.sourceKey === `zwua:${w.id}` && (reopened.autoParams as any).fireDate === today, JSON.stringify(after.map(t => [t.sourceKey, t.status, (t.autoParams as any).fireDate])));
+  assert.equal(after.find(t => t.id === old!.id)!.status, "done", "задача першого звільнення лишається закритою");
+});

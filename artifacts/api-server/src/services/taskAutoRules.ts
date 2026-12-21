@@ -12,7 +12,7 @@ import { and, eq, gte, inArray, isNull, like, lt, lte, ne, sql } from "drizzle-o
 import { entryDateStr, addDaysStr, DAYS } from "../lib/dates";
 import {
   createTask, logTaskEvent, resolveAssignee, DOC_HANDLER_RULES, priorityForDays, loadTaskSettings, warsawToday, diffDays, dateStr, fmtDate, mdEsc,
-  mainAdminId, adminName, taskContextButtons, taskPanelUrl, OPEN_STATUSES, type TaskPriority,
+  mainAdminId, adminName, taskContextButtons, taskPanelUrl, OPEN_STATUSES, claimFiringTaskKey, type TaskPriority,
 } from "./tasks";
 import { defaultChecklist } from "./taskResolve";
 import { normalizeChecklist } from "./taskUtils";
@@ -539,7 +539,15 @@ export async function runAutoTasks(today = warsawToday()): Promise<AutoRunStats>
   const seen = new Set<string>();
   for (const c of candidates) {
     seen.add(c.sourceKey);
-    const ex = byKey.get(c.sourceKey);
+    let ex = byKey.get(c.sourceKey);
+    // ZWUA НОВОГО звільнення: закрита задача з тим самим ключем лишилась від попереднього звільнення (інша
+    // дата) — вона не «закрив офіс», її ключ звільняємо, і людина отримує свою задачу (21.12.2026: повернених
+    // і звільнених знову синк пропускав, бо бачив done)
+    if (ex && c.rule === "termination_zus" && !OPEN_STATUSES.includes(ex.status as any)
+      && ((ex.autoParams ?? {}) as { fireDate?: string }).fireDate !== c.autoParams.fireDate) {
+      await claimFiringTaskKey(c.sourceKey);
+      ex = undefined;
+    }
     if (!ex) {
       const assignee = await resolveAssignee({ factoryId: c.assign.factoryId, ruleCode: c.rule, prefer: c.assign.prefer, useScheduler: c.assign.useScheduler, docsWorkerId: DOC_HANDLER_RULES.has(c.rule) ? c.workerId ?? null : null });
       await createTask({ kind: "task", title: c.title, description: c.description ?? null, priority: c.priority, dueAt: c.dueAt, assigneeAdminId: assignee, workerId: c.workerId, factoryId: c.factoryId, documentId: c.documentId, contractId: c.contractId, candidateId: c.candidateId, source: `auto:${c.rule}`, sourceKey: c.sourceKey, autoParams: c.autoParams, checklist: c.autoParams.grouped ? [] : defaultChecklist(c.rule, c.autoParams) }, null);

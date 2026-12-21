@@ -12,7 +12,7 @@
 import { db, contractsTable, contractFilesTable, documentTemplatesTable, tasksTable, workersTable, factoriesTable, companiesTable } from "@workspace/db";
 import { and, eq, gte, inArray, isNotNull, lte, ne, or, isNull, gt, sql } from "drizzle-orm";
 import { addDaysStr } from "../lib/dates";
-import { createTask, resolveAssignee, warsawToday, dateStr, mdEsc, OPEN_STATUSES } from "./tasks";
+import { createTask, resolveAssignee, warsawToday, dateStr, mdEsc, OPEN_STATUSES, claimFiringTaskKey } from "./tasks";
 import { normalizeChecklist } from "./taskUtils";
 import { generateContract, stampDraftWithCompany, sendContractForSignature, extractPlaceholderKeys, EVENT_KINDS, DATA_AUTO_FINALIZE, DATA_SOURCE_CONTRACT, DATA_EXTENDS_CONTRACT, CONTRACT_GAP_PLACEHOLDERS } from "./contracts";
 import { notifyAdminById } from "../bot/notify";
@@ -193,8 +193,13 @@ export async function issueEventDocId(opts: {
   const { contract: c, worker } = opts;
   const key = `${opts.kind}:${c.id}`;
   const legacyKey = opts.kind === ZASW_KIND ? `zasw:${c.id}` : null; // ключ першої версії крону (10.09)
-  const [exists] = await db.select({ id: tasksTable.id }).from(tasksTable).where(legacyKey ? inArray(tasksTable.sourceKey, [key, legacyKey]) : eq(tasksTable.sourceKey, key));
-  if (exists) return null;
+  if (legacyKey) {
+    const [legacy] = await db.select({ id: tasksTable.id }).from(tasksTable).where(eq(tasksTable.sourceKey, legacyKey));
+    if (legacy) return null;
+  }
+  // відкрита задача = документ уже в роботі; закрита — з попереднього звільнення (людину повернули й
+  // звільнили знову, 21.12.2026): новий документ, крім виконаної задачі на ту саму дату (дубль)
+  if (await claimFiringTaskKey(key, t => t.status === "done" && (t.autoParams as { dateTo?: string } | null)?.dateTo === opts.dateTo)) return null;
   const tpl = await pickEventTemplate(opts.kind, c.factoryId, c.companyId ?? null);
   if (!tpl) return null;
   const assignee = await resolveAssignee({ factoryId: c.factoryId, ruleCode: "termination_doc", useScheduler: true });

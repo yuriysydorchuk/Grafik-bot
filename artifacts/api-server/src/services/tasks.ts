@@ -149,6 +149,21 @@ export interface CreateTaskInput {
   agenda?: string[];     // зустріч: порядок денний
 }
 
+/**
+ * Ключ автозадачі ланцюжка звільнення перед створенням: відкрита задача з ним = «уже є» (true).
+ * Закрита — з попереднього звільнення: source_key унікальний на всю базу, тож її ключ звільняємо
+ * суфіксом `:prev:<id>`, і нове звільнення отримує свою задачу (false). Без цього повторне звільнення
+ * поверненої людини падало на вставці й обривало весь ланцюжок — ні ZWUA, ні документів
+ * (26 разів 09.09–17.12.2026). `keep(task)` → true: закрита задача ще чинна для цієї події — лишаємо (true).
+ */
+export async function claimFiringTaskKey(key: string, keep?: (t: Task) => boolean): Promise<boolean> {
+  const [ex] = await db.select().from(tasksTable).where(eq(tasksTable.sourceKey, key));
+  if (!ex) return false;
+  if (OPEN_STATUSES.includes(ex.status as TaskStatus) || keep?.(ex)) return true;
+  await db.update(tasksTable).set({ sourceKey: `${key}:prev:${ex.id}` }).where(eq(tasksTable.id, ex.id));
+  return false;
+}
+
 
 export async function createTask(input: CreateTaskInput, actorAdminId: number | null): Promise<Task> {
   const kind = input.kind ?? "task";
