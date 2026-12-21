@@ -1744,7 +1744,8 @@ router.get("/workers/:id/svodni", requireCap("svodni"), async (req, res) => {
     .orderBy(desc(svodniRowsTable.periodMonth), svodniRowsTable.factoryLabel)
     .limit(36);
   const scope = scopeOf(req); // скоуп-адмін — лише рядки своїх фабрик
-  ok(res, rows.filter(r => factoryInScope(scope, r.factoryId)).map(({ gotowka, konto, factoryId: _f, ...r }) => sensitive ? { ...r, gotowka, konto } : r));
+  // factoryId — для вкладки «Умови» профілю: сводна умови = рядки її фабрики за місяці дії (21.12.2026)
+  ok(res, rows.filter(r => factoryInScope(scope, r.factoryId)).map(({ gotowka, konto, ...r }) => sensitive ? { ...r, gotowka, konto } : r));
 });
 
 // ─── Work positions (admin-managed roles catalogue) ────────────────────────────

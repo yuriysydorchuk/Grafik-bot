@@ -97,6 +97,22 @@ interface WorkerProfile {
 
 // Компактний стат-тайл: сітка з gap-px на слейт-фоні дає волосяні розділювачі
 // при будь-якому переносі рядів (divide-x/y ламаються на брейкпойнтах)
+// Вкладки профілю (#86, 21.12.2026). Посилання задач (?open=…) ведуть на вкладку, де живе їхня модалка.
+const PROFILE_TABS = ["overview", "dane", "docs", "contracts", "history"] as const;
+type ProfileTab = typeof PROFILE_TABS[number];
+const PROFILE_TAB_LABEL: Record<ProfileTab, string> = { overview: "Огляд", dane: "Dane", docs: "Легалізація й документи", contracts: "Умови", history: "Історія" };
+function initialProfileTab(): ProfileTab {
+  const q = new URLSearchParams(window.location.search);
+  const tabQ = q.get("tab");
+  if (tabQ && (PROFILE_TABS as readonly string[]).includes(tabQ)) return tabQ as ProfileTab;
+  if (tabQ === "profile") return "overview"; // старе посилання першої версії вкладок
+  const o = q.get("open") ?? "";
+  if (/^(contracts|generate:|annex:)/.test(o)) return "contracts";
+  if (/^(docs|family|scan-card|add-doc)/.test(o)) return "docs";
+  if (o === "anketa") return "dane";
+  return "overview";
+}
+
 function Stat({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: string; tone?: "rose" | "emerald" }) {
   return (
     <div className="min-w-0 bg-white px-3.5 py-2.5">
@@ -231,16 +247,21 @@ export default function WorkerDetail() {
   const canProfile = canEdit || can(me, "workerProfile");
   // телефон живе лише в анкеті → правка тим самим PUT, що й модалка анкети (cap workerDocs)
   const canEditPhone = can(me, "workerDocs");
-  // вкладки профілю (#86): «Профіль» — як був; «Dane» — усі дані людини групами й історія. ?tab=dane — пряме посилання
+  // вкладки профілю (#86 + звільнення 21.12.2026): Огляд | Dane | Легалізація й документи | Умови | Історія.
+  // ?tab=<ключ> — пряме посилання; посилання задач (?open=…) відкривають вкладку, де живе їхня модалка
   const canData = can(me, "workerDocs");
-  const [tab, setTabState] = useState<"profile" | "dane">(() => new URLSearchParams(window.location.search).get("tab") === "dane" ? "dane" : "profile");
-  const setTab = (v: "profile" | "dane") => {
+  const tabs = PROFILE_TABS.filter(k => canData || (k !== "dane" && k !== "contracts"));
+  const [tabRaw, setTabState] = useState<ProfileTab>(() => initialProfileTab());
+  const tab: ProfileTab = tabs.includes(tabRaw) ? tabRaw : "overview";
+  const setTab = (v: ProfileTab) => {
     setTabState(v);
     const u = new URL(window.location.href);
-    if (v === "dane") u.searchParams.set("tab", "dane"); else u.searchParams.delete("tab");
+    if (v !== "overview") u.searchParams.set("tab", v); else u.searchParams.delete("tab");
+    u.searchParams.delete("open"); // модалку з посилання вже відкрито — при поверненні на вкладку не відкривати знову
     window.history.replaceState(window.history.state, "", u);
   };
-  const dane = canData && tab === "dane";
+  const dane = tab === "dane";
+  const overview = tab === "overview";
   const [anketaOpen, setAnketaOpen] = useState(false);
   const phoneSave = useMutation({
     mutationFn: (phone: string) => put(`/workers/${id}/questionnaire`, { phone }),
@@ -402,15 +423,13 @@ export default function WorkerDetail() {
           {canEdit && <Button variant="secondary" className="ml-auto shrink-0" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" /> {t("Редагувати")}</Button>}
         </div>
 
-        {canData && (
-          <div className="flex gap-1 border-t border-slate-100 px-4" role="tablist">
-            {([["profile", "Профіль"], ["dane", "Dane"]] as const).map(([k, label]) => (
-              <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
-                className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === k ? "border-red-600 font-semibold text-red-700" : "border-transparent text-slate-500 hover:text-slate-700"}`}>{t(label)}</button>
-            ))}
-          </div>
-        )}
-        {!dane && <div className="grid grid-cols-1 divide-y divide-slate-100 border-t border-slate-100 md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="flex gap-1 overflow-x-auto border-t border-slate-100 px-4" role="tablist">
+          {tabs.map(k => (
+            <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+              className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm ${tab === k ? "border-red-600 font-semibold text-red-700" : "border-transparent text-slate-500 hover:text-slate-700"}`}>{t(PROFILE_TAB_LABEL[k])}</button>
+          ))}
+        </div>
+        {overview && <div className="grid grid-cols-1 divide-y divide-slate-100 border-t border-slate-100 md:grid-cols-3 md:divide-x md:divide-y-0">
           <InfoGroup title={t("Робота")}>
             {/* Фірма/фабрика/стать — у шапці профілю (badge-select), не дублюємо рядками (редизайн 09.2026) */}
             <InfoRow icon={Briefcase} label={(w.positionsByFactory?.length ?? 0) > 1 ? t("Посада (основна)") : t("Посада")}>
@@ -561,24 +580,34 @@ export default function WorkerDetail() {
             )}
           </InfoGroup>
         </div>}
-        {!dane && w.note !== undefined && <NoteBlock workerId={w.id} note={w.note ?? null} />}
+        {overview && w.note !== undefined && <NoteBlock workerId={w.id} note={w.note ?? null} />}
       </Card>
 
       {dane && <WorkerDataTab key={w.id} workerId={w.id} telegram={{ id: w.telegramId, username: w.telegramUsername }} profileCountry={w.nationalityCountry ?? null}
         canProfile={canProfile && !isReadOnly(me)} canEdit={canEdit && !isReadOnly(me)} canAnketa={!isReadOnly(me)}
         onBirthDate={requestChange ? v => requestChange({ birthDate: v }, t("Дата народження")) : undefined}
-        onOpenAnketa={() => setAnketaOpen(true)} onOpenDocs={() => { setTab("profile"); window.scrollTo({ top: 0 }); }} />}
+        onOpenAnketa={() => setAnketaOpen(true)} onOpenDocs={() => { setTab("docs"); window.scrollTo({ top: 0 }); }} />}
       {anketaOpen && <QuestionnaireModal workerId={w.id} onClose={() => setAnketaOpen(false)} />}
-      {!dane && <>
+      {tab === "docs" && (
+        <div className="mb-5 space-y-5">
+          <WorkerDocuments workerId={w.id} workerName={w.fullName} companies={companies} nationality={w.nationality ?? null} factoryId={w.factoryId} companyId={w.companyId ?? null}
+            onOpenContracts={canData ? () => setTab("contracts") : undefined} />
+          {canData && <WorkerFamily workerId={w.id} />}
+        </div>
+      )}
+      {tab === "contracts" && (
+        <div className="mb-5 space-y-5">
+          <WorkerContracts workerId={w.id} factoryId={w.factoryId} factories={factories} />
+        </div>
+      )}
+      {tab === "history" && (
+        <div className="mb-5 space-y-5">
+          {/* Історія змін профілю (журнал з датами набуття) + видалення зміни */}
+          <ChangesTimeline workerId={w.id} canUndo={canSvodni} />
+        </div>
+      )}
+      {overview && <>
       {/* Секції у дві колонки на широких екранах: ліворуч — активність, праворуч — облікові блоки */}
-      {/* Легалізація і документи — один блок на всю ширину одразу під шапкою (рішення власника 03.09.2026) */}
-      <div className="mb-5 space-y-5">
-        <WorkerDocuments workerId={w.id} workerName={w.fullName} companies={companies} nationality={w.nationality ?? null} factoryId={w.factoryId} companyId={w.companyId ?? null} />
-        {/* Умови — теж на всю ширину, одразу під легалізацією (рішення власника 05.09.2026) */}
-        {can(me, "workerDocs") && <WorkerContracts workerId={w.id} factoryId={w.factoryId} factories={factories} />}
-        {can(me, "workerDocs") && <WorkerFamily workerId={w.id} />}
-      </div>
-
       <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
         <div className="min-w-0 space-y-5">
           {/* Зарплата по фабриках — першою: офіс відповідає на «чому стільки» (svodni | workerPay) */}
@@ -654,9 +683,6 @@ export default function WorkerDetail() {
 
           {/* Сводна по місяцях (cap svodni; konto/готівка приходять лише з svodniSensitive) */}
           {canSvodni && <WorkerSvodni workerId={w.id} />}
-
-          {/* Історія змін профілю (журнал з датами набуття) + видалення зміни */}
-          <ChangesTimeline workerId={w.id} canUndo={canSvodni} />
         </div>
 
         <div className="min-w-0 space-y-5">
@@ -1725,8 +1751,12 @@ function ContractChain({ workerId, title, subtitle, companyName, badge, list, mu
 }) {
   const t = useT();
   const [showOlder, setShowOlder] = useState(false);
-  const signed = list.filter(c => c.status === "signed");
-  const rest = list.filter(c => c.status !== "signed").sort((a, b) => b.id - a.id);
+  // картка умови (21.12.2026): її документи (wypowiedzenie, zaświadczenie, аннекс) — під нею, а не окремими рядками
+  const childrenOf = new Map<number, ContractSummary[]>();
+  for (const c of list) { const p = contractParentId(c); if (p != null && list.some(x => x.id === p)) childrenOf.set(p, [...(childrenOf.get(p) ?? []), c]); }
+  const roots = list.filter(c => { const p = contractParentId(c); return p == null || !list.some(x => x.id === p); });
+  const signed = roots.filter(c => c.status === "signed");
+  const rest = roots.filter(c => c.status !== "signed").sort((a, b) => b.id - a.id);
   // є підписана чинна + кілька версій у роботі — показуємо лише найновішу, решту за кліком
   const olderHidden = signed.length > 0 && !showOlder ? rest.slice(1) : [];
   const ordered = [...signed, ...(olderHidden.length ? rest.slice(0, 1) : rest)];
@@ -1749,7 +1779,19 @@ function ContractChain({ workerId, title, subtitle, companyName, badge, list, mu
       </div>
       {!empty && (
         <div className="mt-2 space-y-2">
-          {ordered.map(c => <ContractRow key={c.id} c={c} workerId={workerId} onSaved={onSaved} newVersion={signed.length > 0 && c.status !== "signed"} />)}
+          {ordered.map(c => (
+            <Fragment key={c.id}>
+              <ContractRow c={c} workerId={workerId} onSaved={onSaved} newVersion={signed.length > 0 && c.status !== "signed"} />
+              {(childrenOf.get(c.id) ?? []).length > 0 && (
+                <div className="ml-5 space-y-2 border-l-2 border-slate-100 pl-3">
+                  {childrenOf.get(c.id)!.map(d => <ContractRow key={d.id} c={d} workerId={workerId} onSaved={onSaved} />)}
+                </div>
+              )}
+              {c.factoryId != null && (c.status === "signed" || c.status === "worker_signed") && c.dateFrom && !EVENT_DOC_ROOT(c) && (
+                <ContractSvodni workerId={workerId} contract={c} siblings={roots.filter(x => x.id !== c.id && (x.status === "signed" || x.status === "worker_signed"))} />
+              )}
+            </Fragment>
+          ))}
           {olderHidden.length > 0 && (
             <button type="button" onClick={() => setShowOlder(true)} className="text-xs text-slate-500 hover:text-slate-700 hover:underline">
               {t("ще {n} у роботі", { n: olderHidden.length })}
@@ -1768,6 +1810,58 @@ function ContractChain({ workerId, title, subtitle, companyName, badge, list, mu
 const contractDocNames = (c: ContractSummary): string[] => [...new Set((c.files ?? []).map(f => f.title.split(" — ")[0]!.trim()).filter(Boolean))];
 // Подієвий документ (wypowiedzenie, zaświadczenie, аннекс) → id умови, до якої його згенеровано
 const contractParentId = (c: ContractSummary): number | null => Number(c.data?._forContractId ?? c.data?._extendsContractId ?? 0) || null;
+const EVENT_DOC_ROOT = (c: ContractSummary) => contractParentId(c) != null;
+
+// Сводна умови (рішення власника 21.12.2026): рядки сводної цієї людини на фабриці умови за місяці її дії —
+// лише подання, сводна ведеться по фабриці. Місяць, який покриває й інша умова тієї ж фабрики, — з позначкою.
+const monthOf = (d: string) => d.slice(0, 7);
+function ContractSvodni({ workerId, contract: c, siblings }: { workerId: number; contract: ContractSummary; siblings: ContractSummary[] }) {
+  const t = useT();
+  const me = useMe();
+  const allowed = can(me, "svodni");
+  const [open, setOpen] = useState(false);
+  type Row = { id: number; month: string; factoryId: number | null; factoryLabel: string; hours: number | null; rateNetto: number | null; doWyplaty: number | null; premia: number | null; zaliczka: number | null; kara: number | null };
+  const { data: rows = [] } = useQuery<Row[]>({ queryKey: ["worker-svodni", workerId], queryFn: () => get(`/workers/${workerId}/svodni`), enabled: allowed });
+  if (!allowed || !c.dateFrom) return null;
+  const today = new Date().toLocaleDateString("sv-SE");
+  const from = monthOf(c.dateFrom), to = monthOf(c.dateTo && c.dateTo < today ? c.dateTo : today);
+  const mine = rows.filter(r => r.factoryId === c.factoryId && r.month >= from && r.month <= to);
+  const shared = (m: string) => siblings.some(x => x.dateFrom && monthOf(x.dateFrom) <= m && (!x.dateTo || monthOf(x.dateTo) >= m));
+  const hours = mine.reduce((a, r) => a + (r.hours ?? 0), 0);
+  const num = (v: number | null | undefined) => v == null || v === 0 ? <span className="text-slate-300">—</span> : <span className="tabular-nums">{Math.round(v * 100) / 100}</span>;
+  return (
+    <div className="ml-5 rounded-lg border border-slate-100">
+      <button type="button" onClick={() => setOpen(o => !o)} className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-xs text-slate-500 hover:bg-slate-50">
+        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        <Activity className="h-3.5 w-3.5 text-slate-400" />
+        <span className="font-medium text-slate-600">{t("Сводна за час дії умови")}</span>
+        <span>· {mine.length ? t("{n} міс., {h} год", { n: mine.length, h: Math.round(hours * 100) / 100 }) : t("рядків немає")}</span>
+      </button>
+      {open && mine.length > 0 && (
+        <div className="overflow-x-auto border-t border-slate-100">
+          <table className="w-full min-w-120 text-xs">
+            <thead className="bg-slate-50 text-left uppercase text-slate-400">
+              <tr><th className="px-3 py-1.5">{t("Місяць")}</th><th className="px-3 py-1.5 text-right">{t("Год")}</th><th className="px-3 py-1.5 text-right">{t("Ставка")}</th><th className="px-3 py-1.5 text-right">{t("До виплати")}</th><th className="px-3 py-1.5 text-right">Premia</th><th className="px-3 py-1.5 text-right">Zaliczka</th><th className="px-3 py-1.5 text-right">Kara</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {mine.map(r => (
+                <tr key={r.id}>
+                  <td className="whitespace-nowrap px-3 py-1 font-medium text-slate-700">{r.month}{shared(r.month) && <span className="ml-1.5 rounded bg-amber-50 px-1 text-[10px] font-normal text-amber-700" title={t("Цей місяць покриває й інша умова на цій фабриці — рядок сводної один на фабрику")}>{t("спільний з іншою умовою")}</span>}</td>
+                  <td className="px-3 py-1 text-right text-slate-600">{num(r.hours)}</td>
+                  <td className="px-3 py-1 text-right text-slate-600">{num(r.rateNetto)}</td>
+                  <td className="px-3 py-1 text-right font-medium text-emerald-700">{num(r.doWyplaty)}</td>
+                  <td className="px-3 py-1 text-right text-slate-600">{num(r.premia)}</td>
+                  <td className="px-3 py-1 text-right text-slate-600">{num(r.zaliczka)}</td>
+                  <td className="px-3 py-1 text-right text-slate-600">{num(r.kara)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Архів (#68): документи одного періоду роботи — умова та її wypowiedzenie / zaświadczenie / аннекс — одним
 // рядком «фабрика · період» зі списком документів; розгортається в ті самі рядки, що й раніше.
@@ -3035,6 +3129,8 @@ const SCAN_ONLY_CODES = new Set<string>(["passport", "trc", "karta_stalego_pobyt
 const ZEZWOLENIE_CODES = ["oswiadczenie", "zezwolenie_a", "zezwolenie_jednolite"];
 const ZEZWOLENIE_SHORT: Record<string, string> = { oswiadczenie: "Oświadczenie", zezwolenie_a: "Zezwolenie A", zezwolenie_jednolite: "Zezwolenie jednolite" };
 // Коди всіх слотів — решта документів людини йде окремим списком «інші» нижче.
+// ZUS-зголошення і виреєстрування — документи по фірмі-платнику (вкладка фірми в «Легалізації й документах»)
+const ZUS_DOC_CODES = new Set<string>(["zus_zua", "zus_zza", "zus_zwua"]);
 const SLOT_CODES = new Set<string>(["passport", "pesel", ...WIZA_CODES, ...KARTA_POBYTU_CODES, ...DECYZJA_CODES, "status_ukr", "student_cert", "powiadomienie_ua", ...ZEZWOLENIE_CODES, "medical_exam", "sanepid"]);
 
 type DocRowState =
@@ -3337,8 +3433,9 @@ function SlotOlder({ count, children }: { count: number; children: React.ReactNo
 
 // Секція «Документи»: фіксовані слоти + решта документів людини, що в слоти не потрапили;
 // один макет рядка на все. Порядок — паспорт, потім за станом (підтверджені вгорі), див. rank().
-function DocSlotList({ types, docs, companies, employers, nationality, requiresSanepid, globals, canLegal, onOpenDoc, onOpenEmpty, onAutoSubmit, onRequest, onHistory, onDelete, onVerify, onReject, onPreview, onSend, onScanCard, onScanPassport }: {
-  types: DocumentType[]; docs: WorkerDocument[]; companies: Company[]; employers: DocEmployer[]; nationality: string | null; requiresSanepid: boolean;
+function DocSlotList({ workerId, types, docs, companies, employers, obligations, nationality, requiresSanepid, globals, canLegal, onOpenDoc, onOpenEmpty, onAutoSubmit, onRequest, onHistory, onDelete, onVerify, onReject, onPreview, onSend, onScanCard, onScanPassport, onOpenContracts }: {
+  workerId: number; types: DocumentType[]; docs: WorkerDocument[]; companies: Company[]; employers: DocEmployer[]; nationality: string | null; requiresSanepid: boolean;
+  obligations?: WorkerLegality["obligations"]; onOpenContracts?: () => void;
   globals: LegalizationGlobals | undefined; canLegal: boolean;
   onOpenDoc: (doc: WorkerDocument) => void; onOpenEmpty: (type: DocumentType | null, restrictCodes?: string[], employerCompanyId?: number | null) => void;
   onAutoSubmit?: (companyId: number | null) => void; // Powiadomienie: «Автоматична подача» роботом praca.gov.pl (cap legalization)
@@ -3401,14 +3498,15 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
   // Слот ПО ФІРМІ (powiadomienie, рішення 20.09.2026): людина на двох фірмах має два документи —
   // окремий рядок на роботодавця; документ без фірми показуємо в рядку основної. «Додати»
   // відкриває модалку з уже вибраним роботодавцем, щоб движок зарахував документ саме цій фірмі.
-  const employerSlot = (code: string, label: string, e: DocEmployer) => {
+  const employerSlot = (code: string, label: string, e: DocEmployer, inCompanyTab = false) => {
     const type = byCode(code);
     if (!type) return null;
     const own = items.filter(it => it.doc.employerCompanyId === e.companyId || (e.primary && it.doc.employerCompanyId == null));
     const state = resolveDocSlot(own, [code], globals);
     const onAdd = () => (state.kind === "empty" && state.requestedDoc) ? onOpenDoc(state.requestedDoc) : onOpenEmpty(type, undefined, e.companyId);
     return { state, node: withOlder(`${code}-${e.companyId}`, own, [code], state, label, (
-      <DocRow key={`${code}-${e.companyId}`} icon={docTypeIcon(type.icon)} label={label} subLabel={e.source === "shift" ? `${e.companyName} · ${t("з явок")}` : e.source === "contract" ? `${e.companyName} · ${t("з умови")}` : e.companyName} state={state} canLegal={canLegal} companies={companies}
+      <DocRow key={`${code}-${e.companyId}`} icon={docTypeIcon(type.icon)} label={label} subLabel={inCompanyTab ? (e.source === "shift" ? t("з явок") : e.source === "contract" ? t("з умови") : undefined)
+        : e.source === "shift" ? `${e.companyName} · ${t("з явок")}` : e.source === "contract" ? `${e.companyName} · ${t("з умови")}` : e.companyName} state={state} canLegal={canLegal} companies={companies}
         requestCandidates={[type]} requestTitle={requestTitle}
         onAdd={onAdd} onAuto={onAutoSubmit ? () => onAutoSubmit(e.companyId) : undefined} onEdit={onOpenDoc} onRequest={onRequest} onHistory={onHistory} onDelete={onDelete}
         onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} />
@@ -3418,15 +3516,16 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
   // Слот з кількома можливими типами (Karta pobytu/Zezwolenie): тип не
   // фіксований — обирається серед кодів слоту (за замовчуванням ті, що
   // підходять громадянству) або береться з наявного/раніше запрошеного.
-  const multiSlot = (key: string, label: string, codes: string[], shortNames: Record<string, string>, fallbackIcon: any, onScan?: () => void) => {
-    const state: DocRowState = notNeeded ? { kind: "notneeded" } : resolveDocSlot(items, codes, globals);
+  const multiSlot = (key: string, label: string, codes: string[], shortNames: Record<string, string>, fallbackIcon: any, onScan?: () => void,
+    pool: typeof items = items, employerCompanyId?: number) => {
+    const state: DocRowState = notNeeded ? { kind: "notneeded" } : resolveDocSlot(pool, codes, globals);
     const icon = state.kind === "doc" ? docTypeIcon(state.type?.icon) : fallbackIcon;
     const subLabel = state.kind === "doc" && state.type?.code
       ? (state.type.code === "decyzja_pobyt" ? (stayArticleOf(state.doc.attrs?.article)?.label.split(" — ")[0] ?? null) : (shortNames[state.type.code] ?? state.type.name)) : null;
     // «+» — вибір серед типів слоту (вкл. карти: сканер лишається швидким шляхом, ручне додавання — запасним);
     // слот з одним типом (Decyzja) — тип одразу обраний
     const onAdd = () => (state.kind === "empty" && state.requestedDoc)
-      ? onOpenDoc(state.requestedDoc) : onOpenEmpty(codes.length === 1 ? byCode(codes[0]!) : null, codes);
+      ? onOpenDoc(state.requestedDoc) : onOpenEmpty(codes.length === 1 ? byCode(codes[0]!) : null, codes, employerCompanyId);
     const slotTypes = types.filter(ty => ty.code && codes.includes(ty.code) && ty.isActive !== false);
     let candidates: DocumentType[] = [];
     if (state.kind === "doc" && state.type) candidates = [state.type];
@@ -3435,70 +3534,159 @@ function DocSlotList({ types, docs, companies, employers, nationality, requiresS
       const matching = slotTypes.filter(ty => typeMatchesNationality(ty, nationality));
       candidates = matching.length ? matching : slotTypes;
     }
-    return { state, node: withOlder(key, items, state.kind === "notneeded" ? [] : codes, state, label, (
-      <DocRow key={key} icon={icon} label={label} subLabel={subLabel} state={state} canLegal={canLegal} companies={companies}
+    return { state, node: withOlder(employerCompanyId != null ? `${key}-${employerCompanyId}` : key, pool, state.kind === "notneeded" ? [] : codes, state, label, (
+      <DocRow key={employerCompanyId != null ? `${key}-${employerCompanyId}` : key} icon={icon} label={label} subLabel={subLabel} state={state} canLegal={canLegal} companies={companies}
         requestCandidates={candidates} requestTitle={requestTitle}
         onAdd={state.kind !== "notneeded" ? onAdd : undefined} onEdit={onOpenDoc} onRequest={onRequest} onHistory={onHistory} onDelete={onDelete}
         onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} onScan={state.kind !== "notneeded" ? onScan : undefined} />
    )) };
   };
 
-  const otherDocs = [...docs]
+  const otherDocsAll = [...docs]
     .filter(d => { const ty = d.docTypeId != null ? types.find(x => x.id === d.docTypeId) : null; return !ty?.code || !SLOT_CODES.has(ty.code); })
     .sort((a, b) => {
       const sa = types.find(ty => ty.id === a.docTypeId)?.sortOrder ?? 9999;
       const sb = types.find(ty => ty.id === b.docTypeId)?.sortOrder ?? 9999;
       return sa - sb || a.id - b.id;
     });
+  const codeOf = (d: WorkerDocument) => (d.docTypeId != null ? types.find(x => x.id === d.docTypeId)?.code : null) ?? null;
+
+  // Вкладки (21.12.2026, рішення власника — разом з макетом #86): «Загальні» — документи людини
+  // (паспорт, віза, карта, PESEL, студент, badania); по вкладці на фірму — powiadomienie, дозволи,
+  // ZUS і будь-який документ з цією фірмою-роботодавцем. Документ ZUS без фірми — до основної.
+  const companyTabs: DocEmployer[] = [...employers];
+  for (const d of docs) {
+    const cid = d.employerCompanyId;
+    if (cid == null || companyTabs.some(e => e.companyId === cid)) continue;
+    companyTabs.push({ companyId: cid, companyName: companies.find(c => c.id === cid)?.name ?? `#${cid}`, primary: false });
+  }
+  const primaryCid = companyTabs.find(e => e.primary)?.companyId ?? companyTabs[0]?.companyId ?? null;
+  const passport = fixedSlot("passport", t("Paszport"), onScanPassport, t("Сканувати паспорт"));
+  const ownerOf = (d: WorkerDocument): number | null => d.employerCompanyId ?? (ZUS_DOC_CODES.has(codeOf(d) ?? "") ? primaryCid : null);
+  const split = companyTabs.length > 0;
 
   // Порядок рядків (23.10.2026, прохання власника): Paszport завжди перший, далі — завантажені й
   // підтверджені документи (чинні), потім на перевірці, прострочені, порожні слоти, «не потрібно».
   // Усередині групи — сталий порядок слотів (sort стабільний).
   type SlotRow = { state: DocRowState; node: React.ReactNode };
   const rank = (st: DocRowState) => st.kind === "doc" ? (st.requested ? 3 : st.pending ? 1 : st.expired ? 2 : 0) : st.kind === "empty" ? 3 : 4;
-  const passport = fixedSlot("passport", t("Paszport"), onScanPassport, t("Сканувати паспорт"));
-  const rows: SlotRow[] = [];
-  const add = (r: SlotRow | null | false) => { if (r) rows.push(r); };
-  // PESEL файлом — іноземцям (у поляків він у dowodzie); показуємо й тоді, коли документ уже є
-  add((nationality !== "poland" || hasCode("pesel")) && fixedSlot("pesel", t("PESEL")));
-  add(multiSlot("wiza", t("Wiza"), WIZA_CODES, WIZA_SHORT, docTypeIcon("residence_card")));
-  add(multiSlot("karta", t("Karta pobytu"), KARTA_POBYTU_CODES, KARTA_POBYTU_SHORT, IdCard, onScanCard));
-  add(multiSlot("decyzja", t("Decyzja (pobyt)"), DECYZJA_CODES, {}, docTypeIcon("decision")));
-  add((nationality === "ukraine" || hasCode("status_ukr")) && fixedSlot("status_ukr", t("Status UKR")));
-  add(fixedSlot("student_cert", t("Student")));
-  if (nationality === "ukraine") {
-    if (employers.length > 1) employers.forEach(e => add(employerSlot("powiadomienie_ua", t("Powiadomienie"), e)));
-    else add(fixedSlot("powiadomienie_ua", t("Powiadomienie")));
-  }
-  add(multiSlot("zezwolenie", t("Zezwolenie / Oświadczenie"), ZEZWOLENIE_CODES, ZEZWOLENIE_SHORT, FileSignature));
-  add(fixedSlot("medical_exam", t("Badania")));
-  add(requiresSanepid && fixedSlot("sanepid", t("Sanepid")));
-  for (const doc of otherDocs) {
+  const otherRow = (doc: WorkerDocument): SlotRow => {
     const type = doc.docTypeId != null ? types.find(ty => ty.id === doc.docTypeId) ?? null : null;
     const state = otherDocState(doc, type, globals);
     // Тип «Inny» / без типу: назва документа — та, що вписав офіс (а не «Inny» на кожному рядку);
     // назва типу — дрібним підписом (прохання власника 27.10.2026)
     const custom = (!type || type.code === "other") && doc.title.trim() && doc.title.trim() !== type?.name;
-    rows.push({ state, node: (
+    return { state, node: (
       <DocRow key={doc.id} icon={docTypeIcon(type?.icon)} label={custom ? doc.title : (type?.name ?? doc.title)} subLabel={custom ? type?.name : undefined} state={state}
         canLegal={canLegal} companies={companies}
         requestCandidates={type && type.isActive !== false ? [type] : undefined} requestTitle={requestTitle}
         onEdit={onOpenDoc} onHistory={onHistory} onDelete={onDelete} onVerify={onVerify} onReject={onReject} onPreview={onPreview} onSend={onSend} onRequest={type ? onRequest : undefined} />
-    ) });
-  }
-  rows.sort((a, b) => rank(a.state) - rank(b.state));
+    ) };
+  };
+  const general = (): SlotRow[] => {
+    const rows: SlotRow[] = [];
+    const add = (r: SlotRow | null | false) => { if (r) rows.push(r); };
+    // PESEL файлом — іноземцям (у поляків він у dowodzie); показуємо й тоді, коли документ уже є
+    add((nationality !== "poland" || hasCode("pesel")) && fixedSlot("pesel", t("PESEL")));
+    add(multiSlot("wiza", t("Wiza"), WIZA_CODES, WIZA_SHORT, docTypeIcon("residence_card")));
+    add(multiSlot("karta", t("Karta pobytu"), KARTA_POBYTU_CODES, KARTA_POBYTU_SHORT, IdCard, onScanCard));
+    add(multiSlot("decyzja", t("Decyzja (pobyt)"), DECYZJA_CODES, {}, docTypeIcon("decision")));
+    add((nationality === "ukraine" || hasCode("status_ukr")) && fixedSlot("status_ukr", t("Status UKR")));
+    add(fixedSlot("student_cert", t("Student")));
+    if (!split) {
+      if (nationality === "ukraine") {
+        if (employers.length > 1) employers.forEach(e => add(employerSlot("powiadomienie_ua", t("Powiadomienie"), e)));
+        else add(fixedSlot("powiadomienie_ua", t("Powiadomienie")));
+      }
+      add(multiSlot("zezwolenie", t("Zezwolenie / Oświadczenie"), ZEZWOLENIE_CODES, ZEZWOLENIE_SHORT, FileSignature));
+    }
+    add(fixedSlot("medical_exam", t("Badania")));
+    add(requiresSanepid && fixedSlot("sanepid", t("Sanepid")));
+    for (const doc of otherDocsAll) if (!split || ownerOf(doc) == null) rows.push(otherRow(doc));
+    return rows.sort((a, b) => rank(a.state) - rank(b.state));
+  };
+  const ofCompany = (e: DocEmployer): SlotRow[] => {
+    const rows: SlotRow[] = [];
+    const add = (r: SlotRow | null | false) => { if (r) rows.push(r); };
+    if (nationality === "ukraine") add(employerSlot("powiadomienie_ua", t("Powiadomienie"), { ...e, primary: e.companyId === primaryCid }, true));
+    // дозвіл на працю привʼязаний до роботодавця: документ цієї фірми (без фірми — до основної)
+    const permitItems = items.filter(it => (it.doc.employerCompanyId ?? primaryCid) === e.companyId);
+    const permit = notNeeded ? { kind: "notneeded" } as DocRowState : resolveDocSlot(permitItems, ZEZWOLENIE_CODES, globals);
+    if (permit.kind !== "notneeded") {
+      const ps = multiSlot("zezwolenie", t("Zezwolenie / Oświadczenie"), ZEZWOLENIE_CODES, ZEZWOLENIE_SHORT, FileSignature, undefined, permitItems, e.companyId);
+      add(ps);
+    }
+    for (const doc of otherDocsAll) if (ownerOf(doc) === e.companyId) rows.push(otherRow(doc));
+    return rows.sort((a, b) => rank(a.state) - rank(b.state));
+  };
+  // лічильник вкладки: що треба зробити (прострочене / терміново / на перевірці / запитано) і
+  // обовʼязок движка по фірмі (powiadomienie), ще не виконаний
+  const attention = (rows: SlotRow[], cid: number | null) => {
+    let n = 0, red = false;
+    for (const r of rows) {
+      if (r.state.kind !== "doc") continue;
+      const tone = docTone(r.state);
+      if (tone === "expired" || tone === "urgent") { n++; red = true; } else if (tone === "pending" || tone === "requested") n++;
+    }
+    for (const o of obligations ?? []) {
+      if (o.satisfied || (o.params?.companyId ?? null) !== cid || cid == null) continue;
+      n++; if (o.overdue) red = true;
+    }
+    return { n, red };
+  };
+
+  const [scope, setScope] = useState<number | "general">("general");
+  const generalRows = general();
+  const companyRows = companyTabs.map(e => ({ e, rows: ofCompany(e) }));
+  const active = scope === "general" ? null : companyRows.find(c => c.e.companyId === scope) ?? null;
+  const shownRows = active ? active.rows : generalRows;
+  const tabBtn = (key: number | "general", label: string, a: { n: number; red: boolean }) => (
+    <button key={String(key)} type="button" role="tab" aria-selected={scope === key} onClick={() => setScope(key)}
+      className={`-mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-1.5 text-xs ${scope === key ? "border-slate-700 font-semibold text-slate-800" : "border-transparent text-slate-500 hover:text-slate-700"}`}>
+      {label}
+      {a.n > 0 && <span className={`rounded-full px-1.5 text-[10px] font-semibold ${a.red ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-700"}`}>{a.n}</span>}
+    </button>
+  );
 
   return (
     <div>
-      {passport?.node}
-      {rows.map(r => r.node)}
+      {split && (
+        <div className="flex gap-1 overflow-x-auto border-b border-slate-100 px-2" role="tablist">
+          {tabBtn("general", t("Загальні"), attention([...(passport ? [passport] : []), ...generalRows], null))}
+          {companyRows.map(({ e, rows }) => tabBtn(e.companyId, e.companyName, attention(rows, e.companyId)))}
+        </div>
+      )}
+      {!active && passport?.node}
+      {active && <CompanyPackageLine workerId={workerId} companyId={active.e.companyId} onOpenContracts={onOpenContracts} />}
+      {shownRows.map(r => r.node)}
+      {active && !shownRows.length && <div className="px-4 py-2 text-xs text-slate-400">{t("Документів цієї фірми ще немає")}</div>}
       <div className="flex items-center">
-        <button type="button" onClick={() => onOpenEmpty(null)} className="flex-1 px-4 py-1.5 text-left text-xs text-slate-400 hover:text-slate-600">
-          {t("+ інший документ")}
+        <button type="button" onClick={() => onOpenEmpty(null, undefined, active?.e.companyId ?? null)} className="flex-1 px-4 py-1.5 text-left text-xs text-slate-400 hover:text-slate-600">
+          {active ? t("+ документ фірми {name}", { name: active.e.companyName }) : t("+ інший документ")}
         </button>
         {/* 11.10.2026: попросити у працівника БУДЬ-ЯКИЙ активний тип каталогу (вкл. нові з Налаштувань), не лише слоти */}
         {canLegal && <RequestAnyDocButton types={types.filter(ty => ty.isActive !== false && !(ty.code && SLOT_CODES.has(ty.code)) && !docs.some(d => d.docTypeId === ty.id))} onPick={onRequest} />}
       </div>
+    </div>
+  );
+}
+
+// Сталий пакет фірми на її вкладці документів: лише статус і перехід на «Умови», де він живе
+function CompanyPackageLine({ workerId, companyId, onOpenContracts }: { workerId: number; companyId: number; onOpenContracts?: () => void }) {
+  const t = useT();
+  const { data: contracts = [] } = useQuery<ContractSummary[]>({ queryKey: ["worker-contracts", workerId], queryFn: () => get(`/workers/${workerId}/contracts`), enabled: !!onOpenContracts });
+  if (!onOpenContracts) return null;
+  const today = new Date().toLocaleDateString("sv-SE");
+  const pkgs = contracts.filter(c => c.factoryId == null && c.companyId === companyId && isCurrentContract(c, today));
+  const main = pkgs.find(c => c.status === "signed") ?? pkgs.find(c => c.status === "worker_signed") ?? pkgs[0] ?? null;
+  const st = main ? (CONTRACT_STATUS[main.status] ?? CONTRACT_STATUS.draft!) : null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-slate-50 bg-slate-50/50 px-4 py-2 text-sm">
+      <FileText className="h-4 w-4 text-slate-400" />
+      <span className="font-medium text-slate-600">{t("Стандартний пакет")}</span>
+      <span className="text-xs text-slate-400">ZUS · PIT · PPK · BHP · wniosek</span>
+      {st ? <Badge color={st.color}>{t(st.label)}</Badge> : <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">{t("немає")}</span>}
+      <button type="button" onClick={onOpenContracts} className="ml-auto text-xs text-sky-700 hover:underline">{t("до умов")} →</button>
     </div>
   );
 }
@@ -3594,7 +3782,7 @@ type DocModalState =
 // Роботодавець для слотів документів «по фірмі» (powiadomienie): фірма + чи основна
 type DocEmployer = { companyId: number; companyName: string; primary: boolean; source?: "profile" | "contract" | "shift" };
 
-function WorkerDocuments({ workerId, workerName, companies, nationality, factoryId, companyId }: { workerId: number; workerName: string; companies: Company[]; nationality: string | null; factoryId: number | null; companyId: number | null }) {
+function WorkerDocuments({ workerId, workerName, companies, nationality, factoryId, companyId, onOpenContracts }: { workerId: number; workerName: string; companies: Company[]; nationality: string | null; factoryId: number | null; companyId: number | null; onOpenContracts?: () => void }) {
   const t = useT();
   const qc = useQueryClient();
   const me = useMe();
@@ -3730,7 +3918,7 @@ function WorkerDocuments({ workerId, workerName, companies, nationality, factory
         <DateWarnings workerId={workerId} />
         <div className="border-t border-slate-100" />
         {isLoading ? <Spinner /> : (
-          <DocSlotList types={types} docs={docs} companies={companies} employers={employers} nationality={nationality} requiresSanepid={requiresSanepid} globals={globals} canLegal={canLegal}
+          <DocSlotList workerId={workerId} types={types} docs={docs} companies={companies} employers={employers} obligations={lgEmployers?.obligations} onOpenContracts={onOpenContracts} nationality={nationality} requiresSanepid={requiresSanepid} globals={globals} canLegal={canLegal}
             onOpenDoc={doc => setDocModal({ mode: "edit", doc })}
             onOpenEmpty={(type, restrictCodes, employerCompanyId) => setDocModal({ mode: "add", type, restrictCodes, employerCompanyId })}
             onAutoSubmit={canLegal ? companyId => setUaQueue([{ workerId, companyId, name: workerName }]) : undefined}
@@ -5203,7 +5391,8 @@ function ChangesTimeline({ workerId, canUndo }: { workerId: number; canUndo?: bo
     }
     return fmtVal(v, t);
   };
-  if (!changes.length) return null;
+  // на вкладці «Історія» порожній журнал — явний рядок, а не порожня сторінка
+  if (!changes.length) return <Section icon={History} title={t("Історія змін")} empty={t("Змін у профілі ще не було")}>{null}</Section>;
   return (
     <Section icon={History} title={t("Історія змін")}>
       <div className="max-h-80 divide-y divide-slate-100 overflow-auto">
