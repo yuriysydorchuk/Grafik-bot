@@ -160,9 +160,17 @@ export async function claimFiringTaskKey(key: string, keep?: (t: Task) => boolea
   const [ex] = await db.select().from(tasksTable).where(eq(tasksTable.sourceKey, key));
   if (!ex) return false;
   if (OPEN_STATUSES.includes(ex.status as TaskStatus) || keep?.(ex)) return true;
-  await db.update(tasksTable).set({ sourceKey: `${key}:prev:${ex.id}` }).where(eq(tasksTable.id, ex.id));
-  return false;
+  // умовний UPDATE: задачу могли щойно відкрити знову або ключ уже звільнив паралельний прогін —
+  // тоді вважаємо, що задача є (інакше лишились би дві відкриті на ту саму роботу)
+  const [moved] = await db.update(tasksTable).set({ sourceKey: `${key}:prev:${ex.id}` })
+    .where(and(eq(tasksTable.id, ex.id), eq(tasksTable.sourceKey, key), sql`${tasksTable.status} not in (${sql.join(OPEN_STATUSES.map(s => sql`${s}`), sql`, `)})`))
+    .returning({ id: tasksTable.id });
+  return !moved;
 }
+
+/** Виконана задача ZWUA на ту саму дату звільнення — уже зроблено для цієї події, нової не треба. */
+export const sameFiringDone = (fireDate: string) => (t: Task) =>
+  t.status === "done" && (t.autoParams as { fireDate?: string } | null)?.fireDate === fireDate;
 
 
 export async function createTask(input: CreateTaskInput, actorAdminId: number | null): Promise<Task> {

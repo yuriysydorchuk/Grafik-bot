@@ -545,7 +545,7 @@ export async function runAutoTasks(today = warsawToday()): Promise<AutoRunStats>
     // і звільнених знову синк пропускав, бо бачив done)
     if (ex && c.rule === "termination_zus" && !OPEN_STATUSES.includes(ex.status as any)
       && ((ex.autoParams ?? {}) as { fireDate?: string }).fireDate !== c.autoParams.fireDate) {
-      await claimFiringTaskKey(c.sourceKey);
+      if (await claimFiringTaskKey(c.sourceKey)) continue; // нову вже поставив ланцюжок (або задачу щойно відкрили)
       ex = undefined;
     }
     if (!ex) {

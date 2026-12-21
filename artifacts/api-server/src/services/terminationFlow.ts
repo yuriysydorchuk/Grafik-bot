@@ -10,7 +10,7 @@
 import { db, tasksTable, documentTemplatesTable, contractsTable, contractFilesTable, factoriesTable, companiesTable, workersTable, documentTypesTable, workerDocumentsTable, type Worker } from "@workspace/db";
 import { and, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { addDaysStr } from "../lib/dates";
-import { createTask, resolveAssignee, loadTaskSettings, OPEN_STATUSES, claimFiringTaskKey } from "./tasks";
+import { createTask, resolveAssignee, loadTaskSettings, OPEN_STATUSES, claimFiringTaskKey, sameFiringDone } from "./tasks";
 import { normalizeChecklist, dateStr } from "./taskUtils";
 import { logger } from "../lib/logger";
 import { effectiveViewOf } from "./effectiveStatus";
@@ -113,7 +113,7 @@ export async function startTerminationFlow(worker: Worker, fireDate: string, act
       // стара задача без фірми покриває лише фірму профілю — інші фірми отримують свою
       if (perCompany && exOld && companyId === worker.companyId) continue;
       // відкрита — уже є; закрита — від попереднього звільнення, її ключ звільняється
-      if (await claimFiringTaskKey(zwuaKey)) continue;
+      if (await claimFiringTaskKey(zwuaKey, sameFiringDone(fireDate))) continue;
       const [co] = companyId != null ? await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId)) : [undefined];
       const coLabel = companyId != null ? (co?.name ?? `фірма #${companyId}`) : null;
       const assignee = await resolveAssignee({ factoryId: null, ruleCode: "termination_zus" });
@@ -160,7 +160,7 @@ export async function startZwuaOnly(worker: Worker, fireDate: string, actorAdmin
   for (const companyId of companyIds) {
     const zwuaKey = perCompany && companyId != null ? `zwua:${worker.id}:${companyId}` : `zwua:${worker.id}`;
     // закрита задача попереднього звільнення тримає unique source_key — звільняємо його
-    if (await claimFiringTaskKey(zwuaKey)) continue;
+    if (await claimFiringTaskKey(zwuaKey, sameFiringDone(fireDate))) continue;
     const [co] = companyId != null ? await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId)) : [undefined];
     const coLabel = companyId != null ? (co?.name ?? `фірма #${companyId}`) : null;
     await createTask({
@@ -201,7 +201,7 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
       if (remaining.some(r => !events.has(r.id))) continue; // з цією фірмою ще працює — ZWUA не потрібна
       leftCompanyIds.push(companyId);
       const zwuaKey = `zwua:${worker.id}:${companyId}`;
-      if (await claimFiringTaskKey(zwuaKey)) continue;
+      if (await claimFiringTaskKey(zwuaKey, sameFiringDone(endDate))) continue;
       const [co] = await db.select({ name: companiesTable.name }).from(companiesTable).where(eq(companiesTable.id, companyId));
       const assignee = await resolveAssignee({ factoryId: null, ruleCode: "termination_zus" });
       await createTask({
