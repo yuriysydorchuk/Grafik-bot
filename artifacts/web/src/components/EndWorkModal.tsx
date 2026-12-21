@@ -173,7 +173,7 @@ export function EndWorkModal({ worker, contractId, onClose }: {
   return (
     <Modal open onClose={onClose} title={t("Закінчити роботу — {name}", { name: worker.fullName })} size="lg">
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-[11rem_1fr]">
           <div><Label>{t("Останній робочий день")}</Label><input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm" /></div>
           <div>
             <Label>{t("Ініціатор")}</Label>
