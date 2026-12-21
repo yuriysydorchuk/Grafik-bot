@@ -16,6 +16,7 @@ import { TAX_OFFICES } from "../lib/taxOffices";
 import { validatePassport, validateQuestionnaire, passportIssuedError, CONSENT_KEYS, type ConsentKey } from "../lib/questionnaireRules";
 import { COUNTRY_NAMES, COUNTRY_NAMES_TOP, canonicalCountry } from "../lib/countries";
 import { NFZ_BRANCHES, nfzForVoivodeship } from "../lib/nfzBranches";
+import { useBankAutofill } from "../lib/bankAutofill";
 
 type Lang = "uk" | "en" | "es" | "ru" | "pl";
 type DupInfo = { id: number | null; fullName: string; workerCode: string | null; isActive: boolean; inScope: boolean };
@@ -850,12 +851,8 @@ function QuestionnaireForm({ token, s, busy, error, serverErrors, initial, initi
   const [bankName, setBankName] = useState(str("bankName"));
   const [bankIban, setBankIban] = useState(str("bankIban"));
   // назва банку — з номера рахунку за переліком NBP (#86); таблиця — окремим шматком, вантажиться за першим IBAN
-  useEffect(() => {
-    if (bankIban.replace(/\D/g, "").length < 26) return;
-    let live = true;
-    void import("../lib/bankCodes").then(m => { const n = m.bankNameFromIban(bankIban); if (live && n) setBankName(n); });
-    return () => { live = false; };
-  }, [bankIban]);
+  // збережений номер (чернетка) назву не перебиває — лише новий номер
+  useBankAutofill(bankIban, str("bankIban"), setBankName);
   // «немає рахунку» сервер зберігає як payoutMethod=reka без IBAN — так і відновлюємо галочку
   const [noBankAccount, setNoBankAccount] = useState(initial?.payoutMethod === "reka" && !str("bankIban"));
   const [phone, setPhone] = useState(str("phone"));
@@ -900,6 +897,8 @@ function QuestionnaireForm({ token, s, busy, error, serverErrors, initial, initi
   useEffect(() => {
     const o = taxHint.exact ? taxHint.offices[0] : undefined;
     if (o && TAX_OFFICES.includes(o) && (!taxOffice || taxOffice === taxAuto.current)) { setTaxOffice(o); taxAuto.current = o; }
+    // адресу змінили на таку, де urząd не однозначний, — підставлений нами раніше urząd знімаємо (вибраний людиною лишається)
+    else if (!o && taxAuto.current && taxOffice === taxAuto.current && taxHint.offices.length) { setTaxOffice(""); taxAuto.current = null; }
   }, [taxHint]);
   const [consents, setConsents] = useState<Record<ConsentKey, boolean>>({ rodo_info: false, processing: false, storage: false, sharing: false, e_comm: false });
   const [tried, setTried] = useState(false);

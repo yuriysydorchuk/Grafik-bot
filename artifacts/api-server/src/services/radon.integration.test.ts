@@ -130,6 +130,13 @@ test("документ: schoolUuid лише з довідника, ручна п
   [row] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.id, d!.id));
   assert.equal((row!.attrs as any).schoolManualOk, undefined, "інша назва — печатку знято");
   assert.equal((row!.attrs as any).studyMode, "stationary", "інші атрибути лишились");
+
+  // привʼязаний до довідника, а назву змінили без нового uuid — привʼязка знімається (документ піде «до розбору»)
+  assert.equal((await plain({ issuer: "Uniwersytet Łódzki", attrs: { schoolUuid: "lodz" } })).status, 200);
+  assert.equal((await plain({ issuer: "Szkoła B" })).status, 200);
+  [row] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.id, d!.id));
+  assert.equal((row!.attrs as any).schoolUuid, undefined, "інша назва — стара привʼязка знята");
+  assert.equal((row!.attrs as any).studyMode, "stationary");
 });
 
 test("анкета: schoolUuid з довідника ставить назву, зміна назви без uuid знімає привʼязку", opts, async () => {

@@ -417,7 +417,12 @@ function RowEditor({ row, values, workerId, t, onClose, onSaved, onBirthDate }: 
 
   const schoolChanged = hasSchool && (schoolUuid ?? null) !== (before.schoolUuid ?? null);
   const changed = prefix ? (addrChanged ? row.edit : []) : row.edit.filter(e => (form[e.part] ?? "").trim() !== initial(e) || (e.type === "school" && schoolChanged));
-  const bad = changed.filter(e => (!e.type || e.type === "school") && !isLatin(form[e.part] ?? ""));
+  // адреса живе в addrCur (поле довідника), не в form — латиницю перевіряємо там
+  const valueOf = (part: string) => prefix && addrCur ? String((addrCur as Record<string, unknown>)[part.slice(3, 4).toLowerCase() + part.slice(4)] ?? "") : form[part] ?? "";
+  const bad = [
+    ...changed.filter(e => (!e.type || e.type === "school") && !isLatin(valueOf(e.part))),
+    ...(prefix && addrChanged && addrCur && !isLatin(addrCur.lokal) ? [{ part: `${prefix}Lokal`, label: "Numer lokalu" }] : []),
+  ];
   const empty = changed.length > 0 && ["lastName", "firstName", "fullName"].includes(row.key) && !form[row.edit[0]!.part]!.trim();
   const err = bad.length ? t("Лише латиницею: {f}", { f: bad.map(e => t(e.label)).join(", ") })
     : empty ? t("Поле не може бути порожнім")

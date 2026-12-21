@@ -1924,7 +1924,7 @@ router.post("/workers/:id/documents", DOCS_RW, async (req, res) => {
 router.patch("/worker-documents/:id", DOCS_RW, async (req, res) => {
   const id = Number(req.params.id);
   const patch: any = { updatedAt: new Date() };
-  for (const k of ["title", "status", "number", "fileUrl", "note"]) if (req.body?.[k] !== undefined) patch[k] = String(req.body[k]).trim() || null;
+  for (const k of ["title", "status", "number", "fileUrl", "note"]) if (req.body?.[k] !== undefined) patch[k] = req.body[k] == null ? null : String(req.body[k]).trim() || null;
   if (patch.title === null) return fail(res, 400, "Назва не може бути порожньою");
   if (req.body?.expiresAt !== undefined) patch.expiresAt = req.body.expiresAt || null;
   if (req.body?.issuedAt !== undefined) {
@@ -2755,7 +2755,7 @@ router.patch("/companies/:id", RW, async (req, res) => {
     if (!name) return fail(res, 400, "Назва не може бути порожньою");
     patch.name = name;
   }
-  for (const k of COMPANY_REGISTRY_FIELDS) if (req.body?.[k] !== undefined) patch[k] = String(req.body[k]).trim() || null;
+  for (const k of COMPANY_REGISTRY_FIELDS) if (req.body?.[k] !== undefined) patch[k] = req.body[k] == null ? null : String(req.body[k]).trim() || null;
   for (const k of ["headcountEmployment", "headcountCivil"] as const) if (req.body?.[k] !== undefined) patch[k] = parseHeadcount(req.body[k]);
   if (req.body?.employsWorkers !== undefined) patch.employsWorkers = !!req.body.employsWorkers; // RS/TS (JDG власників) — не роботодавці
   const [c] = await db.update(companiesTable).set(patch).where(eq(companiesTable.id, Number(req.params.id))).returning();

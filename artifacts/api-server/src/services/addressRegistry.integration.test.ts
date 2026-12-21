@@ -142,6 +142,12 @@ test("офісне збереження анкети: назви з довідн
   assert.equal(q!.zamSimc, LUBLIN);
   assert.equal(q!.addressPl, "Lipowa 13/5, 20-020 Lublin");
 
+  // модалка шле весь рядок анкети з null — порожні поля лишаються порожніми, а не текстом «null»
+  const nul = await agent.put(url).set(H).send({ regLokal: null, nip: null, seriaINumerDowodu: null, schoolName: null });
+  assert.equal(nul.status, 200, JSON.stringify(nul.body));
+  [q] = await db.select().from(workerQuestionnairesTable).where(eq(workerQuestionnairesTable.workerId, w!.id));
+  assert.deepEqual([q!.regLokal, q!.nip, (q as any).seriaINumerDowodu ?? null, q!.schoolName], [null, null, null, null]);
+
   const bad = await agent.put(url).set(H).send({ ...addr, zamKodPocztowy: "20-002" });
   assert.equal(bad.status, 400);
   assert.equal(bad.body.fields.zamKodPocztowy, "registry");

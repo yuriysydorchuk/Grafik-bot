@@ -52,8 +52,13 @@ async function zipEntry(file: string, name: RegExp): Promise<{ stream: NodeJS.Re
       if (lh.readUInt32LE(0) !== 0x04034b50) throw new Error("zip: зіпсований локальний заголовок");
       const start = lho + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
       if (method !== 0 && method !== 8) throw new Error(`zip: метод ${method} не підтримується`);
+      if (!csize) throw new Error(`zip: порожній ${entry}`);
       const raw = createReadStream(file, { start, end: start + csize - 1 });
-      return { stream: method === 8 ? raw.pipe(createInflateRaw()) : raw, size: usize, entry };
+      if (method === 0) return { stream: raw, size: usize, entry };
+      // pipe() не передає помилку читання далі — без цього збій диска став би неперехопленою подією й поклав процес
+      const inflate = createInflateRaw();
+      raw.on("error", e => inflate.destroy(e));
+      return { stream: raw.pipe(inflate), size: usize, entry };
     }
     throw new Error(`zip: немає файла ${name}`);
   } finally { await fh.close(); }

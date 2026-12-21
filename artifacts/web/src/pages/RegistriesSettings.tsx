@@ -2,7 +2,7 @@
 // Стан довідників (вузи RAD-on, адреси PRG, банки NBP, TERC, urzędy skarbowe) і «до розбору»: старі
 // вільнотекстові вузи й адреси, що не привʼязались самі. «Це він» привʼязує всі рядки з тим самим написанням;
 // текст в анкетах і документах не міняється. «Лишити як є» — адреса стає «вручну», вуз зникає з розбору.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -169,9 +169,20 @@ function AddressGroup({ g, busy, onBind }: { g: Group<PlaceHit>; busy: boolean; 
   const [place, setPlace] = useState<PlaceHit | null>(null);
   const [streets, setStreets] = useState<{ ulic: string; name: string; codes: string[] }[] | null>(null);
   const [sq, setSq] = useState("");
-  const search = async (v: string) => { setQ(v); if (v.trim().length >= 2) setPlaces((await panelAddrLookup("places", { q: v })).places); };
-  const choose = async (p: PlaceHit) => { setPlace(p); setStreets((await panelAddrLookup("streets", { simc: p.simc, q: "" })).streets); };
-  const findStreet = async (v: string) => { setSq(v); if (place) setStreets((await panelAddrLookup("streets", { simc: place.simc, q: v })).streets); };
+  // відповіді запитів можуть прийти не в тому порядку — застосовується лише остання (інакше вулиці місцевості А
+  // показались би під місцевістю Б, і «Це він» привʼязав би чужу пару)
+  const placeSeq = useRef(0), streetSeq = useRef(0);
+  const search = async (v: string) => {
+    setQ(v); const my = ++placeSeq.current;
+    if (v.trim().length >= 2) { const r = await panelAddrLookup("places", { q: v }); if (my === placeSeq.current) setPlaces(r.places); }
+  };
+  const loadStreets = async (simc: string, v: string) => {
+    const my = ++streetSeq.current;
+    const r = await panelAddrLookup("streets", { simc, q: v });
+    if (my === streetSeq.current) setStreets(r.streets);
+  };
+  const choose = async (p: PlaceHit) => { setPlace(p); setStreets(null); await loadStreets(p.simc, ""); };
+  const findStreet = async (v: string) => { setSq(v); if (place) await loadStreets(place.simc, v); };
   return (
     <li className="space-y-1.5 py-2.5">
       <div className="flex flex-wrap items-baseline gap-2"><b className="text-sm font-medium text-slate-800">{g.sample}</b><Badge color="slate">{g.rows}</Badge><Workers g={g} /></div>
@@ -192,7 +203,7 @@ function AddressGroup({ g, busy, onBind }: { g: Group<PlaceHit>; busy: boolean; 
                 <Button key={s.ulic || "-"} variant="secondary" className="px-2 py-1 text-xs" disabled={busy} onClick={() => onBind(place.simc, s.ulic)}>
                   {t("Це він")}: {s.ulic ? s.name : t("(без назви вулиці)")} <span className="text-slate-400">{s.codes.slice(0, 2).join(", ")}</span></Button>))}
             </>}
-          <button type="button" className="text-xs text-slate-500 underline" onClick={() => { setPlace(null); setStreets(null); setSq(""); }}>{t("інша місцевість")}</button>
+          <button type="button" className="text-xs text-slate-500 underline" onClick={() => { streetSeq.current++; setPlace(null); setStreets(null); setSq(""); }}>{t("інша місцевість")}</button>
         </div>
       )}
     </li>);

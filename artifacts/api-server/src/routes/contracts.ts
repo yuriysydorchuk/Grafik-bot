@@ -127,7 +127,9 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
   const meta = changeMeta(body);
   if (typeof meta === "string") return fail(res, 400, meta);
   const patch: Record<string, unknown> = { updatedAt: new Date() };
-  for (const k of QUESTIONNAIRE_TEXT_FIELDS) if (body[k] !== undefined) patch[k] = String(body[k]).trim() || null;
+  // null з форми — порожнє поле, а не текст «null» (модалка шле весь рядок анкети з null; до 21.12.2026 String(null)
+  // записував у порожні поля буквальний «null», і той ішов у документи)
+  for (const k of QUESTIONNAIRE_TEXT_FIELDS) if (body[k] !== undefined) patch[k] = body[k] == null ? null : String(body[k]).trim() || null;
   for (const k of QUESTIONNAIRE_DATE_FIELDS) if (body[k] !== undefined) patch[k] = body[k] || null;
   for (const k of QUESTIONNAIRE_BOOL_FIELDS) if (body[k] !== undefined) patch[k] = !!body[k];
   if (body.payoutMethod !== undefined) {

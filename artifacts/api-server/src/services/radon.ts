@@ -58,10 +58,18 @@ export interface RadonSyncStats { fetched: number; universities: number; upserte
 
 // Нічний синк (scheduler, 04:00). Зниклий з RAD-on вуз не видаляємо — missing_since (на нього можуть посилатись
 // документи й анкети); повернувся — позначку знімаємо.
-export async function syncRadonSchools(fetcher: typeof fetch = fetch): Promise<RadonSyncStats> {
+// нічний крон, стартовий синк і ручна кнопка — у тому самому процесі: другий виклик чекає на перший
+let inflight: Promise<RadonSyncStats> | null = null;
+export function syncRadonSchools(fetcher: typeof fetch = fetch): Promise<RadonSyncStats> {
+  if (!inflight) inflight = runRadonSync(fetcher).finally(() => { inflight = null; });
+  return inflight;
+}
+async function runRadonSync(fetcher: typeof fetch): Promise<RadonSyncStats> {
   const all = await fetchAll(fetcher);
   const unis = all.filter(i => isUniversity(i) && i.institutionUuid && i.name);
-  const rows = unis.map(schoolRow);
+  // той самий вуз на двох сторінках (курсор зсунувся під час оновлення реєстру) — один рядок: інакше одна пачка
+  // upsert зачепила б рядок двічі, і Postgres відкинув би весь синк
+  const rows = [...new Map(unis.map(schoolRow).map(r => [r.uuid, r])).values()];
   const now = new Date();
   for (let i = 0; i < rows.length; i += 200) {
     const chunk = rows.slice(i, i + 200).map(r => ({ ...r, missingSince: null, refreshedAt: now }));

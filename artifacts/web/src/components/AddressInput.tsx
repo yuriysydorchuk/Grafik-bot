@@ -170,7 +170,9 @@ export function AddressInput({ value, onChange, lookup, text, wrap, errors = {},
   };
   const pickStreet = (s: StreetHit) => {
     setStreetQ(s.ulic ? s.name : text.noStreetName); setStreets([]);
-    set({ ulic: s.ulic, ulica: s.ulic ? s.name : cur.current.miejscowosc, ...(s.codes.length === 1 ? { kodPocztowy: s.codes[0]! } : {}) }, "ulica");
+    // кілька індексів на вулиці — індекс попередньої вулиці не лишається невидимо (його обирають зі списку)
+    const kod = s.codes.length === 1 ? s.codes[0]! : s.codes.includes(cur.current.kodPocztowy) ? cur.current.kodPocztowy : "";
+    set({ ulic: s.ulic, ulica: s.ulic ? s.name : cur.current.miejscowosc, kodPocztowy: kod }, "ulica");
   };
 
   // до довідника: назви, набрані вручну, не лишаються невидимо в тілі — місцевість іде в пошук, номер будинку й квартира лишаються
@@ -245,7 +247,8 @@ export function AddressInput({ value, onChange, lookup, text, wrap, errors = {},
 export function useTaxOfficeHint(lookup: AddrLookup, simc: string | null, ulic: string | null): { offices: string[]; exact: boolean } {
   const [r, setR] = useState<{ offices: string[]; exact: boolean }>({ offices: [], exact: false });
   useEffect(() => {
-    if (!simc) { setR({ offices: [], exact: false }); return; }
+    setR({ offices: [], exact: false }); // підказка попередньої адреси не лишається, поки йде запит (чи якщо він впав)
+    if (!simc) return;
     let live = true;
     lookup("tax-offices", { simc, ulic: ulic ?? "" }).then((x: { offices: string[]; exact: boolean }) => { if (live) setR(x); }).catch(() => {});
     return () => { live = false; };

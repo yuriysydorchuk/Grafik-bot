@@ -36,7 +36,7 @@ router.get("/registries/review/:kind", async (req, res) => {
 // «Це він» (uuid / simc+ulic) або «Лишити як є» (null) — для всіх рядків з таким самим написанням
 router.post("/registries/review/schools", async (req: AuthedRequest, res) => {
   const { key, uuid } = req.body ?? {};
-  if (typeof key !== "string" || !key || (uuid !== null && typeof uuid !== "string")) return fail(res, 400, "key і uuid (або null)");
+  if (typeof key !== "string" || !key || (uuid !== null && (typeof uuid !== "string" || !uuid))) return fail(res, 400, "key і uuid (або null)");
   const r = await bindSchool(key, uuid, adminOf(req).adminId);
   if ("error" in r) return fail(res, 409, r.error);
   res.json(r);

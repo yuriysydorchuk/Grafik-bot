@@ -502,11 +502,16 @@ router.patch("/worker-documents/:id/legal", LG, async (req, res) => {
       patch.attrs = Object.keys(merged).length ? merged : null;
     }
   }
-  // інший заклад вписано текстом (обидва без uuid) — ручна перевірка стосувалась попереднього тексту; знімаємо,
-  // якщо в цьому ж запиті її не поставили знову (#86, ревʼю 21.12.2026)
-  if (patch.issuer !== undefined && (patch.issuer ?? null) !== (before.issuer ?? null) && !(b.attrs && typeof b.attrs === "object" && "schoolManualOk" in b.attrs)) {
+  // назву закладу змінили — привʼязка до довідника й ручна перевірка стосувались попереднього тексту: знімаємо те,
+  // чого цей запит не задав заново (інакше документ з назвою B перевірявся б за вузом A; #86, ревʼю 21.12.2026)
+  if (patch.issuer !== undefined && (patch.issuer ?? null) !== (before.issuer ?? null)) {
+    const sent = b.attrs && typeof b.attrs === "object" ? b.attrs as Record<string, unknown> : {};
+    const drop = (["schoolUuid", "schoolManualOk"] as const).filter(k => !(k in sent));
     const cur = (patch.attrs !== undefined ? patch.attrs : before.attrs) as Record<string, unknown> | null;
-    if (cur && typeof cur === "object" && "schoolManualOk" in cur) { const { schoolManualOk: _drop, ...rest } = cur; patch.attrs = Object.keys(rest).length ? rest : null; }
+    if (cur && typeof cur === "object" && !Array.isArray(cur) && drop.some(k => k in cur)) {
+      const rest = Object.fromEntries(Object.entries(cur).filter(([k]) => !(drop as readonly string[]).includes(k)));
+      patch.attrs = Object.keys(rest).length ? rest : null;
+    }
   }
   if (b.replacesDocumentId !== undefined) {
     if (b.replacesDocumentId === null || b.replacesDocumentId === "") patch.replacesDocumentId = null;

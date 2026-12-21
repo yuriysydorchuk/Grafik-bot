@@ -149,13 +149,21 @@ export async function runBankApiSyncCycle(): Promise<import("./bankApi").BankApi
 export function startScheduler() {
   stopScheduler();
 
-  // реєстр адрес PRG (#86): раз на місяць (джерело — лише з сервера; ~16 архівів по ~40 МБ), порожній — одразу після старту
+  // реєстр адрес PRG (#86): раз на місяць (джерело — лише з сервера; ~16 архівів по ~40 МБ); після старту —
+  // лише воєводства, яких ще жодного разу не завантажили (перший синк обірвався — решта дочитується з наступним стартом)
   if (process.env.ADDRESS_SYNC_ENABLED !== "0") {
-    const runAddr = async (onlyIfEmpty: boolean) => {
-      const { db, refAddrPlacesTable } = await import("@workspace/db");
-      if (onlyIfEmpty && (await db.select({ simc: refAddrPlacesTable.simc }).from(refAddrPlacesTable).limit(1)).length) return;
-      const { syncAddressRegistry } = await import("./addressRegistry");
-      const r = await syncAddressRegistry();
+    const runAddr = async (onlyMissing: boolean) => {
+      const { syncAddressRegistry, VOIVODESHIP_CODES } = await import("./addressRegistry");
+      let voivodeships: readonly string[] | undefined;
+      if (onlyMissing) {
+        const { db, refRegistryStateTable } = await import("@workspace/db");
+        const { like, isNotNull } = await import("drizzle-orm");
+        const done = new Set((await db.select({ key: refRegistryStateTable.key }).from(refRegistryStateTable)
+          .where(and(like(refRegistryStateTable.key, "prg:%"), isNotNull(refRegistryStateTable.refreshedAt)))).map(r => r.key.slice(4)));
+        voivodeships = VOIVODESHIP_CODES.filter(w => !done.has(w));
+        if (!voivodeships.length) return;
+      }
+      const r = await syncAddressRegistry({ voivodeships });
       logger.info(r, "🏠 PRG: реєстр адрес оновлено");
       // старі адреси анкет: точні збіги привʼязуються самі, решта — у «до розбору» (#86)
       if (r.ok.length) { const { autoLinkAddresses } = await import("./refReview"); logger.info({ linked: await autoLinkAddresses() }, "🏠 PRG: автопривʼязка адрес"); }
