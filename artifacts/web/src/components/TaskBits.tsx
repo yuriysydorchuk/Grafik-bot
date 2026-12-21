@@ -538,7 +538,7 @@ function ResolveBlock({ task, inv }: { task: TaskDetail; inv: () => void }) {
   const [bust, setBust] = useState(0);
   const v = (u: string) => (bust ? `${u}?v=${bust}` : u);
   const run = useMutation({
-    mutationFn: (v: { code: string; note?: string; date?: string }) => post<{ message: string; questionnaireDiff?: PassportDiff | null }>(`/tasks/${task.id}/action/${v.code}`, { note: v.note, date: v.date }),
+    mutationFn: (v: { code: string; note?: string; date?: string; factoryId?: number }) => post<{ message: string; questionnaireDiff?: PassportDiff | null }>(`/tasks/${task.id}/action/${v.code}`, { note: v.note, date: v.date, factoryId: v.factoryId }),
     onSuccess: (d) => {
       toast.success(d.message); inv(); qc.invalidateQueries({ queryKey: ["worker-docs"] }); qc.invalidateQueries({ queryKey: ["worker-legality"] }); setNoteFor(null); setNote("");
       qc.invalidateQueries({ queryKey: ["worker-questionnaire"] }); qc.invalidateQueries({ queryKey: ["worker-changes"] });
@@ -601,7 +601,7 @@ function ResolveBlock({ task, inv }: { task: TaskDetail; inv: () => void }) {
       {c.absences && c.absences.length > 0 && <div className="mb-2 text-xs text-slate-600">{tr("Пропуски без пояснення")}: <b>{c.absences.map(fmtD).join(", ")}</b></div>}
       {c.reasons && c.reasons.length > 0 && <ul className="mb-2 space-y-0.5 text-xs text-slate-600">{c.reasons.map((r, i) => <li key={i}>• {reasonText(tr, r as any)}</li>)}</ul>}
       {c.ua && <UaBlock taskId={task.id} ua={c.ua} run={code => run.mutate({ code })} busy={run.isPending} inv={inv} />}
-      {c.fireReview && <FireReviewBlock rows={c.fireReview.rows} done={c.fireReview.done} run={(code, date) => run.mutate({ code, date })} busy={run.isPending} />}
+      {c.fireReview && <FireReviewBlock rows={c.fireReview.rows} done={c.fireReview.done} run={(code, date, factoryId) => run.mutate({ code, date, factoryId })} busy={run.isPending} />}
 
       <div className="flex flex-wrap gap-1.5">
         {actions.filter(a => !/^ua_(send|card|submitted)\./.test(a.code)).map(a => a.kind === "link"
@@ -658,8 +658,8 @@ function TaskDescription({ text }: { text: string }) {
 // Задача «звільнення з обліку годин» (services/fireReview.ts): по кожній людині — останній слід
 // роботи й дата звільнення (підставляється останній робочий день, якщо слід точний; інакше
 // графіковий вводить сам). Рядок `check` — людина вже звільнена, перевіряється сама дата.
-const FR_OUTCOME: Record<FireReviewDone["outcome"], string> = { fired: "звільнено", factory_end: "знято з фабрики", keep: "працює далі", vacation: "відпустка", not_started: "ще не приступив", date: "дату виправлено", date_ok: "дата правильна", gone: "вирішено поза задачею" };
-function FireReviewBlock({ rows, done, run, busy }: { rows: FireReviewRow[]; done: FireReviewDone[]; run: (code: string, date?: string) => void; busy: boolean }) {
+const FR_OUTCOME: Record<FireReviewDone["outcome"], string> = { fired: "звільнено", factory_end: "знято з фабрики", transfer: "переведено", keep: "працює далі", vacation: "відпустка", not_started: "ще не приступив", date: "дату виправлено", date_ok: "дата правильна", gone: "вирішено поза задачею" };
+function FireReviewBlock({ rows, done, run, busy }: { rows: FireReviewRow[]; done: FireReviewDone[]; run: (code: string, date?: string, factoryId?: number) => void; busy: boolean }) {
   const tr = useT();
   const today = todayStr();
   // підказка дати: останній точний слід, якщо він і є найсвіжішим; місячний слід (рапорт / години без днів) дати не дає
@@ -712,6 +712,15 @@ function FireReviewBlock({ rows, done, run, busy }: { rows: FireReviewRow[]; don
                       <button disabled={busy} onClick={() => run(`fr_not_started.${r.id}`)} className={cn(b, "border-slate-200 bg-white text-slate-700 hover:bg-slate-50")}>{tr("Ще не приступив")}</button>
                     </>}
               </div>
+              {!r.check && (r.elsewhere ?? []).map(e => (
+                <div key={e.factoryId} className="flex flex-wrap items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] text-sky-900">
+                  <span>{tr("Працює на іншій фабриці")}: <b>{e.factoryName}</b> · {tr(e.source)} {e.exact ? fmtD(e.date) : monthOf(e.date)}{e.sameCompany ? ` · ${tr("та сама фірма")}` : ""}</span>
+                  {e.live
+                    ? <span className="text-sky-700">{tr("— «Звільнити» зніме людину лише з цієї фабрики")}</span>
+                    : <button disabled={busy || bad} onClick={() => { if (confirm(tr("Перевести {name} на {factory}? Остання зміна на старій фабриці — {date}.", { name: r.name, factory: e.factoryName, date: fmtD(d) }))) run(`fr_transfer.${r.id}`, d, e.factoryId); }}
+                        className={cn(b, "border-sky-600 bg-sky-600 font-semibold text-white hover:bg-sky-700")}>{tr("Перевести на {factory}", { factory: e.factoryName })}</button>}
+                </div>
+              ))}
               {!d && <div className="text-[11px] text-amber-700">{tr("Точної дати система не знає — зʼясуйте останній робочий день і впишіть його")}</div>}
               {early && <div className="text-[11px] text-amber-700">⚠ {tr("Дата раніша за останній слід ({date}) — дані після неї лишаться, сводна позначить їх як «не оформлений»", { date: fmtD(r.last!.lastExact!.date) })}</div>}
             </li>

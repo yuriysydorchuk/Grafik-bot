@@ -45,8 +45,10 @@ export interface TaskContext {
 // рядок людини в задачі «звільнення з обліку годин»: check — уже звільнений, перевіряється сама дата;
 // last — останній слід роботи (exact=false — лише з точністю до місяця, точну дату дає lastExact)
 export interface FireReviewPoint { date: string; source: string; exact: boolean }
-export interface FireReviewRow { id: number; name: string; factoryId: number | null; month: string | null; check?: boolean; active: boolean; firedDate: string | null; otherFactories: number; last: (FireReviewPoint & { lastExact: FireReviewPoint | null }) | null }
-export interface FireReviewDone { id: number; name: string; outcome: "fired" | "factory_end" | "keep" | "vacation" | "not_started" | "date" | "date_ok" | "gone"; date?: string | null }
+// elsewhere — слід роботи на ІНШИХ фабриках (людину могли перевести): live — фабрика вже в профілі; sameCompany — та сама фірма
+export interface FireReviewElsewhere extends FireReviewPoint { factoryId: number; factoryName: string; live: boolean; sameCompany: boolean }
+export interface FireReviewRow { id: number; name: string; factoryId: number | null; month: string | null; check?: boolean; active: boolean; firedDate: string | null; otherFactories: number; last: (FireReviewPoint & { lastExact: FireReviewPoint | null }) | null; elsewhere?: FireReviewElsewhere[] }
+export interface FireReviewDone { id: number; name: string; outcome: "fired" | "factory_end" | "transfer" | "keep" | "vacation" | "not_started" | "date" | "date_ok" | "gone"; date?: string | null }
 // рядок людини в груповій задачі powiadomienie
 export interface UaRow { attended?: boolean; id: number; name: string; factoryId: number | null; factoryName: string | null; companyId?: number | null; companyName?: string | null; start: string | null; dueAt: string; daysLeft: number; sentAt?: string | null; submittedAt?: string | null; fired?: boolean; missing: string[]; docId: number | null; docFileUrl: string | null; nationality: string | null; steps: { data: boolean; submitted: boolean; entered: boolean } }
 export interface UaCardField { key: string; label: string; value: string; required?: boolean; source?: string }

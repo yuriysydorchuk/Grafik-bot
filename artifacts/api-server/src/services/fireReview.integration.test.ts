@@ -236,3 +236,37 @@ test("перевірка дати вже звільненого: changeFireDate 
   const same = await changeFireDate(w!.id, "2026-09-08", owner.adminId);
   assert.ok(same.ok); if (same.ok) assert.equal(same.staleDocs.length, 2);
 });
+
+test("людина вже працює на іншій фабриці (профіль не оновили): «Звільнити» відмовляє, «Перевести» переводить без звільнення", opts, async () => {
+  const owner = await seedAdmin({ role: "owner", isMain: true, name: "Roman" });
+  const [co] = await db.insert(companiesTable).values({ name: "ES" }).returning();
+  const [almiz] = await db.insert(factoriesTable).values({ name: "ALMIZ", companyId: co!.id } as any).returning();
+  const [agro] = await db.insert(factoriesTable).values({ name: "AGRO TRADE", companyId: co!.id } as any).returning();
+  const [w] = await db.insert(workersTable).values({ fullName: "Oleh Pereviednyi", factoryId: almiz!.id, companyId: co!.id, isActive: true, employmentStartDate: "2026-08-01" } as any).returning();
+  const [wk] = await db.insert(scheduleWeeksTable).values({ weekStart: "2026-09-14", status: "approved" }).returning();
+  await db.insert(scheduleEntriesTable).values([
+    { weekId: wk!.id, workerId: w!.id, factoryId: almiz!.id, dayOfWeek: "mon", shift: "1", status: "present" },
+    { weekId: wk!.id, workerId: w!.id, factoryId: agro!.id, dayOfWeek: "thu", shift: "1", status: "present" },
+  ] as any);
+  const send = await request(app).post("/api/hours/fire-review").set("Cookie", owner.cookie).set(H).send({ month: "2026-10", items: [{ workerId: w!.id, factoryId: almiz!.id }] });
+  assert.equal(send.status, 200, send.text);
+  const taskId = send.body.tasks[0].taskId;
+  const t = (await request(app).get(`/api/tasks/${taskId}`).set("Cookie", owner.cookie)).body;
+  const row = t.resolution.context.fireReview.rows[0];
+  assert.equal(row.last.date, "2026-09-14", "слід на фабриці рядка — лише ALMIZ");
+  assert.equal(row.elsewhere.length, 1);
+  assert.deepEqual([row.elsewhere[0].factoryId, row.elsewhere[0].date, row.elsewhere[0].live, row.elsewhere[0].sameCompany], [agro!.id, "2026-09-17", false, true]);
+  const act = (code: string, body: object = {}) => request(app).post(`/api/tasks/${taskId}/action/${code}`).set("Cookie", owner.cookie).set(H).send(body);
+  const fire = await act(`fr_fire.${w!.id}`, { date: "2026-09-14" });
+  assert.equal(fire.status, 400); assert.match(fire.body.error, /AGRO TRADE/);
+  assert.equal((await db.select().from(workersTable).where(eq(workersTable.id, w!.id)))[0]!.isActive, true, "не звільнено");
+  const tr = await act(`fr_transfer.${w!.id}`, { date: "2026-09-14", factoryId: agro!.id });
+  assert.equal(tr.status, 200, tr.text);
+  const [after] = await db.select().from(workersTable).where(eq(workersTable.id, w!.id));
+  assert.equal(after!.isActive, true); assert.equal(after!.factoryId, agro!.id, "основна — нова фабрика");
+  const j = await db.select().from(workerChangesTable).where(and(eq(workerChangesTable.workerId, w!.id), eq(workerChangesTable.field, "transfer")));
+  assert.equal(j.length, 1); assert.equal(j[0]!.effectiveDate, "2026-09-15");
+  assert.equal((await db.select().from(hoursMonthExclusionsTable).where(eq(hoursMonthExclusionsTable.workerId, w!.id))).length, 0, "повернуто в облік");
+  const [task] = await db.select().from(tasksTable).where(eq(tasksTable.id, taskId));
+  assert.equal((task!.autoParams as any).done[0].outcome, "transfer");
+});

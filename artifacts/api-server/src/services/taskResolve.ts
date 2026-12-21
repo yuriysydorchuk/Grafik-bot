@@ -437,7 +437,7 @@ async function syncAutoChecklist(task: Task, satisfied: Set<string>): Promise<bo
 }
 
 // Виконання дії. code може нести параметр: `verify_doc.123` (id документа). Повертає текст для тосту/бота.
-export async function runTaskAction(task: Task, rawCode: string, actor: { adminId: number; name?: string | null }, body: { note?: string; date?: string } = {}): Promise<string> {
+export async function runTaskAction(task: Task, rawCode: string, actor: { adminId: number; name?: string | null }, body: { note?: string; date?: string; factoryId?: unknown } = {}): Promise<string> {
   const { code, param } = parseActionCode(rawCode);
   const { context } = await buildTaskResolution(task);
   const w = context.worker;
@@ -526,11 +526,12 @@ export async function runTaskAction(task: Task, rawCode: string, actor: { adminI
       break;
     }
     // звільнення з обліку годин (services/fireReview.ts): fr_<дія>.<workerId>, дата — у тілі
-    case "fr_fire": case "fr_keep": case "fr_vacation": case "fr_not_started": case "fr_date": case "fr_date_ok": {
+    case "fr_fire": case "fr_transfer": case "fr_keep": case "fr_vacation": case "fr_not_started": case "fr_date": case "fr_date_ok": {
       if (!param) throw new Error("Немає працівника");
       if (context.rule !== "fire_review") throw new Error("Дія не для цієї задачі");
       const fr = await import("./fireReview");
       message = code === "fr_fire" ? await fr.frFire(task, param, body.date, actor)
+        : code === "fr_transfer" ? await fr.frTransfer(task, param, body.date, body.factoryId, actor)
         : code === "fr_date" ? await fr.frDate(task, param, body.date, actor)
         : code === "fr_date_ok" ? await fr.frDateOk(task, param, actor)
         : await fr.frKeep(task, param, code === "fr_keep" ? "keep" : code === "fr_vacation" ? "vacation" : "not_started", actor);

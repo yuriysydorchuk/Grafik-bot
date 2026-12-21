@@ -21,7 +21,7 @@ import { addDaysStr } from "../lib/dates";
 import { createTask, logTaskEvent, resolveAssignee, adminName, warsawToday, fmtDate, mdEsc, taskPanelUrl, OPEN_STATUSES } from "./tasks";
 import { normalizeChecklist } from "./taskUtils";
 import { notifyAdminById } from "../bot/notify";
-import { loadLastActivity, type LastActivity } from "./lastActivity";
+import { loadLastActivity, loadActivityByFactory, type LastActivity, type ActivityPoint } from "./lastActivity";
 import { logger } from "../lib/logger";
 
 export const FR_RULE = "fire_review";
@@ -33,9 +33,13 @@ const FR_LOCK_NS = 7405; // простір advisory-локів задач цьо
 // month — місяць обліку, з якого людину передано; months — ще місяці, якщо її передали повторно до рішення
 export interface FrWorker { id: number; name: string; factoryId: number | null; month: string | null; months?: string[]; check?: boolean; addedAt: string }
 const monthsOf = (w: FrWorker): string[] => [...new Set([w.month, ...(w.months ?? [])].filter((m): m is string => !!m))];
-export interface FrDone { id: number; name: string; outcome: "fired" | "factory_end" | "keep" | "vacation" | "not_started" | "date" | "date_ok" | "gone"; date?: string | null; by?: number | null }
+export interface FrDone { id: number; name: string; outcome: "fired" | "factory_end" | "transfer" | "keep" | "vacation" | "not_started" | "date" | "date_ok" | "gone"; date?: string | null; by?: number | null }
 export type FrParams = { grouped: true; workers: FrWorker[]; done: FrDone[]; count: number; workerNames: string[]; workerIds: number[] };
-export interface FrContextRow extends FrWorker { active: boolean; firedDate: string | null; last: LastActivity | null; otherFactories: number }
+// elsewhere — слід роботи на ІНШИХ фабриках після останнього сліду на фабриці рядка (або за останні 45 днів):
+// людину могли перевести, а не звільняти. live — фабрика вже є в профілі (тоді «Звільнити» зніме лише цю);
+// інакше пропонуємо «Перевести» (sameCompany — та сама фірма, ZWUA не потрібна).
+export interface FrElsewhere extends ActivityPoint { factoryId: number; factoryName: string; live: boolean; sameCompany: boolean }
+export interface FrContextRow extends FrWorker { active: boolean; firedDate: string | null; last: LastActivity | null; otherFactories: number; elsewhere: FrElsewhere[] }
 
 const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const paramsOf = (t: Task): FrParams => {
@@ -263,16 +267,48 @@ export async function frContext(task: Task): Promise<{ rows: FrContextRow[]; don
     const w = ws.get(r.id)!;
     othersOf.set(r.id, r.check ? 0 : (await liveFactoriesOf({ id: w.id, factoryId: w.factoryId }, today)).filter(f => f.factoryId !== r.factoryId).length);
   }
-  // людина на кількох фабриках: слід лише з фабрики рядка (явки на іншій не кажуть, коли вона пішла з цієї)
-  const onlyFactory = new Map(keep.filter(r => r.factoryId != null && (othersOf.get(r.id) ?? 0) > 0).map(r => [r.id, r.factoryId!]));
+  // слід лише з фабрики рядка: явки на іншій не кажуть, коли людина пішла з цієї (21.12.2026 — і для людини з однією
+  // фабрикою в профілі: її могли перевести без зміни профілю, тоді чужі явки підказували б хибну дату звільнення;
+  // вони показуються окремо — elsewhere). Уже звільнений (check) — слід загальний.
+  const onlyFactory = new Map(keep.filter(r => r.factoryId != null && !r.check).map(r => [r.id, r.factoryId!]));
   const last = await loadLastActivity(keep.map(w => w.id), onlyFactory);
+  const elsewhere = await elsewhereOf(keep.filter(r => !r.check), last);
   const rows: FrContextRow[] = [];
   for (const r of keep) {
     const w = ws.get(r.id)!;
     const others = othersOf.get(r.id) ?? 0;
-    rows.push({ ...r, active: w.isActive, firedDate: fired.get(r.id) ?? (w.firedAt ? w.firedAt.toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" }) : null), last: last.get(r.id) ?? null, otherFactories: others });
+    rows.push({ ...r, active: w.isActive, firedDate: fired.get(r.id) ?? (w.firedAt ? w.firedAt.toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" }) : null), last: last.get(r.id) ?? null, otherFactories: others, elsewhere: elsewhere.get(r.id) ?? [] });
   }
   return { rows, done: [...p.done, ...gone] };
+}
+
+const ELSEWHERE_DAYS = 45;
+async function elsewhereOf(rows: FrWorker[], last: Map<number, LastActivity>, ownDateOverride?: Map<number, string>): Promise<Map<number, FrElsewhere[]>> {
+  const out = new Map<number, FrElsewhere[]>();
+  if (!rows.length) return out;
+  const byFactory = await loadActivityByFactory(rows.map(r => r.id));
+  const fids = new Set<number>();
+  for (const m of byFactory.values()) for (const f of m.keys()) fids.add(f);
+  for (const r of rows) if (r.factoryId != null) fids.add(r.factoryId);
+  const facs = new Map(fids.size ? (await db.select({ id: factoriesTable.id, name: factoriesTable.name, companyId: factoriesTable.companyId }).from(factoriesTable).where(inArray(factoriesTable.id, [...fids]))).map(f => [f.id, f]) : []);
+  const { liveFactoriesOf } = await import("./workerFire");
+  const today = warsawToday(), floor = addDaysStr(today, -ELSEWHERE_DAYS);
+  const ws = new Map((await db.select({ id: workersTable.id, factoryId: workersTable.factoryId }).from(workersTable).where(inArray(workersTable.id, rows.map(r => r.id)))).map(w => [w.id, w]));
+  for (const r of rows) {
+    const own = ownDateOverride?.get(r.id) ?? (r.factoryId != null ? byFactory.get(r.id)?.get(r.factoryId)?.date : last.get(r.id)?.date) ?? null;
+    const w = ws.get(r.id);
+    const live = w ? new Set((await liveFactoriesOf(w, today)).map(f => f.factoryId)) : new Set<number>();
+    const myCompany = r.factoryId != null ? facs.get(r.factoryId)?.companyId ?? null : null;
+    const list: FrElsewhere[] = [];
+    for (const [fid, p] of byFactory.get(r.id) ?? []) {
+      if (fid === r.factoryId) continue;
+      if (!(own ? p.date > own : false) && p.date < floor) continue;
+      const f = facs.get(fid);
+      list.push({ ...p, factoryId: fid, factoryName: f?.name ?? `#${fid}`, live: live.has(fid), sameCompany: myCompany != null && f?.companyId === myCompany });
+    }
+    if (list.length) out.set(r.id, list.sort((a, b) => b.date.localeCompare(a.date)));
+  }
+  return out;
 }
 
 async function resolveRow(task: Task, workerId: number, actorAdminId: number, done: Omit<FrDone, "id" | "name" | "by">): Promise<void> {
@@ -318,6 +354,13 @@ export async function frFire(task: Task, workerId: number, dateRaw: unknown, act
   if (!w) throw new Error("Працівника не знайдено");
   if (!w.isActive) { await resolveRow(task, workerId, actor.adminId, { outcome: "gone" }); return `${row.name}: уже звільнено раніше — прибрано зі списку`; }
   const live = await liveFactoriesOf(w, date);
+  // після цієї дати людина працювала на фабриці, якої немає в профілі, — схоже на переведення, не на звільнення
+  // (етап 0 21.12.2026: ALMIZ → AGRO TRADE звільняли повністю, документи й ZWUA йшли даремно)
+  const after = ((await elsewhereOf([row], new Map(), new Map([[row.id, date]]))).get(row.id) ?? []).filter(e => !e.live && e.date > date);
+  if (after.length) {
+    const e = after[0]!;
+    throw new Error(`Після ${fmtDate(date)} ${row.name} працює на ${e.factoryName} (${e.source} ${fmtDate(e.date)}). Якщо людину перевели — натисніть «Перевести на ${e.factoryName}»; якщо там помилковий запис — спершу виправте облік`);
+  }
   let whole = true;
   if (row.factoryId != null && live.some(f => f.factoryId === row.factoryId)) {
     const r = await endWorkerAtFactory({ workerId, factoryId: row.factoryId, date, adminId: actor.adminId, source: "hours" });
@@ -336,6 +379,27 @@ export async function frFire(task: Task, workerId: number, dateRaw: unknown, act
   }
   await resolveRow(task, workerId, actor.adminId, { outcome: whole ? "fired" : "factory_end", date });
   return whole ? `${row.name}: звільнено з ${fmtDate(date)}` : `${row.name}: знято з фабрики з ${fmtDate(date)} — на інших фабриках працює далі`;
+}
+
+// «Перевести на …» (21.12.2026): людину без годин на фабриці рядка знайшли на іншій фабриці — замість звільнення
+// переведення (services/workerTransfer.ts): стара закінчується останнім робочим днем, нова стає основною,
+// ZWUA лише при зміні фірми; нову умову генерують з профілю.
+export async function frTransfer(task: Task, workerId: number, dateRaw: unknown, toFactoryRaw: unknown, actor: { adminId: number }): Promise<string> {
+  const row = rowOf(task, workerId);
+  if (row.check) throw new Error("Людину вже звільнено — тут можна лише виправити дату");
+  if (row.factoryId == null) throw new Error("У рядку немає фабрики — переведіть людину з профілю");
+  const date = checkDate(dateRaw);
+  const to = Number(toFactoryRaw);
+  if (!Number.isInteger(to) || to <= 0) throw new Error("Виберіть фабрику, на яку перевели");
+  const { transferWorker } = await import("./workerTransfer");
+  const r = await transferWorker({ workerId, fromFactoryId: row.factoryId, toFactoryId: to, companyId: null, date: addDaysStr(date, 1), adminId: actor.adminId });
+  if (!r.ok) throw new Error(r.error);
+  if (monthsOf(row).length) {
+    await db.delete(hoursMonthExclusionsTable).where(and(eq(hoursMonthExclusionsTable.workerId, workerId), inArray(hoursMonthExclusionsTable.month, monthsOf(row)), eq(hoursMonthExclusionsTable.reason, FIRE_PENDING)));
+  }
+  await resolveRow(task, workerId, actor.adminId, { outcome: "transfer", date });
+  const [f] = await db.select({ name: factoriesTable.name }).from(factoriesTable).where(eq(factoriesTable.id, to));
+  return `${row.name}: переведено на ${f?.name ?? `#${to}`} (остання зміна на старій — ${fmtDate(date)}). Нову умову згенеруйте в профілі`;
 }
 
 // «Працює далі» / «Відпустка» / «Ще не приступив»: нікого не звільняємо; позначка місяця — за вибором.

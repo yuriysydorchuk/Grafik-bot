@@ -50,3 +50,34 @@ export async function loadLastActivity(workerIds: number[], onlyFactory?: Map<nu
   for (const r of reps) if (!skip(r.workerId, r.factoryId)) bump(r.workerId, { date: monthLastDay(r.month), source: "рапорт", exact: false });
   return out;
 }
+
+// Слід роботи ПО ФАБРИКАХ (21.12.2026): «перевірити й звільнити» з обліку годин бачило лише фабрику рядка, тож
+// людину, яка вже працює на іншій фабриці (її перевели, а профіль не оновили), звільняли повністю. Повертає
+// останній слід на кожній фабриці, де він є (явка / день у файлі фабрики / рапорт з фабрикою).
+export async function loadActivityByFactory(workerIds: number[]): Promise<Map<number, Map<number, ActivityPoint>>> {
+  const out = new Map<number, Map<number, ActivityPoint>>();
+  const ids = [...new Set(workerIds.filter(Boolean))];
+  if (!ids.length) return out;
+  const bump = (workerId: number, factoryId: number | null, p: ActivityPoint) => {
+    if (factoryId == null) return;
+    let m = out.get(workerId); if (!m) { m = new Map(); out.set(workerId, m); }
+    const cur = m.get(factoryId);
+    if (!cur || p.date > cur.date || (p.date === cur.date && p.exact && !cur.exact)) m.set(factoryId, p);
+  };
+  const ents = await db.select({ workerId: scheduleEntriesTable.workerId, factoryId: scheduleEntriesTable.factoryId, day: scheduleEntriesTable.dayOfWeek, weekStart: scheduleWeeksTable.weekStart })
+    .from(scheduleEntriesTable)
+    .leftJoin(scheduleWeeksTable, eq(scheduleEntriesTable.weekId, scheduleWeeksTable.id))
+    .where(and(accountingWeekSql, eq(scheduleEntriesTable.status, "present"), inArray(scheduleEntriesTable.workerId, ids)));
+  for (const e of ents) if (e.workerId) bump(e.workerId, e.factoryId, { date: entryDateStr(String(e.weekStart), e.day), source: "явка", exact: true });
+  const fh = await db.select({ workerId: factoryHoursTable.workerId, factoryId: factoryHoursTable.factoryId, month: factoryHoursTable.month, hours: factoryHoursTable.hours, days: factoryHoursTable.days })
+    .from(factoryHoursTable).where(inArray(factoryHoursTable.workerId, ids));
+  for (const r of fh) {
+    if (!r.hours || r.hours <= 0) continue;
+    const last = (r.days && typeof r.days === "object" ? Object.keys(r.days).sort() : []).at(-1);
+    bump(r.workerId, r.factoryId, last ? { date: last, source: "години фабрики", exact: true } : { date: monthLastDay(r.month), source: "години фабрики", exact: false });
+  }
+  const reps = await db.select({ workerId: monthlyReportsTable.workerId, factoryId: monthlyReportsTable.factoryId, month: monthlyReportsTable.month })
+    .from(monthlyReportsTable).where(inArray(monthlyReportsTable.workerId, ids));
+  for (const r of reps) bump(r.workerId, r.factoryId, { date: monthLastDay(r.month), source: "рапорт", exact: false });
+  return out;
+}

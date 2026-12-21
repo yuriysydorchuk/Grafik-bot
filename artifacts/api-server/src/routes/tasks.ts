@@ -9,7 +9,7 @@ import {
 import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { authRequired, requirePage, type AuthedRequest } from "../lib/auth";
 import { hasCap } from "../lib/roles";
-import { scopeTaskSql } from "../lib/scope";
+import { scopeTaskSql, factoryInScope } from "../lib/scope";
 import {
   createTask, loadTask, loadAssignees, isParticipant, setTaskStatus, respondAssignee, snoozeTask, planTask, addComment, myCounters, controlStats,
   normalizeChecklist, warsawToday, dateStr, OPEN_STATUSES, TASK_KINDS, TASK_PRIORITIES, TASK_STATUSES, loadTaskSettings, DEFAULT_TASK_SETTINGS,
@@ -240,8 +240,10 @@ router.post("/tasks/:id/action/:code", TP, async (req: AuthedRequest, res) => {
   const t = await loadTask(Number(req.params.id));
   if (!t) return fail(res, 404, "Задачу не знайдено");
   if (!canManage(req) && !(await isParticipant(t, me(req))) && t.creatorAdminId !== me(req)) return fail(res, 403, "Не ваша задача");
+  // «Перевести на …» з задачі звільнення: скоуп-адмін переводить лише на фабрику свого доступу
+  if (String(req.params.code).startsWith("fr_transfer.") && req.admin?.scope && !factoryInScope(req.admin.scope, Number(req.body?.factoryId))) return fail(res, 403, "Фабрика поза вашим доступом");
   try {
-    const message = await runTaskAction(t, String(req.params.code), { adminId: me(req), name: req.admin!.name }, { note: req.body?.note, date: req.body?.date });
+    const message = await runTaskAction(t, String(req.params.code), { adminId: me(req), name: req.admin!.name }, { note: req.body?.note, date: req.body?.date, factoryId: req.body?.factoryId });
     // підтверджено паспорт → розбіжності з анкетою для модалки «оновити анкету?» (дія passport_to_anketa)
     let questionnaireDiff = null;
     const { code, param } = parseActionCode(String(req.params.code));
