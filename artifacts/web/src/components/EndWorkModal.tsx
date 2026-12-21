@@ -137,8 +137,10 @@ export function EndWorkModal({ worker, contractId, onClose }: {
     return (
       <Modal open onClose={onClose} title={t("Закінчити роботу — {name}", { name: worker.fullName })} size="lg">
         <div className="space-y-3 text-sm">
-          <p className="font-medium text-slate-700">
-            {result.whole
+          <p className={`font-medium ${result.errors.length && !result.firedNow ? "text-rose-700" : "text-slate-700"}`}>
+            {result.errors.length && !result.firedNow
+              ? t("Не все зроблено: людину не звільнено й нічого не заплановано далі за місцем помилки. Виправте причину й повторіть — уже поставлені виповідзення видно в рядках умов.")
+              : result.whole
               ? (result.firedNow ? t("Працівника звільнено {date}.", { date: fmt(doneDate) }) : t("Звільнення заплановано на {date}: у цей день система закриє все сама.", { date: fmt(doneDate) }))
               : result.planned ? t("Заплановано на {date}.", { date: fmt(doneDate) }) : t("Зроблено.")}
           </p>

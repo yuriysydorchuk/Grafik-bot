@@ -195,7 +195,9 @@ export async function startFactoryEndFlow(worker: Worker, factoryId: number, end
       if (opts.continuesCompanyId != null && companyId === opts.continuesCompanyId) continue;
       const remaining = await db.select({ id: contractsTable.id })
         .from(contractsTable).leftJoin(factoriesTable, eq(contractsTable.factoryId, factoriesTable.id))
-        .where(and(eq(contractsTable.workerId, worker.id), eq(contractsTable.status, "signed"), ne(contractsTable.factoryId, factoryId),
+        // та сама фабрика теж рахується (21.12.2026): закрили одну з двох умов фабрики, а друга тієї ж фірми живе —
+        // ZWUA не потрібна. Коли закінчується вся фабрика, її умови вже закриті датою виходу й сюди не потрапляють
+        .where(and(eq(contractsTable.workerId, worker.id), eq(contractsTable.status, "signed"),
           sql`coalesce(${contractsTable.companyId}, ${factoriesTable.companyId}) = ${companyId}`, or(isNull(contractsTable.dateTo), gt(contractsTable.dateTo, endDate)),
           or(isNull(contractsTable.dateFrom), lte(contractsTable.dateFrom, endDate)))); // умова, що почнеться пізніше, зараз не «чинна» — ZWUA потрібна
       const events = await eventContractIds(remaining.map(r => r.id));

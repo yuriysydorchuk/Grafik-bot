@@ -239,7 +239,7 @@ function failedDescription(reason: string, warn: string | null): string {
 async function markDocFailed(taskId: number, reason: string, warn: string | null) {
   await db.update(tasksTable).set({
     description: failedDescription(reason, warn),
-    autoParams: sql`${tasksTable.autoParams} || ${JSON.stringify({ genError: reason })}::jsonb`, updatedAt: new Date(),
+    autoParams: sql`(${tasksTable.autoParams} - 'genRetryAt') || ${JSON.stringify({ genError: reason })}::jsonb`, updatedAt: new Date(),
   }).where(eq(tasksTable.id, taskId));
 }
 
@@ -259,15 +259,18 @@ export async function retryEventDoc(task: typeof tasksTable.$inferSelect, actorA
   const tpl = await pickEventTemplate(kind, c.factoryId, c.companyId ?? null);
   if (!tpl) throw new Error("Немає активного шаблону цього документа в бібліотеці");
   const warn = await internalNameWarning(tpl, c.factoryId).catch(() => null);
-  // захоплення задачі одним UPDATE: два одночасні «Створити ще раз» не роблять двох документів (ревʼю codex)
-  const [claimed] = await db.update(tasksTable).set({ autoParams: sql`${tasksTable.autoParams} - 'genError'`, updatedAt: new Date() })
-    .where(and(eq(tasksTable.id, task.id), isNull(tasksTable.contractId), sql`${tasksTable.autoParams} ? 'genError'`)).returning({ id: tasksTable.id });
+  // захоплення задачі одним UPDATE: два одночасні «Створити ще раз» не роблять двох документів (ревʼю codex).
+  // genError лишається до успіху, а захоплення має строк 10 хв: процес, що впав посеред генерації, не лишає
+  // задачу назавжди «уже створюється» (і нічний синк її тримає, бо genError на місці)
+  const [claimed] = await db.update(tasksTable).set({ autoParams: sql`${tasksTable.autoParams} || jsonb_build_object('genRetryAt', now()::timestamp::text)`, updatedAt: new Date() })
+    .where(and(eq(tasksTable.id, task.id), isNull(tasksTable.contractId), sql`${tasksTable.autoParams} ? 'genError'`,
+      sql`(not (${tasksTable.autoParams} ? 'genRetryAt') or (${tasksTable.autoParams}->>'genRetryAt')::timestamp < now()::timestamp - interval '10 minutes')`)).returning({ id: tasksTable.id });
   if (!claimed) throw new Error("Документ уже створюється або створений — оновіть задачу");
   try {
     const { docId, stamped } = await generateEventDoc({ kind, contract: c, worker, dateTo, stamp: kind !== WYPOW_KIND, actorAdminId, tpl });
     await db.update(tasksTable).set({
       contractId: docId, description: warn,
-      autoParams: sql`(${tasksTable.autoParams} - 'genError') || ${JSON.stringify({ contractId: docId, stamped, dateTo })}::jsonb`, updatedAt: new Date(),
+      autoParams: sql`(${tasksTable.autoParams} - 'genError' - 'genRetryAt') || ${JSON.stringify({ contractId: docId, stamped, dateTo })}::jsonb`, updatedAt: new Date(),
     }).where(eq(tasksTable.id, task.id));
     if (kind !== ZASW_KIND) await db.update(contractsTable).set({ terminationDocId: docId }).where(and(eq(contractsTable.id, c.id), isNull(contractsTable.terminationDocId)));
     return docId;

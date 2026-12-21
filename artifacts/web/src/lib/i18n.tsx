@@ -255,6 +255,7 @@ const EN: Record<string, string> = {
   "Звільнити {name}?": "Dismiss {name}?",
   "Працівник стане неактивним і не потраплятиме в графік.": "The worker becomes inactive and won't appear in the schedule.",
   "Звільнити": "Dismiss",
+  "Не все зроблено: людину не звільнено й нічого не заплановано далі за місцем помилки. Виправте причину й повторіть — уже поставлені виповідзення видно в рядках умов.": "Not everything was done: the worker was not dismissed and nothing past the point of failure was scheduled. Fix the cause and retry — notices already set are shown on the contract rows.",
   "Легалізація й документи": "Legalization & documents",
   "Загальні": "General",
   "Документів цієї фірми ще немає": "No documents for this company yet",

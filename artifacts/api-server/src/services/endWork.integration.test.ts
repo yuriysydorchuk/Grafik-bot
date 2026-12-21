@@ -166,6 +166,9 @@ test("умова, що й так закінчується в день звіль
   assert.deepEqual(docs.map(t => [(t.autoParams as any).forContractId, (t.autoParams as any).docKind]), [[s.ca.id, "zaswiadczenie"]], "лише zaświadczenie на цю умову");
   const [w] = await db.select().from(workersTable).where(eq(workersTable.id, s.w.id));
   assert.equal(w!.isActive, true); assert.equal(w!.factoryId, s.a.id, "фабрика лишається основною");
+  const [ca] = await db.select().from(contractsTable).where(eq(contractsTable.id, s.ca.id));
+  assert.equal((ca!.data as any)._endedAtFactory, today, "маркер кінця — нічне «кінець умови» не питає вдруге");
+  assert.equal((await db.select().from(tasksTable)).filter(t => t.source === "auto:termination_zus").length, 0, "з ES людина працює далі за другою умовою — ZWUA не потрібна");
 });
 
 test("«не приступив»: умова, що ще не почалась, не заважає звільнити з усіх — її анульовано", opts, async () => {

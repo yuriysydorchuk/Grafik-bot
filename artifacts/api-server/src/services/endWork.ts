@@ -14,7 +14,7 @@
 // Далі все йде звичними ланцюжками (fireWorker / endWorkerAtFactory → terminationFlow), тож ZWUA,
 // zaświadczenie й анулювання дозволів ті самі, що й раніше.
 import { db, contractsTable, factoriesTable, companiesTable, workersTable, workerChangesTable } from "@workspace/db";
-import { and, eq, gte, isNotNull, isNull, notInArray, or } from "drizzle-orm";
+import { and, eq, gte, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { dateStr, warsawToday } from "./tasks";
 import { eventContractIds, pickEventTemplate, ZASW_KIND, WYPOW_KIND, WYPOW_FIRMA_KIND } from "./contractEndDocs";
 import { markContractTermination, closeContractByTermination, afterContractOnlyClose, type TerminationBy } from "./contractTermination";
@@ -273,6 +273,10 @@ export async function executeEndWork(workerId: number, plan: EndWorkPlan, adminI
           // умова й так закінчується в цей день (ревʼю codex 21.12.2026): без виповідзення, але документи
           // звільнення (zaświadczenie) — інакше вибір «закінчити» не давав нічого, а нічна задача «кінець умови»
           // не ставиться, бо на фабриці лишається інша умова
+          // маркер «робота за умовою закінчилась» (як ставить closeContractByTermination): за ним ланцюжок бере
+          // фірму умови для ZWUA / анулювання дозволу, а нічне «кінець умови» не питає вдруге (ревʼю agy)
+          await db.update(contractsTable).set({ data: sql`coalesce(${contractsTable.data}, '{}'::jsonb) || ${JSON.stringify({ _endedAtFactory: date })}::jsonb`, updatedAt: new Date() })
+            .where(eq(contractsTable.id, c.id));
           await afterContractOnlyClose(workerId, c.factoryId, date, adminId, c.id, false);
         }
       }

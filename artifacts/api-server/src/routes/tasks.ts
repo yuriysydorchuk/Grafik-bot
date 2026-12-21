@@ -240,10 +240,11 @@ router.post("/tasks/:id/action/:code", TP, async (req: AuthedRequest, res) => {
   const t = await loadTask(Number(req.params.id));
   if (!t) return fail(res, 404, "Задачу не знайдено");
   if (!canManage(req) && !(await isParticipant(t, me(req))) && t.creatorAdminId !== me(req)) return fail(res, 403, "Не ваша задача");
-  // «Перевести на …» з задачі звільнення: скоуп-адмін переводить лише на фабрику свого доступу
-  // (і знімає лише з фабрики свого доступу — задача fire_review одна на фабрику, ревʼю codex 21.12.2026)
-  if (String(req.params.code).startsWith("fr_transfer.") && req.admin?.scope
-    && (!factoryInScope(req.admin.scope, Number(req.body?.factoryId)) || (t.factoryId != null && !factoryInScope(req.admin.scope, t.factoryId)))) return fail(res, 403, "Фабрика поза вашим доступом");
+  // дії задачі звільнення (fire_review, одна на фабрику): скоуп-адмін діє лише в задачі фабрики свого доступу,
+  // а «Перевести на …» — лише на фабрику свого доступу (ревʼю codex/agy 21.12.2026)
+  const code0 = String(req.params.code);
+  if (code0.startsWith("fr_") && req.admin?.scope && t.factoryId != null && !factoryInScope(req.admin.scope, t.factoryId)) return fail(res, 403, "Фабрика поза вашим доступом");
+  if (code0.startsWith("fr_transfer.") && req.admin?.scope && !factoryInScope(req.admin.scope, Number(req.body?.factoryId))) return fail(res, 403, "Фабрика поза вашим доступом");
   try {
     const message = await runTaskAction(t, String(req.params.code), { adminId: me(req), name: req.admin!.name }, { note: req.body?.note, date: req.body?.date, factoryId: req.body?.factoryId });
     // підтверджено паспорт → розбіжності з анкетою для модалки «оновити анкету?» (дія passport_to_anketa)
