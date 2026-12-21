@@ -223,9 +223,54 @@ export async function issueEventDocId(opts: {
     if (assignee) await notifyAdminById(assignee, "tasks", `📄 *${mdEsc(tpl.title)}* — ${mdEsc(worker.fullName)}: документ готовий, надішли на підпис (задача)`, { parse_mode: "Markdown" }).catch(() => {});
     return doc.id;
   } catch (e: any) {
-    await db.delete(tasksTable).where(eq(tasksTable.id, task.id)).catch(() => {});
-    logger.warn({ err: e?.message, kind: opts.kind, contractId: c.id, workerId: worker.id }, "event document generation failed");
+    // документ не вдався — задачу НЕ прибираємо (21.12.2026: раніше лишався лише рядок у лозі, і людина
+    // виходила без документів мовчки): виконавець бачить причину й кнопку «Створити документ ще раз»
+    const reason = String(e?.message ?? e ?? "невідома помилка").slice(0, 300);
+    logger.warn({ err: reason, kind: opts.kind, contractId: c.id, workerId: worker.id }, "event document generation failed");
+    await markDocFailed(task.id, reason, warn).catch(() => {});
+    if (assignee) await notifyAdminById(assignee, "tasks", `⚠ *${mdEsc(tpl.title)}* — ${mdEsc(worker.fullName)}: документ не створився (${mdEsc(reason)}). Задача з кнопкою «Створити ще раз»`, { parse_mode: "Markdown" }).catch(() => {});
     return null;
+  }
+}
+
+function failedDescription(reason: string, warn: string | null): string {
+  return [`⚠ Документ не створився: ${reason}`, "Виправте причину (шаблон, дані умови) і натисніть «Створити документ ще раз».", warn].filter(Boolean).join("\n");
+}
+async function markDocFailed(taskId: number, reason: string, warn: string | null) {
+  await db.update(tasksTable).set({
+    description: failedDescription(reason, warn),
+    autoParams: sql`${tasksTable.autoParams} || ${JSON.stringify({ genError: reason })}::jsonb`, updatedAt: new Date(),
+  }).where(eq(tasksTable.id, taskId));
+}
+
+/** Дія задачі termination_doc «Створити документ ще раз» — після збою генерації (autoParams.genError). */
+export async function retryEventDoc(task: typeof tasksTable.$inferSelect, actorAdminId: number | null): Promise<number> {
+  const p = (task.autoParams ?? {}) as { genError?: string; forContractId?: number; docKind?: string; dateTo?: string };
+  if (task.contractId != null || !p.genError) throw new Error("Документ уже створено");
+  const kind = String(p.docKind ?? "");
+  if (kind !== ZASW_KIND && kind !== WYPOW_KIND && kind !== WYPOW_FIRMA_KIND) throw new Error("Невідомий вид документа");
+  const [c] = p.forContractId ? await db.select().from(contractsTable).where(eq(contractsTable.id, Number(p.forContractId))) : [];
+  if (!c) throw new Error("Умову не знайдено");
+  const [worker] = await db.select({ id: workersTable.id, fullName: workersTable.fullName }).from(workersTable).where(eq(workersTable.id, c.workerId));
+  if (!worker) throw new Error("Працівника не знайдено");
+  // zaświadczenie — на кінець умови, яким він є ЗАРАЗ (дату звільнення могли виправити); wypowiedzenie — на дату задачі
+  const dateTo = kind === ZASW_KIND ? dateStr(c.dateTo) : (p.dateTo ?? null);
+  if (!dateTo) throw new Error("Немає дати документа");
+  const tpl = await pickEventTemplate(kind, c.factoryId, c.companyId ?? null);
+  if (!tpl) throw new Error("Немає активного шаблону цього документа в бібліотеці");
+  const warn = await internalNameWarning(tpl, c.factoryId).catch(() => null);
+  try {
+    const { docId, stamped } = await generateEventDoc({ kind, contract: c, worker, dateTo, stamp: kind !== WYPOW_KIND, actorAdminId, tpl });
+    await db.update(tasksTable).set({
+      contractId: docId, description: warn,
+      autoParams: sql`(${tasksTable.autoParams} - 'genError') || ${JSON.stringify({ contractId: docId, stamped, dateTo })}::jsonb`, updatedAt: new Date(),
+    }).where(eq(tasksTable.id, task.id));
+    if (kind !== ZASW_KIND) await db.update(contractsTable).set({ terminationDocId: docId }).where(and(eq(contractsTable.id, c.id), isNull(contractsTable.terminationDocId)));
+    return docId;
+  } catch (e: any) {
+    const reason = String(e?.message ?? e ?? "невідома помилка").slice(0, 300);
+    await markDocFailed(task.id, reason, warn).catch(() => {});
+    throw new Error(`Документ знову не створився: ${reason}`);
   }
 }
 

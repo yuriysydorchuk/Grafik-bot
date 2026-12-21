@@ -156,3 +156,40 @@ test("повторне звільнення: закриті задачі пер�
   assert.ok(reopened && reopened.sourceKey === `zwua:${w.id}` && (reopened.autoParams as any).fireDate === today, JSON.stringify(after.map(t => [t.sourceKey, t.status, (t.autoParams as any).fireDate])));
   assert.equal(after.find(t => t.id === old!.id)!.status, "done", "задача першого звільнення лишається закритою");
 });
+
+test("документ звільнення не створився → задача лишається з причиною й кнопкою «Створити ще раз»; нічний синк її не закриває; повтор після виправлення створює документ", opts, async () => {
+  const tpl = await seedTemplates();
+  // zaświadczenie вимагає поле, якого в людини немає → генерація падає
+  await db.update(documentTemplatesTable).set({ body: { pl: "<p>Zaświadczenie {%Nazwisko%} {%Numer paszportu%}</p>" } }).where(eq(documentTemplatesTable.id, tpl.zaswiadczenie!));
+  const { w, c } = await seedWorker(today);
+  const r = await issueTerminationDocs({ id: w.id, fullName: w.fullName }, today, [], null);
+  assert.deepEqual(r, { zaswiadczenie: 0, wypowiedzenie: 0 });
+  const [t] = (await db.select().from(tasksTable)).filter(x => x.source === "auto:termination_doc");
+  assert.ok(t, "задача не зникла");
+  assert.equal(t!.contractId, null);
+  assert.match(String((t!.autoParams as any).genError), /Бракує даних/);
+  assert.match(String(t!.description), /^⚠ Документ не створився/);
+  const { buildTaskResolution, runTaskAction } = await import("./taskResolve.ts");
+  const res = await buildTaskResolution(t!);
+  assert.ok(res.actions.some(a => a.code === "retry_doc"), JSON.stringify(res.actions.map(a => a.code)));
+  // повторний виклик ланцюжка не робить другої задачі (ключ зайнятий відкритою)
+  await issueTerminationDocs({ id: w.id, fullName: w.fullName }, today, [], null);
+  assert.equal((await db.select().from(tasksTable)).filter(x => x.source === "auto:termination_doc").length, 1);
+  // нічний синк: задача без документа, але зі збоєм — живе
+  await runAutoTasks();
+  assert.equal((await db.select().from(tasksTable).where(eq(tasksTable.id, t!.id)))[0]!.status, "open");
+  // повтор, доки причину не виправили, — помилка з причиною, задача та сама
+  const [admin] = await db.select().from((await import("../test/harness.ts")).adminsTable);
+  await assert.rejects(runTaskAction(t!, "retry_doc", { adminId: admin!.id }), /знову не створився/);
+  // виправили шаблон → повтор створює документ, причина зникає
+  await db.update(documentTemplatesTable).set({ body: { pl: "<p>Zaświadczenie {%Nazwisko%}</p>" } }).where(eq(documentTemplatesTable.id, tpl.zaswiadczenie!));
+  const [t2] = await db.select().from(tasksTable).where(eq(tasksTable.id, t!.id));
+  await runTaskAction(t2!, "retry_doc", { adminId: admin!.id });
+  const [done] = await db.select().from(tasksTable).where(eq(tasksTable.id, t!.id));
+  assert.ok(done!.contractId, "документ привʼязано до задачі");
+  assert.equal((done!.autoParams as any).genError, undefined);
+  assert.equal(done!.description, null);
+  const [doc] = await db.select().from(contractsTable).where(eq(contractsTable.id, done!.contractId!));
+  assert.equal((doc!.data as any)._forContractId, String(c.id));
+  assert.equal(doc!.status, "approved");
+});

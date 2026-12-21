@@ -401,6 +401,7 @@ export async function buildTaskResolution(task: Task): Promise<{ context: TaskCo
         if (!sent && (task.autoParams as any)?.signRequired) actions.push({ code: "send_sign", label: "Надіслати на підпис (лінк у Telegram)", kind: "api", primary: true, confirm: "Надіслати працівнику лінк на підпис документа?" });
         else if (!sent) actions.push({ code: "deliver_doc", label: "Затвердити й надіслати працівнику", kind: "api", primary: true, confirm: "Надіслати świadectwo працівнику (email з анкети або Telegram)?" });
       }
+      else if ((task.autoParams as { genError?: string } | null)?.genError) actions.push({ code: "retry_doc", label: "Створити документ ще раз", kind: "api", primary: true });
       if (worker) actions.push({ code: "contracts", label: "Документи в профілі", kind: "link", href: prof("contracts") });
       break;
     }
@@ -562,6 +563,11 @@ export async function runTaskAction(task: Task, rawCode: string, actor: { adminI
       const whole = !("firedWhole" in r) || r.firedWhole;
       message = whole ? `Звільнено з ${fmtDate(end)}; zaświadczenie згенерується і зʼявиться окремою задачею`
         : `Роботу на фабриці цієї умови закінчено з ${fmtDate(end)}; на інших фабриках людина працює далі. Zaświadczenie — окремою задачею`;
+      break;
+    }
+    case "retry_doc": {
+      await (await import("./contractEndDocs")).retryEventDoc(task, actor.adminId);
+      message = "Документ створено — перегляньте й надішліть на підпис";
       break;
     }
     case "send_sign": {

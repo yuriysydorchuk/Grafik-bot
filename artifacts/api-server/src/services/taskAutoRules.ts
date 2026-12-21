@@ -188,10 +188,15 @@ export async function collectCandidates(today = warsawToday()): Promise<Candidat
   if (on("termination_doc")) {
     const openDoc = await db.select().from(tasksTable).where(and(eq(tasksTable.source, "auto:termination_doc"), inArray(tasksTable.status, OPEN_STATUSES)));
     for (const t of openDoc) {
-      if (!t.sourceKey || !t.contractId) continue;
-      const { contractsTable } = await import("@workspace/db");
-      const [c] = await db.select({ status: contractsTable.status }).from(contractsTable).where(eq(contractsTable.id, t.contractId));
-      if (!c || !["draft", "pending_approval", "approved"].includes(c.status)) continue; // надіслано/підписано/скасовано → зникне
+      if (!t.sourceKey) continue;
+      // документ не створився (збій генерації) — задача живе з кнопкою «Створити ще раз», доки її не закриють
+      const failed = !t.contractId && !!(t.autoParams as { genError?: string } | null)?.genError;
+      if (!t.contractId && !failed) continue;
+      if (t.contractId) {
+        const { contractsTable } = await import("@workspace/db");
+        const [c] = await db.select({ status: contractsTable.status }).from(contractsTable).where(eq(contractsTable.id, t.contractId));
+        if (!c || !["draft", "pending_approval", "approved"].includes(c.status)) continue; // надіслано/підписано/скасовано → зникне
+      }
       out.push({ sourceKey: t.sourceKey, rule: "termination_doc", title: t.title, priority: t.priority as TaskPriority, dueAt: dateStr(t.dueAt), workerId: t.workerId, factoryId: t.factoryId, contractId: t.contractId, autoParams: (t.autoParams ?? {}) as Record<string, unknown>, assign: { factoryId: t.factoryId, useScheduler: true } });
     }
   }
