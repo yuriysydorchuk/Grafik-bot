@@ -232,6 +232,53 @@ test("finalize: дозволено лише з worker_signed; ставить com
   assert.equal(again.status, 400, "signed — уже термінальний, повторний finalize неможливий");
 });
 
+// Рапорт підписання (21.12.2026): журнал пише повний рядок браузера, канал доставки лінка й підпис фірми;
+// GET /contracts/:id/signature-report віддає PDF польською з обома частинами.
+test("рапорт підписання: user_agent, link_sent, company_signed у журналі; PDF з частинами A/B; гейт workerDocs", opts, async () => {
+  const { factoryId, companyId } = await mkFactory();
+  const workerId = await mkVerifiedWorker(companyId);
+  const { contractId, token } = await mkSentContract(workerId, factoryId);
+  const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+  await request(app).get(`/api/sign/${token}`).set("User-Agent", UA);
+  await request(app).post(`/api/sign/${token}/consent`).set(H).set("User-Agent", UA);
+  await request(app).post(`/api/sign/${token}`).set(H).set("User-Agent", UA).send({ signature: TINY_PNG });
+  assert.equal((await request(app).post(`/api/contracts/${contractId}/finalize`).set("Cookie", owner).set(H)).status, 200);
+
+  const evs = await db.select().from(signatureEventsTable).where(eq(signatureEventsTable.contractId, contractId));
+  const signed = evs.find(e => e.event === "signed");
+  assert.equal(signed?.userAgent, UA, "повний рядок браузера пишеться в журнал");
+  assert.equal(signed?.device, "Safari на iOS");
+  const linkSent = evs.find(e => e.event === "link_sent");
+  assert.ok(linkSent, "відправку лінка видно в журналі");
+  const lx = linkSent!.extra as Record<string, unknown>;
+  assert.equal(lx.channel, "panel", "без Telegram лінк лишається в панелі офісу");
+  assert.equal(lx.delivered, false);
+  assert.ok(!JSON.stringify(lx).includes(token), "сам лінк (секрет) у журнал не пишеться");
+  const company = evs.find(e => e.event === "company_signed");
+  assert.ok(company, "підпис фірми — подія журналу");
+  const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+  const cx = company!.extra as { by: number; files: Array<{ id: number; sha256: string }> };
+  assert.ok(cx.by);
+  assert.deepEqual(cx.files.map(f => f.sha256).sort(), files.map(f => f.signedSha256).sort(), "хеші підписаних обома файлів");
+
+  const rep = await request(app).get(`/api/contracts/${contractId}/signature-report?download=1`).set("Cookie", owner).buffer(true)
+    .parse((res, cb) => { const chunks: Buffer[] = []; res.on("data", (c: Buffer) => chunks.push(c)); res.on("end", () => cb(null, Buffer.concat(chunks))); });
+  assert.equal(rep.status, 200);
+  assert.equal(rep.headers["content-type"], "application/pdf");
+  assert.match(String(rep.headers["content-disposition"]), /attachment/);
+  assert.match(String(rep.headers["content-disposition"]), /Raport_podpisania/);
+  assert.ok((await PDFDocument.load(rep.body as Buffer)).getPageCount() >= 2, "частина B — з нової сторінки");
+
+  const { buildSignatureReport } = await import("../services/signatureReport.ts");
+  const { html } = await buildSignatureReport(contractId, { adminId: null, name: null });
+  for (const s of ["CZĘŚĆ A", "CZĘŚĆ B", "Złożenie podpisu", UA, "link wydano w panelu biura", "zatwierdził:"]) assert.ok(html.includes(s), s);
+
+  await seedRole("plain-rep", [], ["/"]);
+  const plain = (await seedAdmin({ role: "plain-rep" })).cookie;
+  assert.equal((await request(app).get(`/api/contracts/${contractId}/signature-report`).set("Cookie", plain)).status, 403);
+  assert.equal((await request(app).get(`/api/contracts/999999/signature-report`).set("Cookie", owner)).status, 404);
+});
+
 // Зголошення #67 (рішення власника 08.12.2026): дату підписаної обома умови у файлі міняємо так — фірма знімає
 // свій підпис, офіс міняє дати (вони потрапляють у документ), фірма підписує знову. Підпис працівника лишається.
 test("company-unsign (#67): signed → worker_signed, дати потрапляють у файл, повторний підпис фірми; подієвий документ і чужий статус — 400", opts, async () => {

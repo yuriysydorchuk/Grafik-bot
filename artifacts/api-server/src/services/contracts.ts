@@ -585,7 +585,7 @@ function documentFontCss(): string {
   return docFontCss;
 }
 
-async function renderHtmlToPdf(innerHtml: string): Promise<Buffer> {
+export async function renderHtmlToPdf(innerHtml: string): Promise<Buffer> {
   const browser = await getBrowser();
   const page = await browser.newPage();
   try {
@@ -1353,7 +1353,19 @@ export async function sendContractForSignature(contractId: number, adminId: numb
   const base = (process.env.WEB_APP_URL ?? "").replace(/\/$/, "");
   const link = base ? `${base}/sign/${token}` : null;
   let notified = false;
-  if (worker?.telegramId && link) { const { sendSignLink } = await import("../bot/notify"); notified = await sendSignLink(worker.telegramId, worker.language ?? "uk", link); }
+  let sent: { messageId: number; at: string } | null = null;
+  if (worker?.telegramId && link) { const { sendSignLinkMessage } = await import("../bot/notify"); sent = await sendSignLinkMessage(worker.telegramId, worker.language ?? "uk", link); notified = sent != null; }
+  // куди й як пішов лінк — для «рапорту підписання» (21.12.2026). Без Telegram лінк лише повертається
+  // офісу (channel=panel) — передав його людині вже офіс; сам лінк (секрет) у журнал не пишемо.
+  await db.insert(signatureEventsTable).values(bundle.map(cid => ({
+    contractId: cid, tokenId: tokenRow!.id, event: "link_sent",
+    extra: {
+      channel: worker?.telegramId && link ? "telegram" : "panel",
+      delivered: notified, chatId: worker?.telegramId ?? null,
+      messageId: sent?.messageId ?? null, telegramAt: sent?.at ?? null,
+      expiresAt: expiresAt.toISOString(), by: adminId, bundle,
+    },
+  }))).catch(err => logger.warn({ err: String(err), contractId }, "link_sent event failed"));
   await db.update(contractsTable).set({ status: "sent", sentAt: new Date(), updatedAt: new Date() })
     .where(and(inArray(contractsTable.id, bundle), inArray(contractsTable.status, [...CONTRACT_SENDABLE]))); // поки слали — офіс міг повернути підпис (#102)
   return { token, link, notified, bundledCount: siblings.length };
@@ -1535,6 +1547,7 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
   const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
 
   let stamped = 0;
+  const finalShas = new Map<number, string>();
   for (const file of files) {
     if (!file.templateId) continue;
     const [tpl] = await db.select().from(documentTemplatesTable).where(eq(documentTemplatesTable.id, file.templateId));
@@ -1546,6 +1559,7 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
     const storedName = makeStoredName(`signed-${file.id}.pdf`);
     await fs.promises.writeFile(path.join(CONTRACTS_DIR, storedName), pdf);
     await db.update(contractFilesTable).set({ signedPath: path.join("contracts", storedName), signedSha256: sha256 }).where(eq(contractFilesTable.id, file.id));
+    finalShas.set(file.id, sha256);
     if (COMPANY_SIG_RE.test(body)) stamped++;
   }
 
@@ -1572,6 +1586,14 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
       logger.info({ annexId: contractId, contractId: extendsId, dateTo: contract.dateTo }, "contract extended by signed annex");
     } else logger.warn({ annexId: contractId, contractId: extendsId, active: wk?.isActive, forward }, "signed annex NOT applied to contract (fired worker or earlier date)");
   }
+  // підпис фірми — подією журналу (рапорт підписання, 21.12.2026): хто/коли і які саме файли вийшли
+  await db.insert(signatureEventsTable).values({
+    contractId, event: "company_signed",
+    extra: {
+      by: adminId, auto: adminId == null, stamp: stampOk,
+      files: files.map(f => ({ id: f.id, title: f.title, sha256: finalShas.get(f.id) ?? f.signedSha256 ?? null })),
+    },
+  }).catch(err => logger.warn({ err: String(err), contractId }, "company_signed event failed"));
   logger.info({ contractId, stamped: stamped > 0 }, "contract finalized — company countersigned");
   await contractLegalityChanged(contract.workerId);
   // підписано обома сторонами → задача виконавцю ZUS «зголосити» (services/hireRegistration.ts,

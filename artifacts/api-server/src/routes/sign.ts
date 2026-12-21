@@ -36,10 +36,13 @@ router.use("/sign", signLimiter);
 
 async function logEvent(req: any, tokenId: number, contractId: number, event: string, extra?: Record<string, unknown>) {
   const ip = clientIp(req);
-  const device = parseDevice(req.headers?.["user-agent"]);
+  const ua = req.headers?.["user-agent"];
+  const device = parseDevice(ua);
+  // повний рядок браузера — для «рапорту підписання» (21.12.2026); стеля проти сміття в заголовку
+  const userAgent = typeof ua === "string" && ua ? ua.slice(0, 1000) : null;
   try {
     const [row] = await db.insert(signatureEventsTable).values({
-      contractId, tokenId, event, ip, device, extra: extra ?? null,
+      contractId, tokenId, event, ip, userAgent, device, extra: extra ?? null,
     }).returning({ id: signatureEventsTable.id });
     if (row) lookupGeo(ip).then(geo => {
       if (geo) db.update(signatureEventsTable).set({ geo }).where(eq(signatureEventsTable.id, row.id)).catch(() => {});

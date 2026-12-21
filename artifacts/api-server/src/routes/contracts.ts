@@ -1030,6 +1030,24 @@ router.post("/contracts/:id/resign-undo", WD, async (req: AuthedRequest, res) =>
   }
 });
 
+// «Рапорт підписання» (21.12.2026): PDF польською — доставка лінка, перегляди, підпис працівника
+// (час, IP, місто за IP, пристрій, повний рядок браузера, хеші), підпис фірми, доставка копій.
+router.get("/contracts/:id/signature-report", WD, async (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return fail(res, 400, "Некоректний id");
+  try {
+    const { buildSignatureReport } = await import("../services/signatureReport");
+    const r = await buildSignatureReport(id, { adminId: req.admin?.adminId ?? null, name: req.admin?.name ?? null });
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", contentDisposition(req.query.download === "1" ? "attachment" : "inline", r.fileName));
+    res.end(r.pdf);
+  } catch (e: any) {
+    fail(res, /не знайдено/i.test(e?.message ?? "") ? 404 : 500, e?.message ?? "Не вдалося сформувати рапорт");
+  }
+});
+
 // Стрім PDF (unsigned — до підписання; signed зʼявляється після /sign/:token).
 router.get("/contracts/:id/files/:fileId", WD, async (req, res) => {
   const contractId = Number(req.params.id);

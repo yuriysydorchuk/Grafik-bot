@@ -259,6 +259,12 @@ export async function sendLoginCode(telegramId: string, code: string): Promise<b
 // telegramId або надсилання не вдалося (виклик з routes/contracts.ts не
 // падає на цьому — токен усе одно створюється, офіс може скопіювати лінк).
 export async function sendSignLink(telegramId: string, lang: string, link: string): Promise<boolean> {
+  return (await sendSignLinkMessage(telegramId, lang, link)) != null;
+}
+
+// Те саме, але з відповіддю Telegram (номер повідомлення й час сервера Telegram) — доказ доставки
+// для «рапорту підписання» (подія link_sent). null = не доставлено.
+export async function sendSignLinkMessage(telegramId: string, lang: string, link: string): Promise<{ messageId: number; at: string } | null> {
   const L = asLang(lang);
   // Кнопка Mini App (web_app), а не голий лінк: сторінка відкривається у
   // вебвʼю Telegram, де Sign.tsx вимикає вертикальні свайпи — канвас підпису
@@ -269,9 +275,9 @@ export async function sendSignLink(telegramId: string, lang: string, link: strin
     ? { inline_keyboard: [[{ text: t(L, "sign.openButton"), web_app: { url: link } }]] }
     : undefined;
   try {
-    await bot.telegram.sendMessage(telegramId, t(L, "sign.newContract", { link }), replyMarkup ? { reply_markup: replyMarkup } : undefined);
-    return true;
-  } catch { return false; }
+    const msg = await bot.telegram.sendMessage(telegramId, t(L, "sign.newContract", { link }), replyMarkup ? { reply_markup: replyMarkup } : undefined);
+    return { messageId: msg.message_id, at: new Date(msg.date * 1000).toISOString() };
+  } catch { return null; }
 }
 
 // Токен-лінк на скан паспорта+анкету для ІСНУЮЧОГО працівника (веб-панель:

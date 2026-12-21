@@ -2210,7 +2210,7 @@ function EditContractDates({ contractId, apt, initialFrom, initialTo, initialCon
 // email; рішення власника 03.09.2026).
 function ContractFilesList({ contractId, workerId }: { contractId: number; workerId: number }) {
   const t = useT();
-  const { data, isLoading } = useQuery<{ files: ContractFileRow[] }>({ queryKey: ["contract-detail", contractId], queryFn: () => get(`/contracts/${contractId}`) });
+  const { data, isLoading } = useQuery<{ files: ContractFileRow[]; status?: string }>({ queryKey: ["contract-detail", contractId], queryFn: () => get(`/contracts/${contractId}`) });
   const [openFile, setOpenFile] = useState<number | null>(null);
   const [sendFor, setSendFor] = useState<ContractFileRow | null>(null);
   if (isLoading) return <div className="px-4 py-2"><Spinner /></div>;
@@ -2237,6 +2237,16 @@ function ContractFilesList({ contractId, workerId }: { contractId: number; worke
           {openFile === f.id && <ContractPdfPreview url={fileUrl(f)} />}
         </div>
       ))}
+      {/* рапорт підписання (21.12.2026): доставка лінка, перегляди, підпис працівника й фірми — PDF польською */}
+      {data?.status && !["draft", "pending_approval", "approved"].includes(data.status) && (
+        <div className="flex items-center gap-1.5 border-t border-slate-200 pt-1.5 text-xs">
+          <FileText className="h-3 w-3 shrink-0 text-slate-500" />
+          <span className="text-slate-600">{t("Рапорт підписання")}</span>
+          <a href={`/api/contracts/${contractId}/signature-report`} target="_blank" rel="noopener" className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t("Відкрити")}><ExternalLink className="h-3.5 w-3.5" /></a>
+          <a href={`/api/contracts/${contractId}/signature-report?download=1`} className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" title={t("Скачати")}><Download className="h-3.5 w-3.5" /></a>
+          <span className="text-slate-400">{t("куди й коли пішов лінк, перегляди, підпис працівника (час, IP, пристрій) і фірми")}</span>
+        </div>
+      )}
       {sendFor && <SendFileModal workerId={workerId} title={sendFor.title} endpoint={`/contracts/${contractId}/files/${sendFor.id}/send`} onClose={() => setSendFor(null)} />}
     </div>
   );

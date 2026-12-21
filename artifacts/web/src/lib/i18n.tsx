@@ -3628,6 +3628,8 @@ const EN: Record<string, string> = {
   "Скасувати умову?": "Cancel this contract?",
   "Замінює попередню умову": "Replaces the previous contract",
   "Файлів ще немає.": "No files yet.",
+  "Рапорт підписання": "Signing report",
+  "куди й коли пішов лінк, перегляди, підпис працівника (час, IP, пристрій) і фірми": "where and when the link was sent, views, worker signature (time, IP, device) and company signature",
   "підписано": "signed",
   "Умову згенеровано": "Contract generated",
   "Дати збережено": "Dates saved",
