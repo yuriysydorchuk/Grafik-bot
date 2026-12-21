@@ -1562,7 +1562,8 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
     await fs.promises.writeFile(path.join(CONTRACTS_DIR, storedName), pdf);
     await db.update(contractFilesTable).set({ signedPath: path.join("contracts", storedName), signedSha256: sha256 }).where(eq(contractFilesTable.id, file.id));
     finalShas.set(file.id, sha256);
-    if (COMPANY_SIG_RE.test(body)) { stamped++; if (stampOk) stampedIds.add(file.id); }
+    // поле підпису фірми — лише плейсхолдер {%…%} (так його бачить substitutePlaceholders), не слово «pieczęć» у тексті
+    if ([...body.matchAll(/\{%([^%]*)%\}/g)].some(m => COMPANY_SIG_RE.test(m[1]))) { stamped++; if (stampOk) stampedIds.add(file.id); }
   }
 
   await db.update(contractsTable).set({

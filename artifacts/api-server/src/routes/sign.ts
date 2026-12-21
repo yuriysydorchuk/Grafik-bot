@@ -148,15 +148,16 @@ router.post("/sign/:token", async (req, res) => {
       signedFiles += result.signedFiles;
       // документи, які фірма видає першою (zaświadczenie/wypowiedzenie): печатка стоїть з чернетки,
       // після підпису працівника компанія підписує автоматично — без кроку офісу «Підписати від компанії»
+      // подія «signed» — ДО автопідпису фірми: хеші саме того, що підписав працівник, і порядок у журналі
+      const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
+      await logEvent(req, token.id, contractId, "signed", {
+        files: files.map(f => ({ id: f.id, title: f.title, sha256: f.signedSha256 })),
+      });
       const [c] = await db.select({ data: contractsTable.data }).from(contractsTable).where(eq(contractsTable.id, contractId));
       if ((c?.data as Record<string, string> | null)?.[DATA_AUTO_FINALIZE] === "1") {
         // збій = документ лишається worker_signed; офіс дотискає кнопкою «Підписати від компанії» (error → алерт)
         await finalizeContractSignature(contractId, null).catch(err => logger.error({ err: String(err), contractId }, "auto-finalize after worker signature failed — потрібно «Підписати від компанії» вручну"));
       }
-      const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
-      await logEvent(req, token.id, contractId, "signed", {
-        files: files.map(f => ({ id: f.id, title: f.title, sha256: f.signedSha256 })),
-      });
     }
     await db.update(signatureTokensTable).set({ usedAt: new Date() }).where(eq(signatureTokensTable.id, token.id));
     // задача «зголосити» (services/hireRegistration.ts) — лише після підпису ОБОМА сторонами:

@@ -150,17 +150,23 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
       : `<p class="muted">Pakiet nie był wysyłany do podpisu elektronicznego.</p>`;
 
   // ── Частина B: фірма ──
-  const companyEvs = events.filter(e => e.event === "company_signed");
+  // чинний підпис фірми — лише останній (раніші скасовані «Зняти підпис фірми» / перепідписом);
+  // звичайний рапорт показує тільки його, повний — усі, з позначкою скасованих (деталі — частина C)
+  const allCompanyEvs = contract.companySignedAt ? events.filter(e => e.event === "company_signed") : [];
+  const companyEvs = opts.full ? allCompanyEvs : allCompanyEvs.slice(-1);
   const sentFiles = events.filter(e => e.event === "file_sent");
   let partBSign: string;
   if (companyEvs.length) {
-    partBSign = companyEvs.map(e => {
+    partBSign = companyEvs.map((e, i) => {
       const x = ex(e);
+      const superseded = i < companyEvs.length - 1;
       const fl = (x.files as Array<{ id: number; title: string; sha256: string | null; stamped?: boolean }> | undefined) ?? [];
       const perFile = fl.some(f => typeof f.stamped === "boolean");
+      const anyStamped = fl.some(f => f.stamped);
       return `<table class="kv">
-        <tr><th>Podpis Zleceniodawcy</th><td>${esc(fmtWhen(e.at))} — ${x.auto ? "automatycznie przez system po podpisie Zleceniobiorcy (dokument wydawany przez Zleceniodawcę)" : `zatwierdził: ${esc(adminName(x.by))}`}</td></tr>
+        <tr><th>Podpis Zleceniodawcy</th><td>${superseded ? "<b>(cofnięty — zob. część C)</b> " : ""}${esc(fmtWhen(e.at))} — ${x.auto ? "automatycznie przez system po podpisie Zleceniobiorcy (dokument wydawany przez Zleceniodawcę)" : `zatwierdził: ${esc(adminName(x.by))}`}</td></tr>
         <tr><th>Pieczęć i podpis</th><td>${!x.stamp ? "brak pliku pieczęci — status zmieniony bez naniesienia pieczęci"
+          : perFile && !anyStamped ? "dokumenty pakietu nie mają pola podpisu Zleceniodawcy — pieczęci nie naniesiono"
           : perFile ? "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach oznaczonych w tabeli poniżej jako „pieczęć: tak”"
           : "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach z polem podpisu Zleceniodawcy"}</td></tr>
       </table>
@@ -168,7 +174,7 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
     }).join("");
   } else if (contract.companySignedAt) {
     partBSign = `<table class="kv"><tr><th>Podpis Zleceniodawcy</th><td>${esc(fmtWhen(contract.companySignedAt))} — ${contract.companySignedBy ? `zatwierdził: ${esc(adminName(contract.companySignedBy))}` : "automatycznie przez system"}</td></tr></table>
-      <p class="small muted">Dane z karty pakietu (podpis sprzed 21.12.2026 — bez osobnego zapisu skrótów w chwili podpisu; aktualne skróty — w tabeli plików poniżej).</p>`;
+      <p class="small muted">Dane z karty pakietu (brak osobnego zapisu zdarzenia podpisu — podpis sprzed 21.12.2026 lub dokumenty wczytane jako skan; aktualne skróty — w tabeli plików poniżej).</p>`;
   } else partBSign = `<p class="muted">Zleceniodawca nie podpisał jeszcze dokumentów.</p>`;
 
   const sentRows = sentFiles.map(e => {
@@ -235,7 +241,7 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
   ${sentRows.length ? `<table class="ev"><thead><tr><th>Data i godzina</th><th>Dokument</th><th>Kanał</th><th>Adresat</th><th>Wysłał</th><th>SHA-256 wysłanego pliku</th></tr></thead><tbody>${sentRows.join("")}</tbody></table>`
     : `<p class="muted">Brak zarejestrowanych wysyłek plików (kopie podpisanych dokumentów są dostępne dla Zleceniobiorcy na żądanie).</p>`}
   <h3>Pliki pakietu — stan na dzień raportu</h3>
-  <table class="files"><thead><tr><th>Dokument</th><th>Stron</th><th>SHA-256 aktualnej wersji bez podpisów</th><th>SHA-256 aktualnej wersji podpisanej</th></tr></thead><tbody>${fileRows.join("")}</tbody></table>
+  <table class="files"><thead><tr><th>Dokument</th><th>Stron</th><th>SHA-256 aktualnej wersji przed podpisem Zleceniobiorcy</th><th>SHA-256 aktualnej wersji podpisanej</th></tr></thead><tbody>${fileRows.join("")}</tbody></table>
 
   ${partC}
 
