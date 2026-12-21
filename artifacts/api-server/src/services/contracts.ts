@@ -1360,7 +1360,8 @@ export async function sendContractForSignature(contractId: number, adminId: numb
   await db.insert(signatureEventsTable).values(bundle.map(cid => ({
     contractId: cid, tokenId: tokenRow!.id, event: "link_sent",
     extra: {
-      channel: worker?.telegramId && link ? "telegram" : "panel",
+      // none = лінк не сформовано (на сервері нема WEB_APP_URL) — нікуди не пішов
+      channel: !link ? "none" : worker?.telegramId ? "telegram" : "panel",
       delivered: notified, chatId: worker?.telegramId ?? null,
       messageId: sent?.messageId ?? null, telegramAt: sent?.at ?? null,
       expiresAt: expiresAt.toISOString(), by: adminId, bundle,
@@ -1548,6 +1549,7 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
 
   let stamped = 0;
   const finalShas = new Map<number, string>();
+  const stampedIds = new Set<number>(); // файли, де шаблон має поле підпису фірми і печатка справді є
   for (const file of files) {
     if (!file.templateId) continue;
     const [tpl] = await db.select().from(documentTemplatesTable).where(eq(documentTemplatesTable.id, file.templateId));
@@ -1560,7 +1562,7 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
     await fs.promises.writeFile(path.join(CONTRACTS_DIR, storedName), pdf);
     await db.update(contractFilesTable).set({ signedPath: path.join("contracts", storedName), signedSha256: sha256 }).where(eq(contractFilesTable.id, file.id));
     finalShas.set(file.id, sha256);
-    if (COMPANY_SIG_RE.test(body)) stamped++;
+    if (COMPANY_SIG_RE.test(body)) { stamped++; if (stampOk) stampedIds.add(file.id); }
   }
 
   await db.update(contractsTable).set({
@@ -1591,7 +1593,7 @@ async function finalizeContractSignatureLocked(contractId: number, adminId: numb
     contractId, event: "company_signed",
     extra: {
       by: adminId, auto: adminId == null, stamp: stampOk,
-      files: files.map(f => ({ id: f.id, title: f.title, sha256: finalShas.get(f.id) ?? f.signedSha256 ?? null })),
+      files: files.map(f => ({ id: f.id, title: f.title, sha256: finalShas.get(f.id) ?? f.signedSha256 ?? null, stamped: stampedIds.has(f.id) })),
     },
   }).catch(err => logger.warn({ err: String(err), contractId }, "company_signed event failed"));
   logger.info({ contractId, stamped: stamped > 0 }, "contract finalized — company countersigned");

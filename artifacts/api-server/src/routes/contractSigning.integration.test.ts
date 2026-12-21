@@ -237,7 +237,11 @@ test("finalize: дозволено лише з worker_signed; ставить com
 test("рапорт підписання: user_agent, link_sent, company_signed у журналі; PDF з частинами A/B; гейт workerDocs", opts, async () => {
   const { factoryId, companyId } = await mkFactory();
   const workerId = await mkVerifiedWorker(companyId);
-  const { contractId, token } = await mkSentContract(workerId, factoryId);
+  const prevUrl = process.env.WEB_APP_URL;
+  process.env.WEB_APP_URL = "https://panel.test"; // лінк формується, Telegram у людини нема → channel=panel
+  const { contractId, token } = await mkSentContract(workerId, factoryId).finally(() => {
+    if (prevUrl === undefined) delete process.env.WEB_APP_URL; else process.env.WEB_APP_URL = prevUrl;
+  });
   const UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
   await request(app).get(`/api/sign/${token}`).set("User-Agent", UA);
   await request(app).post(`/api/sign/${token}/consent`).set(H).set("User-Agent", UA);
@@ -257,8 +261,9 @@ test("рапорт підписання: user_agent, link_sent, company_signed �
   const company = evs.find(e => e.event === "company_signed");
   assert.ok(company, "підпис фірми — подія журналу");
   const files = await db.select().from(contractFilesTable).where(eq(contractFilesTable.contractId, contractId));
-  const cx = company!.extra as { by: number; files: Array<{ id: number; sha256: string }> };
+  const cx = company!.extra as { by: number; files: Array<{ id: number; sha256: string; stamped: boolean }> };
   assert.ok(cx.by);
+  assert.ok(cx.files.every(f => typeof f.stamped === "boolean"), "печатка — по кожному файлу, не загальним прапорцем");
   assert.deepEqual(cx.files.map(f => f.sha256).sort(), files.map(f => f.signedSha256).sort(), "хеші підписаних обома файлів");
 
   const rep = await request(app).get(`/api/contracts/${contractId}/signature-report?download=1`).set("Cookie", owner).buffer(true)

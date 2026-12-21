@@ -107,7 +107,8 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
       delivery = sx.delivered
         ? `Wiadomość bota Telegram na czat ID ${esc(sx.chatId)}${worker?.telegramUsername ? ` (obecny nick: @${esc(worker.telegramUsername)})` : ""}; nr wiadomości ${esc(sx.messageId)}; przyjęta przez serwer Telegram: ${esc(fmtWhen(sx.telegramAt as string))}.`
         : `Próba wysłania wiadomością bota Telegram na czat ID ${esc(sx.chatId)} — serwer Telegram NIE przyjął wiadomości.`;
-    } else delivery = "Zleceniobiorca nie ma powiązanego konta Telegram — link wydano w panelu biura do przekazania Zleceniobiorcy.";
+    } else if (sx.channel === "none") delivery = "Link nie został wysłany — system nie miał skonfigurowanego adresu strony podpisu.";
+    else delivery = "Zleceniobiorca nie ma powiązanego konta Telegram — link wydano w panelu biura do przekazania Zleceniobiorcy.";
     const state = t.usedAt ? `wykorzystany (podpis) ${esc(fmtWhen(t.usedAt))}`
       : t.revokedAt ? `unieważniony ${esc(fmtWhen(t.revokedAt))}`
       : new Date(t.expiresAt).getTime() < Date.now() ? `wygasł ${esc(fmtWhen(t.expiresAt))}` : `aktywny do ${esc(fmtWhen(t.expiresAt))}`;
@@ -155,12 +156,15 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
   if (companyEvs.length) {
     partBSign = companyEvs.map(e => {
       const x = ex(e);
-      const fl = (x.files as Array<{ id: number; title: string; sha256: string | null }> | undefined) ?? [];
+      const fl = (x.files as Array<{ id: number; title: string; sha256: string | null; stamped?: boolean }> | undefined) ?? [];
+      const perFile = fl.some(f => typeof f.stamped === "boolean");
       return `<table class="kv">
         <tr><th>Podpis Zleceniodawcy</th><td>${esc(fmtWhen(e.at))} — ${x.auto ? "automatycznie przez system po podpisie Zleceniobiorcy (dokument wydawany przez Zleceniodawcę)" : `zatwierdził: ${esc(adminName(x.by))}`}</td></tr>
-        <tr><th>Pieczęć i podpis</th><td>${x.stamp ? "naniesione na dokumenty (pieczęć firmowa z podpisem osoby reprezentującej)" : "brak pliku pieczęci — status zmieniony bez naniesienia pieczęci"}</td></tr>
+        <tr><th>Pieczęć i podpis</th><td>${!x.stamp ? "brak pliku pieczęci — status zmieniony bez naniesienia pieczęci"
+          : perFile ? "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach oznaczonych w tabeli poniżej (pozostałe nie mają pola podpisu Zleceniodawcy)"
+          : "pieczęć firmowa z podpisem osoby reprezentującej — na dokumentach z polem podpisu Zleceniodawcy"}</td></tr>
       </table>
-      ${fl.length ? `<p class="small"><b>Skróty SHA-256 dokumentów podpisanych przez obie strony:</b></p><table class="hash">${fl.map(f => `<tr><td>${esc(titlePl(f.title))}</td><td class="mono">${esc(f.sha256 ?? "—")}</td></tr>`).join("")}</table>` : ""}`;
+      ${fl.length ? `<p class="small"><b>Skróty SHA-256 dokumentów po podpisie Zleceniodawcy:</b></p><table class="hash">${fl.map(f => `<tr><td>${esc(titlePl(f.title))}</td>${perFile ? `<td>${f.stamped ? "pieczęć: tak" : "pieczęć: nie"}</td>` : ""}<td class="mono">${esc(f.sha256 ?? "—")}</td></tr>`).join("")}</table>` : ""}`;
     }).join("");
   } else if (contract.companySignedAt) {
     partBSign = `<table class="kv"><tr><th>Podpis Zleceniodawcy</th><td>${esc(fmtWhen(contract.companySignedAt))} — ${contract.companySignedBy ? `zatwierdził: ${esc(adminName(contract.companySignedBy))}` : "automatycznie przez system"}</td></tr></table>
@@ -231,7 +235,7 @@ export async function buildSignatureReport(contractId: number, generatedBy: { ad
   ${sentRows.length ? `<table class="ev"><thead><tr><th>Data i godzina</th><th>Dokument</th><th>Kanał</th><th>Adresat</th><th>Wysłał</th><th>SHA-256 wysłanego pliku</th></tr></thead><tbody>${sentRows.join("")}</tbody></table>`
     : `<p class="muted">Brak zarejestrowanych wysyłek plików (kopie podpisanych dokumentów są dostępne dla Zleceniobiorcy na żądanie).</p>`}
   <h3>Pliki pakietu — stan na dzień raportu</h3>
-  <table class="files"><thead><tr><th>Dokument</th><th>Stron</th><th>SHA-256 wersji wysłanej do podpisu</th><th>SHA-256 wersji podpisanej</th></tr></thead><tbody>${fileRows.join("")}</tbody></table>
+  <table class="files"><thead><tr><th>Dokument</th><th>Stron</th><th>SHA-256 aktualnej wersji bez podpisów</th><th>SHA-256 aktualnej wersji podpisanej</th></tr></thead><tbody>${fileRows.join("")}</tbody></table>
 
   ${partC}
 
