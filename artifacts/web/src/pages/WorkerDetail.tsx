@@ -1058,7 +1058,15 @@ function QuestionnaireModal({ workerId, onClose }: { workerId: number; onClose: 
   // (verified — через /verify) → перевірену анкету не можна було зберегти (400), а
   // «submitted» щоразу переписував submittedAt (20.10.2026)
   const save = useMutation({
-    mutationFn: () => { const { status: _status, ...fields } = form; return put(`/workers/${workerId}/questionnaire`, { ...fields, ...name }); },
+    mutationFn: () => {
+      const { status: _status, ...fields } = form;
+      // змінились поля адреси (вкл. квартиру), а рядок «Адреса в Польщі / замельдування» руками не чіпали —
+      // сервер складає рядок із полів заново, як у вкладці «Dane» (інакше нова квартира не дійшла б до документів)
+      const same = (k: string) => String(form[k] ?? "") === String(q?.[k as keyof Questionnaire] ?? "");
+      const lineKeys = { zam: ["addressPl", "postalCode", "city"], reg: ["addressRegistered"] } as const;
+      const derive = (["zam", "reg"] as const).filter(p => Object.keys(addrBody(p, addrFromRow(form, p))).some(k => !same(k)) && lineKeys[p].every(same));
+      return put(`/workers/${workerId}/questionnaire`, { ...fields, ...name, ...(derive.length ? { _address: derive } : {}) });
+    },
     onSuccess: () => { inv(); qc.invalidateQueries({ queryKey: ["worker", String(workerId)] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); toast.success(t("Анкету збережено")); },
     onError: (e: any) => toast.error(e.message),
   });
@@ -4353,7 +4361,7 @@ function DocModal({ workerId, doc, type, restrictCodes, defaultEmployerCompanyId
       return (
         <div key={f.key}><Label>{t(f.label)}{req}</Label>
           <SchoolInput name={issuer} uuid={schoolUuid} schools={schoolList?.schools} disabled={fieldDisabled(f)}
-            onChange={(n, u) => { setIssuer(n); setSchoolUuid(u); if (u !== schoolUuid) setSchoolManualOk(false); }}
+            onChange={(n, u) => { setIssuer(n); setSchoolUuid(u); if (u !== schoolUuid || n.trim() !== issuer.trim()) setSchoolManualOk(false); }}
             text={{ placeholder: t("почніть вводити назву вузу"), ok: t("RAD-on: Działająca"), bad: t("RAD-on: {status} — заклад не рахується"), free: t("Не з довідника RAD-on — виберіть зі списку, якщо заклад там є"), formerly: t("раніше: {name}") }} />
           {needsManual && (
             <label className="mt-1 flex items-start gap-2 text-xs text-slate-600">

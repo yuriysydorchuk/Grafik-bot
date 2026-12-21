@@ -163,6 +163,7 @@ export function AddressInput({ value, onChange, lookup, text, wrap, errors = {},
     set({ simc: p.simc, miejscowosc: p.name, gmina: p.gmina, powiat: p.powiat, wojewodztwo: p.voivodeship, ulic: null, ulica: "", kodPocztowy: pc, manual: false }, "miejscowosc");
     // місцевість без вулиць: адреса «Kolonia 12» — вулиця = назва місцевості
     const r: { streets: StreetHit[] } = await lookup("streets", { simc: p.simc, q: "" }).catch(() => ({ streets: [] }));
+    if (cur.current.simc !== p.simc) return; // за час запиту вибрали іншу місцевість — відповідь застаріла
     const only = r.streets.length === 1 && r.streets[0]!.ulic === "";
     setNoStreets(only);
     if (only) set({ ulic: "", ulica: p.name });
@@ -172,12 +173,18 @@ export function AddressInput({ value, onChange, lookup, text, wrap, errors = {},
     set({ ulic: s.ulic, ulica: s.ulic ? s.name : cur.current.miejscowosc, ...(s.codes.length === 1 ? { kodPocztowy: s.codes[0]! } : {}) }, "ulica");
   };
 
+  // до довідника: назви, набрані вручну, не лишаються невидимо в тілі — місцевість іде в пошук, номер будинку й квартира лишаються
+  const toList = () => {
+    setListMode(true); setPlaceQ(cur.current.miejscowosc.trim()); setStreetQ("");
+    set({ manual: false, simc: null, ulic: null, wojewodztwo: "", powiat: "", gmina: "", miejscowosc: "", ulica: "", kodPocztowy: "" });
+  };
+
   if (!listMode) {
     return (
       <>
         {!value.manual && (
           <p className="rounded-md bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800">
-            {text.unlinked} <button type="button" className="font-medium underline" onClick={() => { setListMode(true); setPlaceQ(""); set({ simc: null, ulic: null }); }}>{text.backToList}</button>
+            {text.unlinked} <button type="button" className="font-medium underline" onClick={toList}>{text.backToList}</button>
           </p>
         )}
         {ADDR_KEYS.map(k => (
@@ -188,7 +195,7 @@ export function AddressInput({ value, onChange, lookup, text, wrap, errors = {},
           })}</div>
         ))}
         {wrap({ label: text.flat, field: "lokal", children: <input value={value.lokal} onChange={e => set({ lokal: e.target.value }, "lokal")} className={cls(errors.lokal)} /> })}
-        {value.manual && <button type="button" className="text-xs font-medium text-red-600 underline" onClick={() => { setListMode(true); setPlaceQ(""); set({ manual: false, simc: null, ulic: null }); }}>{text.backToList}</button>}
+        {value.manual && <button type="button" className="text-xs font-medium text-red-600 underline" onClick={toList}>{text.backToList}</button>}
       </>
     );
   }
@@ -229,7 +236,7 @@ export function AddressInput({ value, onChange, lookup, text, wrap, errors = {},
             </select>
           : <input value={value.kodPocztowy} readOnly={codes.length === 1} onChange={e => set({ kodPocztowy: e.target.value }, "kodPocztowy")} className={cls(errors.kodPocztowy)} />,
       })}
-      <button type="button" className="text-left text-xs font-medium text-slate-500 underline" onClick={() => { setListMode(false); set({ manual: true, simc: null, ulic: null }); }}>{text.manual}</button>
+      <button type="button" className="text-left text-xs font-medium text-slate-500 underline" onClick={() => { setListMode(false); set({ manual: true, simc: null, ulic: null, ...(!cur.current.simc && !cur.current.miejscowosc.trim() && placeQ.trim() ? { miejscowosc: placeQ.trim() } : {}) }); }}>{text.manual}</button>
     </>
   );
 }

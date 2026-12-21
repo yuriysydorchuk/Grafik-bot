@@ -69,6 +69,7 @@ Grafik-bot/
 | Рекрутинг | `routes/admin-api.ts` | funnels, candidates + activity/convert/followup, staff |
 | Адміни / ролі | `routes/admin-api.ts` | admins CRUD + invite/reset-web, roles (лише `is_main`) |
 | Безпека | `routes/security.ts` | сесії, журнал входів, revoke, logout-everywhere (лише `is_main`) |
+| Довідники (#86) | `routes/registries.ts`, `services/{radon,addressRegistry,refReview}.ts`, `lib/{bankCodes,taxOfficeByGmina,tercNames}.ts` | вузи RAD-on, адреси PRG (поле `web/src/components/AddressInput.tsx`), банк з IBAN, urząd за гміною; Налаштування → «Довідники» (`RegistriesSettings.tsx`): стан, «до розбору» з «Це він», журнал `ref_review_log`; синк вузів 04:00, адрес 3-го числа 02:30 |
 | Зголошення з панелі | `routes/feedback.ts`, `services/feedback.ts`, `bot/handlers/feedback.ts` | віджет на кожній сторінці (усі ролі): проблема/побажання/питання зі скріншотом, піном, «хлібними крихтами» (`web/src/lib/breadcrumbs.ts`), `/feedback` головному (дошка, картка, пакет ZIP, імпорт результату тріажу), скіл `/feedback-triage`; спека `docs/tasks/2026-10-29-feedback-module.md` |
 | Інше | `routes/admin-api.ts` | dashboard, attention, live, notifications, broadcast, reports, drive/link |
 | SMS-кампанії | `routes/smsCampaigns.ts`, `routes/smsPublic.ts`, `services/sms/*` | панель `/sms-campaigns` (кампанії, імпорт xlsx, отримувачі, запуск — головний адмін), публічний `GET /r/:token` (продажна сторінка), бот `?start=sms<токен>`; крони відправки/статусів у `scheduler.ts`; спека `docs/tasks/2026-09-21-sms-campaigns.md` |
@@ -109,6 +110,7 @@ Telegraf, **long-polling**, один інстанс. Деталі — [`artifact
 | `0 4 * * *` | Housekeeping: прибирання трекінгу повідомлень + старих `notifications` |
 | `0 6 * * *` | Імпорт банківських витягів MT940 з Drive → `bank_transactions`/`bank_statements` (ідемпотентний, `services/bankStatements.ts`) + фактури витрат, зведені ЗП, KSeF-синк (вкл. `matchKsefPayments`; статус → settings `ksef_last_sync`) + **архів фактур на Drive** (`services/invoiceArchive.ts`: KSeF-XML і скани, яких ще нема на Диску), контрагенти, авто-«виплачено» авансів, попередження про сплив консентів. Каса зі STAN KASY **більше не синкається** (таблиця виведена 08.2026) |
 | `10 7,11,15,19 * * *` | Оперативний банк (Enable Banking, `services/bankApi.ts`): транзакції+баланси по консентах → одразу матчинг оплат KSeF і авансів; алерти власнику. 4 рази/день — PSD2-ліміт фонових запитів |
+| `30 2 3 * *` | Реєстр адрес PRG: 16 архівів воєводств з GUGiK → `ref_addr_*`, далі автопривʼязка старих адрес анкет (`services/addressRegistry.ts`, `refReview.ts`; `ADDRESS_SYNC_ENABLED=0` вимикає) |
 | `0 9 1 * *` | Місячний CFO-звіт за попередній місяць (`services/cfo.ts`) |
 | `0 8 * * 1` | Автопарк: дайджест спливу страховок/техоглядів (30 дн) → головний водій + головний адмін (`services/fleet.ts`) |
 | `*/15 * * * *` | Семпл здоровʼя сервера: loadavg + MemAvailable з `/proc/meminfo` → ролінг-вікно 7 днів у `settings` (`server_stats_samples`); диск ≥90% → негайний алерт, раз на день (`services/serverStats.ts`) |

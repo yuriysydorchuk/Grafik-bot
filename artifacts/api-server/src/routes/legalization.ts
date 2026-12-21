@@ -502,6 +502,12 @@ router.patch("/worker-documents/:id/legal", LG, async (req, res) => {
       patch.attrs = Object.keys(merged).length ? merged : null;
     }
   }
+  // інший заклад вписано текстом (обидва без uuid) — ручна перевірка стосувалась попереднього тексту; знімаємо,
+  // якщо в цьому ж запиті її не поставили знову (#86, ревʼю 21.12.2026)
+  if (patch.issuer !== undefined && (patch.issuer ?? null) !== (before.issuer ?? null) && !(b.attrs && typeof b.attrs === "object" && "schoolManualOk" in b.attrs)) {
+    const cur = (patch.attrs !== undefined ? patch.attrs : before.attrs) as Record<string, unknown> | null;
+    if (cur && typeof cur === "object" && "schoolManualOk" in cur) { const { schoolManualOk: _drop, ...rest } = cur; patch.attrs = Object.keys(rest).length ? rest : null; }
+  }
   if (b.replacesDocumentId !== undefined) {
     if (b.replacesDocumentId === null || b.replacesDocumentId === "") patch.replacesDocumentId = null;
     else {

@@ -96,7 +96,7 @@ async function truncateAll(): Promise<void> {
     "tasks, task_assignees, task_comments, task_events, task_templates, task_auto_rules, feedback_reports, feedback_attachments, feedback_comments, feedback_votes, " +
     "funnels, candidates, candidate_activity, sms_campaigns, sms_recipients, sms_events, " +
     "expense_categories, counterparty_rules, " +
-    "payroll_sources, payroll_factory_months, ref_schools, ref_addr_places, ref_addr_streets, ref_addr_codes, ref_registry_state, ref_tax_office_streets RESTART IDENTITY CASCADE",
+    "payroll_sources, payroll_factory_months, ref_schools, ref_addr_places, ref_addr_streets, ref_addr_codes, ref_registry_state, ref_tax_office_streets, ref_review_log RESTART IDENTITY CASCADE",
   ));
 }
 

@@ -157,6 +157,8 @@ export function startScheduler() {
       const { syncAddressRegistry } = await import("./addressRegistry");
       const r = await syncAddressRegistry();
       logger.info(r, "🏠 PRG: реєстр адрес оновлено");
+      // старі адреси анкет: точні збіги привʼязуються самі, решта — у «до розбору» (#86)
+      if (r.ok.length) { const { autoLinkAddresses } = await import("./refReview"); logger.info({ linked: await autoLinkAddresses() }, "🏠 PRG: автопривʼязка адрес"); }
       if (r.failed.length) void sendAlert({ service: "cron", kind: "prg", source: "addressRegistry", message: `Реєстр адрес: не оновлено воєводства ${r.failed.join(", ")}` });
     };
     addressRegistryTask = cron.schedule("30 2 3 * *", () => { void runAddr(false).catch(e => logger.warn({ err: e }, "PRG sync failed")); }, { timezone: TZ });
@@ -171,6 +173,8 @@ export function startScheduler() {
       if (one) return;
       const { syncRadonSchools } = await import("./radon");
       logger.info(await syncRadonSchools(), "🎓 RAD-on: довідник вузів заповнено");
+      const { autoLinkSchools } = await import("./refReview");
+      logger.info({ linked: await autoLinkSchools() }, "🎓 RAD-on: автопривʼязка вузів");
     })().catch(e => logger.warn({ err: e }, "radon initial sync failed"));
   }, 30_000).unref();
 
@@ -249,6 +253,9 @@ export function startScheduler() {
         try { const { syncRadonSchools } = await import("./radon"); logger.info(await syncRadonSchools(), "🎓 RAD-on: довідник вузів оновлено"); }
         catch (e) { logger.warn({ err: e }, "radon sync failed"); }
       }
+      // нові/виправлені вільнотекстові вуз і адреса (офісні правки, імпорти) — точні збіги привʼязуються самі (#86)
+      try { const { autoLinkAll } = await import("./refReview"); const r = await autoLinkAll(); if (r.schools || r.addresses) logger.info(r, "📚 довідники: автопривʼязка"); }
+      catch (e) { logger.warn({ err: e }, "ref autolink failed"); }
       // протухлі тимчасові скани karta pobytu (analyze без confirm, >24 год)
       try { const { cleanupResidenceCardTmp } = await import("../routes/residenceCardScan"); cleanupResidenceCardTmp(); } catch { /* best-effort */ }
       try {

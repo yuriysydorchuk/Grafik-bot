@@ -151,9 +151,10 @@ router.put("/workers/:id/questionnaire", WD, async (req, res) => {
   // «вручну» — як вписано; правка полів адреси без вибору з довідника знімає стару привʼязку («до розбору»)
   for (const a of ["reg", "zam"] as const) {
     const sent = body[`${a}Simc`] !== undefined || body[`${a}Manual`] !== undefined;
-    const touched = ADDR_PARTS.some(k => patch[`${a}${k}`] !== undefined);
+    // номер будинку й індекс привʼязки не визначають — їх правка без вибору з довідника привʼязку не знімає
+    const touched = (["Wojewodztwo", "Powiat", "Gmina", "Miejscowosc", "Ulica"] as const).some(k => patch[`${a}${k}`] !== undefined && patch[`${a}${k}`] !== ((existing as Record<string, unknown> | undefined)?.[`${a}${k}`] ?? null));
     if (!sent && !touched) continue;
-    if (!sent) { Object.assign(patch, { [`${a}Simc`]: null, [`${a}Ulic`]: null, [`${a}Manual`]: false }); continue; }
+    if (!sent) { Object.assign(patch, { [`${a}Simc`]: null, [`${a}Ulic`]: null }); continue; }
     const cur = { ...existing, ...patch } as Record<string, unknown>;
     const names = Object.fromEntries(ADDR_PARTS.map(k => [k, String(cur[`${a}${k}`] ?? "").trim()])) as Parameters<typeof linkAddress>[2];
     const r = await linkAddress(a, body, names);

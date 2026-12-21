@@ -23,9 +23,10 @@ import { TasksSettings } from "./TasksSettings";
 import { PracaGovSettings } from "./PracaGovSettings";
 import { FeedbackSettings } from "./FeedbackSettings";
 import ContractDataSettings from "./ContractDataSettings";
+import RegistriesSettings from "./RegistriesSettings";
 import { canAccessPage } from "../lib/roles";
 
-type TabId = "general" | "companies" | "factories" | "positions" | "contractData" | "documents" | "legalRules" | "pracaGov" | "tasks" | "funnels" | "email" | "gratyfikant" | "feedback" | "users";
+type TabId = "general" | "companies" | "factories" | "positions" | "contractData" | "documents" | "legalRules" | "pracaGov" | "tasks" | "funnels" | "email" | "gratyfikant" | "feedback" | "registries" | "users";
 // scoped — вкладка працює для адміна з доступом по містах/фабриках (lib/scope.ts SCOPE_RULES); решту такому
 // адміну не показуємо: їхні ендпойнти для скоупу закриті (403 на кожен запит)
 const TABS: { id: TabId; label: string; show: (me: Me) => boolean; scoped?: boolean }[] = [
@@ -44,6 +45,8 @@ const TABS: { id: TabId; label: string; show: (me: Me) => boolean; scoped?: bool
   { id: "email", label: "Email-шаблони", show: m => can(m, "editData"), scoped: true },
   { id: "gratyfikant", label: "Gratyfikant", show: m => can(m, "svodniSensitive") },
   { id: "feedback", label: "Зголошення", show: m => m.isMain },
+  // довідники (вузи, адреси, банки…) і «до розбору» старих вільнотекстових значень (#86)
+  { id: "registries", label: "Довідники", show: m => can(m, "editData") || can(m, "workerDocs") },
   { id: "users", label: "Користувачі та ролі", show: m => m.isMain },
 ];
 
@@ -86,6 +89,7 @@ export default function Settings() {
       {active === "gratyfikant" && <GratyfikantSettings />}
       {active === "tasks" && <TasksSettings />}
       {active === "feedback" && <FeedbackSettings />}
+      {active === "registries" && <RegistriesSettings />}
       {active === "users" && me && <Admins me={me} />}
     </>
   );

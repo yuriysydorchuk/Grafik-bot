@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS ref_addr_codes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ref_addr_codes_uniq ON ref_addr_codes (kod, simc, ulic);
 CREATE INDEX IF NOT EXISTS ref_addr_codes_simc_idx ON ref_addr_codes (simc, ulic);
+-- пошук за початком поштового індексу («20-0…») — LIKE з префіксом потребує text_pattern_ops
+CREATE INDEX IF NOT EXISTS ref_addr_codes_kod_prefix ON ref_addr_codes (kod text_pattern_ops);
 CREATE TABLE IF NOT EXISTS ref_registry_state (
   key text PRIMARY KEY,
   refreshed_at timestamp,

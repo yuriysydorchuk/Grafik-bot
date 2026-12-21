@@ -50,6 +50,7 @@ import feedbackRouter from "./feedback";
 import activityRouter from "./activity";
 import contractDataRouter from "./contractData";
 import cashPayoutsRouter from "./cashPayouts";
+import registriesRouter from "./registries";
 
 const router: IRouter = Router();
 
@@ -74,6 +75,7 @@ router.use(signupLinksRouter); // /signup-links — персональні лі�
 router.use(pracaGovRouter); // /praca-gov — робот подачі powiadomienia PSZ-PPWPU (cap legalization)
 router.use(pracaGovReferenceRouter); // /praca-gov/reference — довідкові дані форми (фірми/фабрики/посади), cap legalization
 router.use(cashPayoutsRouter); // /cash-payouts — Dowód wypłaty (#87): видачі готівки з документом
+router.use(registriesRouter); // /registries — Налаштування → «Довідники» і «до розбору» (#86; editData | workerDocs)
 router.use(contractDataRouter); // /contract-data — «Дані для умов»: офіційна частина фабрики й посади (editData | contractData)
 router.use(fleetRouter);
 router.use(transportRouter);

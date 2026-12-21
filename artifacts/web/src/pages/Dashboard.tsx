@@ -310,6 +310,10 @@ const ATTN_TONE = {
 
 function AttentionPanel({ a }: { a: Attention }) {
   const t = useT();
+  const me = useMe();
+  // «до розбору» довідників (#86): старі вуз/адреса без привʼязки — для тих, хто їх веде
+  const regAccess = !!me && (can(me, "editData") || can(me, "workerDocs")) && !me.scope;
+  const { data: reg } = useQuery<{ schools: number; addresses: number }>({ queryKey: ["registries-count"], queryFn: () => get("/registries/review-count"), enabled: regAccess, staleTime: 600_000 });
   const all: { count: number; label: string; href: string; icon: LucideIcon; tone: keyof typeof ATTN_TONE }[] = [
     { count: a.unmarkedAttendance, label: t("змін без відмітки присутності"), href: "/schedule", icon: ClipboardCheck, tone: "rose" },
     { count: a.driverGaps, label: t("змін без водія (завіз)"), href: "/schedule", icon: Truck, tone: "rose" },
@@ -322,6 +326,7 @@ function AttentionPanel({ a }: { a: Attention }) {
     { count: a.legalityIllegal, label: t("без підстави легалізації / без даних"), href: "/legalization?status=illegal", icon: ShieldAlert, tone: "rose" },
     { count: a.legalityExpiring, label: t("строки легалізації в червоній зоні (≤{n} дн.)", { n: a.legalityUrgentDays ?? 7 }), href: "/legalization?soon=1&all=1", icon: Clock3, tone: "rose" },
     { count: a.pendingDocUploads, label: t("документи з бота на перевірці"), href: "/legalization?review=1&all=1", icon: FileCheck2, tone: "amber" },
+    { count: (reg?.schools ?? 0) + (reg?.addresses ?? 0), label: t("вузів і адрес не привʼязано до довідників"), href: "/settings?tab=registries", icon: Link2Off, tone: "amber" },
   ];
   const items = all.filter(i => i.count > 0);
 

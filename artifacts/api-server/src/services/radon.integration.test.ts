@@ -117,6 +117,19 @@ test("документ: schoolUuid лише з довідника, ручна п
   assert.equal((row!.attrs as any).schoolUuid, "lodz");
   cands = (await collectCandidates()).filter(c => c.rule === "school_check");
   assert.equal(cands.length, 0, "«Działająca» — задачі нема");
+
+  // заклад без довідника: перевірка вручну стосується вписаного тексту — інша назва (без attrs у запиті) її знімає
+  const plain = (body: Record<string, unknown>) => request(app).patch(`/api/worker-documents/${d!.id}/legal`).set("Cookie", cookie).set(H).send(body);
+  assert.equal((await plain({ issuer: "Szkoła Y", attrs: { schoolUuid: null, schoolManualOk: true } })).status, 200);
+  [row] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.id, d!.id));
+  assert.ok((row!.attrs as any).schoolManualOk, "печатка стоїть");
+  assert.equal((await plain({ issuer: "Szkoła Y" })).status, 200);
+  [row] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.id, d!.id));
+  assert.ok((row!.attrs as any).schoolManualOk, "та сама назва — печатка лишається");
+  assert.equal((await plain({ issuer: "Szkoła Z" })).status, 200);
+  [row] = await db.select().from(workerDocumentsTable).where(eq(workerDocumentsTable.id, d!.id));
+  assert.equal((row!.attrs as any).schoolManualOk, undefined, "інша назва — печатку знято");
+  assert.equal((row!.attrs as any).studyMode, "stationary", "інші атрибути лишились");
 });
 
 test("анкета: schoolUuid з довідника ставить назву, зміна назви без uuid знімає привʼязку", opts, async () => {

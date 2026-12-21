@@ -3248,7 +3248,7 @@ export const refAddrCodesTable = pgTable("ref_addr_codes", {
   simc: text("simc").notNull(),
   ulic: text("ulic").notNull(),
   numbers: text("numbers").array(),              // лише коли на вулиці кілька кодів: номери будинків з цим кодом
-}, (t) => [uniqueIndex("ref_addr_codes_uniq").on(t.kod, t.simc, t.ulic), index("ref_addr_codes_simc_idx").on(t.simc, t.ulic)]);
+}, (t) => [uniqueIndex("ref_addr_codes_uniq").on(t.kod, t.simc, t.ulic), index("ref_addr_codes_simc_idx").on(t.simc, t.ulic), index("ref_addr_codes_kod_prefix").on(t.kod.op("text_pattern_ops"))]);
 
 // Стан довідників (вкладка «Довідники»): коли й скільки оновлено кожне джерело
 export const refRegistryStateTable = pgTable("ref_registry_state", {
@@ -3268,3 +3268,18 @@ export const refTaxOfficeStreetsTable = pgTable("ref_tax_office_streets", {
   confirmations: integer("confirmations").notNull().default(1),
   lastAt: timestamp("last_at").notNull().defaultNow(),
 }, (t) => [uniqueIndex("ref_tax_office_streets_uniq").on(t.simc, t.ulic, t.office)]);
+
+// «До розбору» довідників (#86): журнал привʼязок написання до запису довідника. kind school|address;
+// spelling — нормалізоване написання (ключ групи); target — uuid вузу / «simc|ulic», NULL = «лишити як є»
+// (закордонний вуз, адреса поза реєстром — з розбору зникає); admin_id NULL — автопривʼязка точного збігу.
+export const refReviewLogTable = pgTable("ref_review_log", {
+  id: serial("id").primaryKey(),
+  kind: text("kind").notNull(),
+  spelling: text("spelling").notNull(),
+  sample: text("sample"),
+  target: text("target"),
+  targetLabel: text("target_label"),
+  rows: integer("rows").notNull().default(0),
+  adminId: integer("admin_id").references(() => adminsTable.id),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (t) => [index("ref_review_log_kind_spelling").on(t.kind, t.spelling)]);

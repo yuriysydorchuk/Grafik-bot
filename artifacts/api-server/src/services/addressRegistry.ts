@@ -11,6 +11,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createInflateRaw } from "node:zlib";
+import { randomBytes } from "node:crypto";
 import {
   db, refAddrPlacesTable, refAddrStreetsTable, refAddrCodesTable, refRegistryStateTable, refTaxOfficeStreetsTable,
 } from "@workspace/db";
@@ -130,6 +131,13 @@ export async function saveVoivodeship(woj: string, agg: AddressAgg): Promise<num
     await tx.delete(refAddrCodesTable).where(inArray(refAddrCodesTable.simc, old));
     await tx.delete(refAddrStreetsTable).where(inArray(refAddrStreetsTable.simc, old));
     await tx.delete(refAddrPlacesTable).where(like(refAddrPlacesTable.terytGmi, `${woj}%`));
+    // місцевість, яку раніше записало інше воєводство (зміна адмінподілу), — її старі вулиці й індекси теж геть
+    for (let i = 0; i < places.length; i += 1000) {
+      const simcs = places.slice(i, i + 1000).map(p => p.simc);
+      await tx.delete(refAddrCodesTable).where(inArray(refAddrCodesTable.simc, simcs));
+      await tx.delete(refAddrStreetsTable).where(inArray(refAddrStreetsTable.simc, simcs));
+      await tx.delete(refAddrPlacesTable).where(inArray(refAddrPlacesTable.simc, simcs));
+    }
     for (let i = 0; i < places.length; i += 1000) await tx.insert(refAddrPlacesTable).values(places.slice(i, i + 1000)).onConflictDoNothing();
     for (let i = 0; i < streets.length; i += 1000) await tx.insert(refAddrStreetsTable).values(streets.slice(i, i + 1000)).onConflictDoNothing();
     for (let i = 0; i < codes.length; i += 1000) await tx.insert(refAddrCodesTable).values(codes.slice(i, i + 1000)).onConflictDoNothing();
@@ -157,7 +165,13 @@ export async function importVoivodeshipZip(woj: string, zipFile: string): Promis
 }
 
 // Місячний синк (scheduler): воєводства по черзі; збій одного не зупиняє решту й не чіпає його старі дані
-export async function syncAddressRegistry(opts: { voivodeships?: readonly string[]; fetcher?: typeof fetch } = {}): Promise<{ ok: string[]; failed: string[] }> {
+// крон, стартовий синк і ручна кнопка — у тому самому процесі: другий виклик чекає на перший, а не качає паралельно
+let inflight: Promise<{ ok: string[]; failed: string[] }> | null = null;
+export function syncAddressRegistry(opts: { voivodeships?: readonly string[]; fetcher?: typeof fetch } = {}): Promise<{ ok: string[]; failed: string[] }> {
+  if (!inflight) inflight = runAddressSync(opts).finally(() => { inflight = null; });
+  return inflight;
+}
+async function runAddressSync(opts: { voivodeships?: readonly string[]; fetcher?: typeof fetch }): Promise<{ ok: string[]; failed: string[] }> {
   const fetcher = opts.fetcher ?? fetch;
   const ok: string[] = [], failed: string[] = [];
   const list = opts.voivodeships ?? VOIVODESHIP_CODES;
@@ -169,8 +183,9 @@ export async function syncAddressRegistry(opts: { voivodeships?: readonly string
     await setState("prg", { error: `джерело недоступне: ${String(e?.message ?? e).slice(0, 200)}` }).catch(() => {});
     return { ok, failed: [...list] };
   }
+  await setState("prg", { ok: true }).catch(() => {});
   for (const woj of list) {
-    const file = path.join(tmpdir(), `prg-${woj}-${process.pid}.zip`);
+    const file = path.join(tmpdir(), `prg-${woj}-${process.pid}-${randomBytes(4).toString("hex")}.zip`);
     try {
       const res = await fetcher(PRG_URL(woj), { signal: AbortSignal.timeout(15 * 60_000) });
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
@@ -204,13 +219,14 @@ export async function searchPlaces(q: string, limit = 20): Promise<PlaceHit[]> {
   const code = s.replace(/\s/g, "").match(/^(\d{2})-?(\d{0,3})$/);
   if (code) {
     const prefix = `${code[1]}-${code[2]}`;
-    const rows = await db.select({ simc: refAddrCodesTable.simc, codes: sql<string[]>`array_agg(distinct ${refAddrCodesTable.kod} order by ${refAddrCodesTable.kod})` })
-      .from(refAddrCodesTable).where(like(refAddrCodesTable.kod, `${prefix}%`)).groupBy(refAddrCodesTable.simc).limit(500);
-    if (!rows.length) return [];
-    const places = await db.select().from(refAddrPlacesTable).where(inArray(refAddrPlacesTable.simc, rows.map(r => r.simc)))
+    const rows = await db.select({
+      simc: refAddrPlacesTable.simc, name: refAddrPlacesTable.name, gmina: refAddrPlacesTable.gmina, terytGmi: refAddrPlacesTable.terytGmi,
+      codes: sql<string[]>`array_agg(distinct ${refAddrCodesTable.kod} order by ${refAddrCodesTable.kod})`,
+    }).from(refAddrCodesTable).innerJoin(refAddrPlacesTable, eq(refAddrPlacesTable.simc, refAddrCodesTable.simc))
+      .where(like(refAddrCodesTable.kod, `${prefix}%`))
+      .groupBy(refAddrPlacesTable.simc, refAddrPlacesTable.name, refAddrPlacesTable.gmina, refAddrPlacesTable.terytGmi, refAddrPlacesTable.points)
       .orderBy(desc(refAddrPlacesTable.points)).limit(lim);
-    const codesOf = new Map(rows.map(r => [r.simc, r.codes]));
-    return places.map(p => placeView(p, codesOf.get(p.simc)));
+    return rows.map(p => placeView(p, p.codes));
   }
   const n = normAddr(s);
   if (n.length < 2) return [];

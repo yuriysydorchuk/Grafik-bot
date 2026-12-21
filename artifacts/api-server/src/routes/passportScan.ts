@@ -537,7 +537,7 @@ router.post("/passport-scan/:token/questionnaire", async (req, res) => {
     bankName: v.noBankAccount ? null : bankNameFromIban(v.bankIban) ?? v.bankName, bankIban: v.noBankAccount ? null : v.bankIban,
     ...(v.noBankAccount ? { payoutMethod: "reka" } : {}),
     phone: v.phone, email: v.email, taxOffice: v.taxOffice, nfzBranch: v.nfzBranch,
-    isStudent: v.isStudent, schoolName: v.schoolName, ...("error" in school ? {} : { schoolUuid: school.schoolUuid ?? null }), hasOtherEmployment: v.hasOtherEmployment, otherEmploymentNote: v.otherEmploymentNote,
+    isStudent: v.isStudent, schoolName: v.schoolName, ...("error" in school || !("schoolUuid" in school) ? {} : { schoolUuid: school.schoolUuid ?? null }), hasOtherEmployment: v.hasOtherEmployment, otherEmploymentNote: v.otherEmploymentNote,
     isRegisteredUnemployed: v.isRegisteredUnemployed, emergencyContact: v.emergencyContact, nip: v.nip, pit0: v.pit0,
     ankietaInnyPracodawca: v.ankietaInnyPracodawca, ankietaEmeryt: v.ankietaEmeryt, ankietaRencista: v.ankietaRencista,
     ankietaNiepelnosprawnosc: v.ankietaNiepelnosprawnosc, ankietaSkladkaChorobowa: v.ankietaSkladkaChorobowa,
