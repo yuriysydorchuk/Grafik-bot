@@ -28,7 +28,12 @@ async function otherLiveOnFactory(c: typeof contractsTable.$inferSelect, date: s
   return rows.map(r => r.id).filter(id => !events.has(id));
 }
 
-export async function setContractTermination(contractId: number, input: { date: string; by: TerminationBy }, adminId: number | null) {
+/**
+ * Поставити виповідзення на саму умову: дата + ініціатор + журнал + wypowiedzenie на підпис (dedup — ключ
+ * задачі `<kind>:<contractId>`). Робота на фабриці тут НЕ закінчується — це робить виклик зверху
+ * (setContractTermination або «Закінчити роботу», services/endWork.ts).
+ */
+export async function markContractTermination(contractId: number, input: { date: string; by: TerminationBy }, adminId: number | null) {
   if (!isDate(input.date)) throw new Error("Дата — формат YYYY-MM-DD");
   const by: TerminationBy = input.by === "company" ? "company" : "worker";
   const [c] = await db.select().from(contractsTable).where(eq(contractsTable.id, contractId));
@@ -43,22 +48,23 @@ export async function setContractTermination(contractId: number, input: { date: 
   if (from && input.date < from) throw new Error(`Дата раніше початку умови (${from})`);
   if (to && input.date > to) throw new Error(`Умова й так закінчується ${to} — виповідзення має бути не пізніше`);
 
-  const prev = c.terminationDate ? `${dateStr(c.terminationDate)} (${c.terminationBy ?? "worker"})` : null;
   await db.update(contractsTable).set({ terminationDate: input.date, terminationBy: by, terminationSetAt: new Date(), terminationSetBy: adminId, updatedAt: new Date() })
     .where(eq(contractsTable.id, c.id));
-  await db.insert(workerChangesTable).values({ workerId: c.workerId, field: "contractTermination", oldValue: prev, newValue: `${input.date} (${by}) #${c.id}`, effectiveDate: warsawToday(), adminId }).catch(() => {});
+  await db.insert(workerChangesTable).values({ workerId: c.workerId, field: "contractTermination", oldValue: null, newValue: `${input.date} (${by}) #${c.id}`, effectiveDate: warsawToday(), adminId }).catch(() => {});
 
-  // wypowiedzenie одразу на підпис (той самий механізм, що при звільненні; dedup — ключ задачі `<kind>:<contractId>`)
-  let docId: number | null = c.terminationDocId ?? null;
-  if (docId == null) {
-    const kind = by === "company" ? WYPOW_FIRMA_KIND : WYPOW_KIND;
-    docId = await issueEventDocId({
-      kind, contract: c, worker: { id: w.id, fullName: w.fullName }, dateTo: input.date, stamp: by === "company", actorAdminId: adminId,
-      title: by === "company" ? `Wypowiedzenie umowy zlecenia (від фірми) — надіслати на підпис: ${w.fullName}` : `Wypowiedzenie umowy zlecenia (від працівника) — надіслати на підпис: ${w.fullName}`,
-      checklistFirst: by === "company" ? "Переглянути wypowiedzenie (PDF у задачі; печатка фірми вже стоїть, працівник підписує отримання)" : "Переглянути wypowiedzenie (PDF у задачі; підписує працівник)",
-    });
-    if (docId != null) await db.update(contractsTable).set({ terminationDocId: docId }).where(eq(contractsTable.id, c.id));
-  }
+  // wypowiedzenie одразу на підпис (той самий механізм, що при звільненні)
+  const kind = by === "company" ? WYPOW_FIRMA_KIND : WYPOW_KIND;
+  const docId = await issueEventDocId({
+    kind, contract: c, worker: { id: w.id, fullName: w.fullName }, dateTo: input.date, stamp: by === "company", actorAdminId: adminId,
+    title: by === "company" ? `Wypowiedzenie umowy zlecenia (від фірми) — надіслати на підпис: ${w.fullName}` : `Wypowiedzenie umowy zlecenia (від працівника) — надіслати на підпис: ${w.fullName}`,
+    checklistFirst: by === "company" ? "Переглянути wypowiedzenie (PDF у задачі; печатка фірми вже стоїть, працівник підписує отримання)" : "Переглянути wypowiedzenie (PDF у задачі; підписує працівник)",
+  });
+  if (docId != null) await db.update(contractsTable).set({ terminationDocId: docId }).where(eq(contractsTable.id, c.id));
+  return { contract: { ...c, terminationDate: input.date, terminationBy: by }, docId };
+}
+
+export async function setContractTermination(contractId: number, input: { date: string; by: TerminationBy }, adminId: number | null) {
+  const { contract: c, docId } = await markContractTermination(contractId, input, adminId);
 
   // остання жива умова на фабриці → профільне виповідзення по фабриці (крон/негайно — як раніше)
   const others = await otherLiveOnFactory(c, input.date);
@@ -69,7 +75,7 @@ export async function setContractTermination(contractId: number, input: { date: 
     else { factoryLevel = true; firedNow = r.firedNow; }
   } else if (input.date <= warsawToday()) {
     await closeContractByTermination(c.id, input.date);
-    await afterContractOnlyClose(c.workerId, c.factoryId, input.date, adminId, c.id);
+    await afterContractOnlyClose(c.workerId, c.factoryId!, input.date, adminId, c.id);
   }
   return { ok: true as const, docId, factoryLevel, firedNow, othersOnFactory: others.length };
 }
@@ -101,7 +107,7 @@ export async function clearContractTermination(contractId: number, adminId: numb
 }
 
 /** Закрити умову датою виповідзення (без звільнення з фабрики). */
-async function closeContractByTermination(contractId: number, date: string): Promise<void> {
+export async function closeContractByTermination(contractId: number, date: string): Promise<void> {
   await db.update(contractsTable).set({
     dateTo: date, updatedAt: new Date(),
     data: sql`coalesce(${contractsTable.data}, '{}'::jsonb) || ${JSON.stringify({ [DATA_TERMINATED_BY_CONTRACT]: date, _endedAtFactory: date })}::jsonb`,
@@ -125,7 +131,10 @@ export async function applyDueContractTerminations(today = warsawToday()): Promi
     if (!w?.isActive || c.factoryId == null) continue;
     const others = await otherLiveOnFactory(c, date);
     const profileSame = !!w.td && dateStr(w.td) === date && (w.tf == null || w.tf === c.factoryId);
-    if (profileSame && !others.length) continue; // профільне виповідзення на ту саму дату — fireDueTerminations закриє умови й фабрику сам
+    // профільне виповідзення на ту саму дату — fireDueTerminations закриє умови й фабрику сам; «з усіх» (tf null)
+    // закриває всі умови разом, тож і другу умову на тій самій фабриці не чіпаємо (інакше вона закрилась би
+    // «лише умовою» без маркера звільнення, і «звільнили помилково» не повернуло б їй кінець)
+    if (profileSame && (!others.length || w.tf == null)) continue;
     if (profileSame && others.length && w.tf === c.factoryId) {
       // після планування на фабриці зʼявилась інша жива умова — фабрику не закриваємо, лише цю умову (ревʼю codex)
       const r = await setTerminationDate(c.workerId, null, null, null);
@@ -135,7 +144,11 @@ export async function applyDueContractTerminations(today = warsawToday()): Promi
     n++;
     if (!others.length) {
       const r = await endWorkerAtFactory({ workerId: c.workerId, factoryId: c.factoryId, date, adminId: null, source: "cron" });
-      if (!r.ok) logger.warn({ contractId: c.id, error: r.error }, "contract termination cron: factory end failed");
+      if (!r.ok) {
+        logger.warn({ contractId: c.id, error: r.error }, "contract termination cron: factory end failed");
+        // фабрику вже закінчили раніше (умова пережила привʼязку) — лише документи по цій умові
+        if (r.error === "Працівник не працює на цій фабриці") await afterContractOnlyClose(c.workerId, c.factoryId, date, null, c.id);
+      }
     } else await afterContractOnlyClose(c.workerId, c.factoryId, date, null, c.id);
   }
   return n;
@@ -143,7 +156,7 @@ export async function applyDueContractTerminations(today = warsawToday()): Promi
 
 /** Умову закрито без виходу з фабрики (інша жива умова лишилась): ZWUA по фірмі цієї умови, якщо з нею
  *  більше не працює, + zaświadczenie — той самий ланцюжок, що по фабриці (маркер _endedAtFactory уже стоїть). */
-async function afterContractOnlyClose(workerId: number, factoryId: number, date: string, adminId: number | null, contractId: number): Promise<void> {
+export async function afterContractOnlyClose(workerId: number, factoryId: number, date: string, adminId: number | null, contractId: number): Promise<void> {
   const [w] = await db.select().from(workersTable).where(eq(workersTable.id, workerId));
   if (!w) return;
   const { startFactoryEndFlow } = await import("./terminationFlow");

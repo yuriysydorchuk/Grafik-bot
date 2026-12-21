@@ -43,7 +43,8 @@ import { WorkerTasksBlock, WorkerUpcomingEvents } from "../components/TasksWidge
 import { WorkerModal } from "../components/WorkerModal";
 import { MergeWorkerModal } from "../components/MergeWorkerModal";
 import { PassportAnketaSyncModal, type PassportDiff } from "../components/PassportAnketaSyncModal";
-import { FireModal, fireToastText, type FireExtra, type FireResponse } from "./Workers";
+import { EndWorkModal } from "../components/EndWorkModal";
+import { TerminationEmailModal } from "../components/TerminationEmailModal";
 import { copyText, dateForCopy, linkNotSentToast } from "../lib/clipboard";
 import { CopyBtn, CopyInput } from "../components/CopyField";
 import { useConfirm } from "../components/confirm";
@@ -189,11 +190,6 @@ export default function WorkerDetail() {
   const editEntry = useMutation({
     mutationFn: (v: { id: number; hoursOverride?: number | null; status?: string; factoryId?: number }) => patch(`/worker-days/entry/${v.id}`, v),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["worker", id] }); qc.invalidateQueries({ queryKey: ["worker-days"] }); qc.invalidateQueries({ queryKey: ["hours"] }); toast.success(t("Збережено")); },
-    onError: (e: any) => toast.error(e.message),
-  });
-  const fire = useMutation({
-    mutationFn: (v: { offerReport: boolean; date: string } & FireExtra) => post<FireResponse>(`/workers/${id}/fire`, v),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["worker", id] }); qc.invalidateQueries({ queryKey: ["workers"] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); qc.invalidateQueries({ queryKey: ["worker-contracts"] }); qc.invalidateQueries({ queryKey: ["tasks"] }); setFiring(false); toast.success(t("Працівника звільнено"), { description: fireToastText(r, t) }); },
     onError: (e: any) => toast.error(e.message),
   });
   // чорний список (21.09.2026): лише cap deleteWorkers (власник); причина — в модалці нижче
@@ -345,8 +341,8 @@ export default function WorkerDetail() {
               {w.doNotHire && <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-xs font-semibold text-white" title={w.doNotHireReason ?? ""}><Ban className="h-3 w-3" /> {t("Чорний список")}{w.doNotHireReason ? `: ${w.doNotHireReason}` : ""}</span>}
               {w.isActive && w.terminationDate && <Badge color="amber">{w.terminationFactoryId != null ? `${t("йде з")} ${factories.find(f => f.id === w.terminationFactoryId)?.name ?? `#${w.terminationFactoryId}`} ` : `${t("звільнення з")} `}{fmtDocDate(w.terminationDate)}</Badge>}
               {w.isActive && canLifecycle && (
-                <button type="button" onClick={() => setFiring(true)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700 hover:bg-rose-100">
-                  <UserX className="h-3.5 w-3.5" /> {t("Звільнити")}
+                <button type="button" onClick={() => setFiring(true)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700 hover:bg-rose-100" title={t("Закінчити роботу: усі умови й фабрики людини в одному вікні — документи по кожній умові, звільнення або лише фабрика")}>
+                  <UserX className="h-3.5 w-3.5" /> {t("Закінчити роботу")}
                 </button>
               )}
               {w.isActive && canLifecycle && w.factoryId != null && (
@@ -459,7 +455,7 @@ export default function WorkerDetail() {
                 й графік, не про гроші; перенесено з «Фінанси» для балансу колонок. */}
             <EmploymentDateRow workerId={w.id} date={w.employmentStartDate ?? null} readOnly={w.payoutPrefKind === undefined} onRequest={requestChange} />
             <FirstWorkDateRow workerId={w.id} date={w.firstWorkDate ?? null} byFactory={w.firstWorkDates ?? []} readOnly={!canEdit} />
-            {w.isActive && <TerminationRow workerId={w.id} date={w.terminationDate ?? null} factoryId={w.terminationFactoryId ?? null} primaryFactoryId={w.factoryId} factories={factories} readOnly={!canLifecycle} />}
+            {w.isActive && w.terminationDate && <TerminationRow workerId={w.id} date={w.terminationDate} factoryId={w.terminationFactoryId ?? null} factories={factories} readOnly={!canLifecycle} />}
             {!w.isActive && w.status === "fired" && <FireDateRow workerId={w.id} firedAt={w.firedAt} readOnly={!canLifecycle} />}
             <NotifyHoursRows workerId={w.id} rows={w.notifyHoursByFactory ?? []} shared={w.notifyHours ?? null} onRequest={requestChange} />
           </InfoGroup>
@@ -692,7 +688,7 @@ export default function WorkerDetail() {
         </Modal>
       )}
       {transferring && <TransferModal worker={{ id: w.id, fullName: w.fullName, factoryId: w.factoryId }} factories={factories} companies={companies} canGenerate={can(me, "workerDocs")} onClose={() => setTransferring(false)} />}
-      {firing && <FireModal worker={{ fullName: w.fullName, telegramId: w.telegramId }} loading={fire.isPending} onClose={() => setFiring(false)} onFire={(offerReport, date, extra) => fire.mutate({ offerReport, date, ...extra })} />}
+      {firing && <EndWorkModal worker={{ id: w.id, fullName: w.fullName, telegramId: w.telegramId }} onClose={() => setFiring(false)} />}
       {restoring && <RestoreWorkerModal worker={w} factories={factories} loading={restore.isPending} onClose={() => setRestoring(false)} onRestore={(factoryId, force, mistaken) => restore.mutate({ factoryId, force, mistaken })} />}
       {merging && <MergeWorkerModal worker={{ id: w.id, fullName: w.fullName }} onClose={() => setMerging(false)} />}
       {blacklisting && (
@@ -1808,7 +1804,8 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
   const t = useT();
   const confirm = useConfirm();
   // звільненому «Виповідзення» вже не поставити (сервер: 400 «Працівник уже звільнений», зголошення #10) — кнопку ховаємо
-  const workerFired = useQueryClient().getQueryData<{ isActive?: boolean }>(["worker", String(workerId)])?.isActive === false; // ключ профілю — рядковий params.id
+  const cachedWorker = useQueryClient().getQueryData<{ isActive?: boolean; fullName?: string; telegramId?: string | null }>(["worker", String(workerId)]); // ключ профілю — рядковий params.id
+  const workerFired = cachedWorker?.isActive === false;
   const [expanded, setExpanded] = useState(false);
   const [editDates, setEditDates] = useState(false);
   const st = CONTRACT_STATUS[c.status] ?? CONTRACT_STATUS.draft!;
@@ -1872,7 +1869,7 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
   return (
     <div className={cls}>
       {annexOpen && <AnnexModal contractId={c.id} workerId={workerId} current={c} onClose={() => setAnnexOpen(false)} onSaved={() => { setAnnexOpen(false); onSaved(); }} />}
-      {termOpen && <ContractTerminationModal contract={c} workerId={workerId} onClose={() => setTermOpen(false)} onSaved={() => { setTermOpen(false); onSaved(); }} />}
+      {termOpen && <EndWorkModal worker={{ id: workerId, fullName: cachedWorker?.fullName ?? "", telegramId: cachedWorker?.telegramId ?? null }} contractId={c.id} onClose={() => { setTermOpen(false); onSaved(); }} />}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         <Badge color={st.color}>{t(st.label)}</Badge>
         {newVersion && <span className="text-xs text-slate-500">{t("нова версія")}</span>}
@@ -1904,8 +1901,8 @@ function ContractRow({ c, workerId, onSaved, newVersion, archived, showTarget }:
           {!archived && c.status === "signed" && c.factoryId != null && (
             <button type="button" onClick={() => setAnnexOpen(true)} className="rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200" title={t("Аннекс на продовження умови — документ одразу на підпис працівнику")}>{t("Аннекс")}</button>
           )}
-          {!archived && !workerFired && c.status === "signed" && c.factoryId != null && !isEventDoc && !c.terminationDate && (
-            <button type="button" onClick={() => setTermOpen(true)} className="rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100" title={t("Виповідзення цієї умови: дата останнього дня + ініціатор → wypowiedzenie одразу на підпис; у дату умова закриється")}>{t("Виповідзення")}</button>
+          {!archived && !workerFired && (c.status === "signed" || c.status === "worker_signed") && c.factoryId != null && !isEventDoc && !c.terminationDate && (
+            <button type="button" onClick={() => setTermOpen(true)} className="rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100" title={t("Закінчити роботу за цією умовою: дата останнього дня + ініціатор → wypowiedzenie одразу на підпис; у дату умова закриється")}>{t("Закінчити")}</button>
           )}
           {/* звільненому виповідзення не ставиться — кажемо чому, а не ховаємо кнопку мовчки (зголошення #83) */}
           {!archived && workerFired && c.status === "signed" && c.factoryId != null && !isEventDoc && !c.terminationDate && (
@@ -2083,50 +2080,6 @@ function WorkerFamily({ workerId }: { workerId: number }) {
         </Modal>
       )}
     </>
-  );
-}
-// Виповідзення на умові (29.10.2026, рішення власника): останній робочий день + ініціатор (типово працівник,
-// за потреби фірма) → POST /contracts/:id/termination → wypowiedzenie цієї умови одразу на підпис; остання жива
-// умова на фабриці → профільне виповідзення по фабриці (крон / негайно, якщо дата настала). Після збереження —
-// пропозиція листа роботодавцю (як у профільному рядку).
-function ContractTerminationModal({ contract, workerId, onClose, onSaved }: { contract: ContractSummary; workerId: number; onClose: () => void; onSaved: () => void }) {
-  const t = useT();
-  const qc = useQueryClient();
-  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
-  const [date, setDate] = useState("");
-  const [by, setBy] = useState<"worker" | "company">("worker");
-  const [mail, setMail] = useState<string | null>(null);
-  const save = useMutation({
-    mutationFn: () => post<{ docId: number | null; factoryLevel: boolean; firedNow: boolean; othersOnFactory: number }>(`/contracts/${contract.id}/termination`, { date, by }),
-    onSuccess: r => {
-      qc.invalidateQueries({ queryKey: ["worker"] }); qc.invalidateQueries({ queryKey: ["workers"] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); qc.invalidateQueries({ queryKey: ["worker-contracts", workerId] }); qc.invalidateQueries({ queryKey: ["tasks"] });
-      toast.success(r.firedNow ? t("Дата вже настала — умову закрито, роботу на фабриці закінчено") : r.factoryLevel ? t("Виповідзення поставлено: умова й робота на фабриці закінчаться {date}", { date }) : t("Виповідзення поставлено лише на цю умову (на фабриці є інша жива умова)"), {
-        description: r.docId ? t("Wypowiedzenie згенеровано — задача «надіслати на підпис» у виконавця") : t("Wypowiedzenie не згенеровано (нема шаблону або вже є)"),
-      });
-      setMail(date);
-    },
-    onError: (e: any) => toast.error(e.message),
-  });
-  if (mail) return <TerminationEmailModal workerId={workerId} date={mail} factoryId={contract.factoryId} onClose={() => { setMail(null); onSaved(); }} />;
-  return (
-    <Modal open onClose={onClose} title={`${t("Виповідзення умови")} — ${contract.factoryName ?? ""}${contract.companyName ? ` · ${contract.companyName}` : ""}`}>
-      <div className="space-y-3">
-        <p className="text-xs text-slate-500">{t("Умова")}: {fmtPeriod(contract) || t("без дат")}. {t("У вказану дату умова закриється; wypowiedzenie цієї умови згенерується одразу, а на підпис піде після перевірки — задачею виконавцю. Якщо це остання чинна умова людини на фабриці, у цю ж дату закінчиться робота на фабриці (остання фабрика — звільнення з ZWUA).")}</p>
-        <div><Label>{t("Останній робочий день")}</Label><Input type="date" value={date} min={contract.dateFrom ?? undefined} max={contract.dateTo ?? undefined} onChange={e => setDate(e.target.value)} autoFocus /></div>
-        <div>
-          <Label>{t("Ініціатор")}</Label>
-          <Select value={by} onChange={e => setBy(e.target.value as "worker" | "company")}>
-            <option value="worker">{t("працівник (wypowiedzenie od zleceniobiorcy — підписує працівник)")}</option>
-            <option value="company">{t("фірма (wypowiedzenie od zleceniodawcy — печатка фірми, працівник підписує отримання)")}</option>
-          </Select>
-        </div>
-        {date && date <= today && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{t("Дата вже настала — усе застосується одразу.")}</p>}
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={onClose}>{t("Скасувати")}</Button>
-          <Button onClick={() => save.mutate()} loading={save.isPending} disabled={!date}><UserX className="h-4 w-4" /> {t("Поставити виповідзення")}</Button>
-        </div>
-      </div>
-    </Modal>
   );
 }
 
@@ -4854,144 +4807,20 @@ function TransferModal({ worker, factories, companies, canGenerate, onClose }: {
   );
 }
 
-function TerminationRow({ workerId, date, factoryId, primaryFactoryId, factories, readOnly }: { workerId: number; date: string | null; factoryId: number | null; primaryFactoryId: number | null; factories: Factory[]; readOnly?: boolean }) {
+// Заплановане закінчення роботи (профільне виповідзення). Ставиться й скасовується лише в модалці «Закінчити
+// роботу» (21.12.2026: одне місце замість трьох) — тут дата видна, і з неї можна надіслати лист роботодавцю.
+function TerminationRow({ workerId, date, factoryId, factories, readOnly }: { workerId: number; date: string; factoryId: number | null; factories: Factory[]; readOnly?: boolean }) {
   const t = useT();
-  const qc = useQueryClient();
-  const confirmDlg = useConfirm();
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(date ?? "");
-  const [draftFactory, setDraftFactory] = useState<string>(factoryId != null ? String(factoryId) : "");
-  // фабрики, де людина працює: основна + додаткові (worker_factories); «усі» = звичайне звільнення
-  const { data: extra = [] } = useQuery<WorkerFactory[]>({ queryKey: ["worker-factories", workerId], queryFn: () => get(`/workers/${workerId}/factories`), enabled: editing || factoryId != null });
-  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
-  const nameOf = (id: number) => factories.find(f => f.id === id)?.name ?? extra.find(r => r.factoryId === id)?.factoryName ?? `#${id}`;
-  const options: { id: number; name: string }[] = [
-    ...(primaryFactoryId != null ? [{ id: primaryFactoryId, name: nameOf(primaryFactoryId) }] : []),
-    ...extra.filter(r => r.factoryId !== primaryFactoryId && !(r.validTo && r.validTo < today)).map(r => ({ id: r.factoryId, name: `${r.factoryName ?? `#${r.factoryId}`}${r.companyName ? ` · ${r.companyName}` : ""}` })),
-  ];
-  const save = useMutation({
-    mutationFn: (v: { date: string | null; factoryId: number | null }) => post<{ firedNow: boolean }>(`/workers/${workerId}/termination`, v),
-    onSuccess: (r, v) => {
-      qc.invalidateQueries({ queryKey: ["worker"] }); qc.invalidateQueries({ queryKey: ["workers"] }); qc.invalidateQueries({ queryKey: ["worker-changes"] }); qc.invalidateQueries({ queryKey: ["worker-factories", workerId] }); qc.invalidateQueries({ queryKey: ["worker-contracts", workerId] }); qc.invalidateQueries({ queryKey: ["worker-legality", workerId] });
-      setEditing(false);
-      toast.success(r.firedNow ? (v.factoryId != null ? t("Дата вже настала — роботу на фабриці закінчено") : t("Дата вже настала — працівника звільнено")) : t("Збережено"));
-      // одразу пропонуємо лист роботодавцю (рішення 21.09.2026); дату передаємо явно —
-      // профіль ще міг не перезавантажитись
-      if (v.date) setMail({ date: v.date, factoryId: v.factoryId });
-    },
-    onError: (e: any) => toast.error(e.message),
-  });
-  const [mail, setMail] = useState<{ date: string; factoryId: number | null } | null>(null);
-  const submit = async (d: string, f: string) => {
-    if (!d) return;
-    const fid = f ? Number(f) : null;
-    if (d <= today && !(await confirmDlg({
-      title: fid != null ? t("Закінчити роботу на фабриці зараз?") : t("Звільнити зараз?"),
-      message: fid != null ? t("Дата вже настала — умови й графік на {factory} закриються одразу цією датою; на решті фабрик працівник лишається.", { factory: nameOf(fid) }) : t("Дата вже настала — працівник буде звільнений одразу цією датою."),
-      confirmText: fid != null ? t("Закінчити") : t("Звільнити"),
-    }))) return;
-    save.mutate({ date: d, factoryId: fid });
-  };
-  const label = date ? `${factoryId != null ? `${t("йде з")} ${nameOf(factoryId)}` : t("звільнення з")} ${new Date(date + "T00:00:00").toLocaleDateString("uk-UA")}` : null;
+  const [mail, setMail] = useState(false);
+  const label = `${factoryId != null ? `${t("йде з")} ${factories.find(f => f.id === factoryId)?.name ?? `#${factoryId}`}` : t("звільнення з")} ${new Date(date + "T00:00:00").toLocaleDateString("uk-UA")}`;
   return (
     <InfoRow icon={UserX} label={t("Виповідзення")}>
-      {mail && <TerminationEmailModal workerId={workerId} date={mail.date} factoryId={mail.factoryId} onClose={() => setMail(null)} />}
-      {editing ? (
-        <span className="flex flex-wrap items-center justify-end gap-1">
-          {options.length > 1 && (
-            <select value={draftFactory} onChange={e => setDraftFactory(e.target.value)} className="rounded border border-slate-300 px-1 py-0.5 text-xs" title={t("З якої фабрики йде: на решті лишається. «Усі» — звичайне звільнення")}>
-              <option value="">{t("усі фабрики")}</option>
-              {options.map(o => <option key={o.id} value={String(o.id)}>{o.name}</option>)}
-            </select>
-          )}
-          <input type="date" value={draft} autoFocus onChange={e => setDraft(e.target.value)} className="rounded border border-slate-300 px-1 py-0.5 text-xs" />
-          <button className="text-xs font-medium text-red-600" disabled={!draft || save.isPending} onClick={() => void submit(draft, draftFactory)}>{t("Зберегти")}</button>
-          {date && <button className="text-xs text-rose-500" onClick={() => save.mutate({ date: null, factoryId: null })}>{t("скасувати виповідзення")}</button>}
-          <button className="text-xs text-slate-400" onClick={() => setEditing(false)}>{t("Скасувати")}</button>
-        </span>
-      ) : readOnly ? (
-        <span className="font-medium text-slate-700">{label ?? "—"}</span>
-      ) : (
-        <span className="flex flex-wrap items-center justify-end gap-2">
-          <button className={date ? "font-medium text-amber-700 hover:text-red-600" : "font-medium text-slate-400 hover:text-red-600"} title={t("Працівник подав дату, з якої звільняється (з усіх фабрик або лише з однієї): у цю дату система зробить це сама")} onClick={() => { setDraft(date ?? ""); setDraftFactory(factoryId != null ? String(factoryId) : ""); setEditing(true); }}>
-            {label ?? t("немає — вказати дату")}
-          </button>
-          {date && <button className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-600" title={t("Надіслати роботодавцю лист про виповідзення (шаблон — у Налаштуваннях → Email-шаблони)")} onClick={() => setMail({ date, factoryId })}><Mail className="h-3.5 w-3.5" /> {t("лист роботодавцю")}</button>}
-        </span>
-      )}
+      {mail && <TerminationEmailModal workerId={workerId} date={date} factoryId={factoryId} onClose={() => setMail(false)} />}
+      <span className="flex flex-wrap items-center justify-end gap-2">
+        <span className="font-medium text-amber-700" title={t("Змінити чи скасувати — «Закінчити роботу» в шапці профілю")}>{label}</span>
+        {!readOnly && <button className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-red-600" title={t("Надіслати роботодавцю лист про виповідзення (шаблон — у Налаштуваннях → Email-шаблони)")} onClick={() => setMail(true)}><Mail className="h-3.5 w-3.5" /> {t("лист роботодавцю")}</button>}
+      </span>
     </InfoRow>
-  );
-}
-
-// Лист роботодавцю про виповідзення: чернетка з сервера (шаблон + плейсхолдери),
-// фабрика — з тих, де людина працює; адреси — отримувачі фабрики (галочки) + довільні.
-type TermMailDraft = { date: string; factoryId: number | null; subject: string; body: string; factories: { id: number; name: string; company: string; recipients: { email: string; name: string | null }[] }[] };
-function TerminationEmailModal({ workerId, date, factoryId, onClose }: { workerId: number; date: string; factoryId: number | null; onClose: () => void }) {
-  const t = useT();
-  const qc = useQueryClient();
-  const [fac, setFac] = useState<number | null>(factoryId);
-  const q = new URLSearchParams({ date });
-  if (fac != null) q.set("factoryId", String(fac));
-  const { data, isLoading, error } = useQuery<TermMailDraft>({ queryKey: ["termination-email", workerId, date, fac], queryFn: () => get(`/workers/${workerId}/termination-email?${q}`) });
-  const [subject, setSubject] = useState<string | null>(null);
-  const [body, setBody] = useState<string | null>(null);
-  const [checked, setChecked] = useState<Set<string> | null>(null);
-  const [extra, setExtra] = useState("");
-  // зміна фабрики → нова чернетка й адреси
-  useEffect(() => { setSubject(null); setBody(null); setChecked(null); }, [fac]);
-  const cur = data?.factories.find(f => f.id === (fac ?? data.factoryId));
-  const recipients = cur?.recipients ?? [];
-  const sel = checked ?? new Set(recipients.map(r => r.email));
-  const extraList = extra.split(/[,;]/).map(s => s.trim()).filter(Boolean);
-  const to = [...new Set([...recipients.filter(r => sel.has(r.email)).map(r => r.email), ...extraList])];
-  const subj = subject ?? data?.subject ?? "";
-  const txt = body ?? data?.body ?? "";
-  const send = useMutation({
-    mutationFn: () => post<{ sent: boolean; to: string }>(`/workers/${workerId}/termination-email`, { factoryId: cur?.id ?? null, to, subject: subj, body: txt }),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["worker-changes"] }); toast.success(t("Лист надіслано: {to}", { to: r.to })); onClose(); },
-    onError: (e: any) => toast.error(e.message),
-  });
-  return (
-    <Modal open onClose={onClose} title={t("Лист роботодавцю про виповідзення")} size="lg">
-      {isLoading ? <Spinner /> : error ? <p className="text-sm text-rose-600">{(error as Error).message}</p> : data && (
-        <div className="space-y-3">
-          <p className="text-xs text-slate-500">{t("Працівник повідомив, що закінчує роботу з {date}. Текст із шаблону (Налаштування → Email-шаблони), можна відредагувати перед надсиланням.", { date: fmtDocDate(date) })}</p>
-          {data.factories.length > 1 && (
-            <div>
-              <Label>{t("Фабрика")}</Label>
-              <Select value={String(cur?.id ?? "")} onChange={e => setFac(Number(e.target.value))}>
-                {data.factories.map(f => <option key={f.id} value={String(f.id)}>{f.name}{f.company ? ` · ${f.company}` : ""}</option>)}
-              </Select>
-            </div>
-          )}
-          <div>
-            <Label>{t("Кому (адреси фабрики)")}</Label>
-            {recipients.length === 0 && <p className="text-xs text-amber-600">{t("У фабрики немає адрес — впишіть адресу нижче або додайте отримувачів у налаштуваннях фабрики.")}</p>}
-            <div className="flex flex-wrap gap-2">
-              {recipients.map(r => (
-                <label key={r.email} className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-xs ${sel.has(r.email) ? "border-red-300 bg-red-50 text-red-700" : "border-slate-200 text-slate-600"}`}>
-                  <input type="checkbox" className="accent-red-600" checked={sel.has(r.email)} onChange={() => setChecked(prev => { const n = new Set(prev ?? recipients.map(x => x.email)); n.has(r.email) ? n.delete(r.email) : n.add(r.email); return n; })} />
-                  <span>{r.email}{r.name ? <span className="text-slate-400"> · {r.name}</span> : null}</span>
-                </label>
-              ))}
-            </div>
-            <Input className="mt-2" value={extra} onChange={e => setExtra(e.target.value)} placeholder={t("інші адреси через кому")} />
-          </div>
-          <div>
-            <Label>{t("Тема листа")}</Label>
-            <Input value={subj} onChange={e => setSubject(e.target.value)} />
-          </div>
-          <div>
-            <Label>{t("Текст листа")}</Label>
-            <Textarea value={txt} onChange={e => setBody(e.target.value)} rows={10} />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={onClose}>{t("Пізніше")}</Button>
-            <Button loading={send.isPending} disabled={!to.length || !subj.trim() || !txt.trim()} onClick={() => send.mutate()}><Mail className="h-4 w-4" /> {t("Надіслати")}</Button>
-          </div>
-        </div>
-      )}
-    </Modal>
   );
 }
 

@@ -96,7 +96,7 @@ export const driverMenu = (lang: Lang = "uk", onShift = false) => Markup.keyboar
 // ./roles). Дефолт кожного opts — true, з тих самих причин, що й у adminMenu.
 export type ManagementMenuOpts = { editData?: boolean; viewWorkers?: boolean; assignDrivers?: boolean; deleteWorkers?: boolean; signupLinks?: boolean };
 export const managementMenu = (lang: Lang = "uk", opts: ManagementMenuOpts = {}) => {
-  const { editData = true, viewWorkers = true, assignDrivers = true, deleteWorkers = true, signupLinks = true } = opts;
+  const { editData = true, viewWorkers = true, assignDrivers = true, signupLinks = true } = opts; // deleteWorkers — кнопка звільнення прибрана 21.12.2026
   const rows: any[][] = [];
   const row1: string[] = [];
   if (editData) row1.push(tb(lang, "➕ Додати працівника"));
@@ -111,7 +111,6 @@ export const managementMenu = (lang: Lang = "uk", opts: ManagementMenuOpts = {})
   if (editData) row3.push(tb(lang, "🏭 Фабрики"));
   if (row3.length) rows.push(row3);
   const row4: string[] = [];
-  if (deleteWorkers) row4.push(tb(lang, "🔥 Звільнити працівника"));
   row4.push(tb(lang, "👑 Адміни")); // завжди — внутрішньо гейтиться isMainAdmin
   rows.push(row4);
   const row5: string[] = [];

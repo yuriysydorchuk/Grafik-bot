@@ -809,16 +809,11 @@ bot.hears(bhears("📋 Список фабрик"), async (ctx) => {
 
 // ─── Management: Fire worker ──────────────────────────────────────────────────
 
+// Звільнення з бота прибрано (21.12.2026, рішення власника): лише веб-панель — профіль → «Закінчити роботу»,
+// де видно умови й документи. Кнопка могла лишитись на старій клавіатурі — підказуємо, куди йти.
 bot.hears(bhears("🔥 Звільнити працівника"), async (ctx) => {
-  const tid = String(ctx.from.id);
-  const admin = await getAdmin(tid); if (!admin) return; const al = olang(admin);
-  if (!(await requireAdminCap(ctx, admin, "deleteWorkers", al))) return;
-  const workers = await db.select().from(workersTable)
-    .where(and(eq(workersTable.isActive, true), ne(workersTable.status, "fired")))
-    .orderBy(workersTable.fullName);
-  if (workers.length === 0) return ctx.reply(tb(al, "Немає активних працівників."), await managementMenuFor(admin, al));
-  setState(tid, "fire_worker:select", { workers: workers.map(w => ({ id: w.id, name: w.fullName, code: w.workerCode })) });
-  return ctx.reply(tb(al, "Оберіть працівника для звільнення:"), Markup.keyboard([...workers.map(w => [`${w.fullName} (${w.workerCode ?? "—"})`]), [tb(al, "⬅️ Назад")]]).resize());
+  const admin = await getAdmin(String(ctx.from.id)); if (!admin) return; const al = olang(admin);
+  return ctx.reply(tb(al, "Звільнення тепер лише у веб-панелі: профіль працівника → «Закінчити роботу». Там видно умови й документи по кожній з них."), await managementMenuFor(admin, al));
 });
 
 // ─── Admin: Manage admins (main admin only) ───────────────────────────────────
@@ -4650,45 +4645,6 @@ bot.on("text", async (ctx) => {
 
   // ── Absent worker: explain reason → bot/handlers/absences.ts ──────
 
-  // ── Fire worker ───────────────────────────────────────────────────
-  if (state?.action === "fire_worker:select") {
-    const { data } = state;
-    const al = olang(await getAdmin(tid));
-    const workers: { id: number; name: string; code: string | null }[] = data.workers;
-    const match = workers.find(w => text.includes(w.name));
-    if (!match) return ctx.reply(tb(al, "Оберіть працівника зі списку."));
-    setState(tid, "fire_worker:confirm", { workerId: match.id, workerName: match.name });
-    return ctx.reply(tb(al, "⚠️ Дійсно звільнити *{name}*?", { name: match.name }), { parse_mode: "Markdown", ...Markup.keyboard([[tb(al, "✅ Так, звільнити"), tb(al, "❌ Скасувати")]]).resize() });
-  }
-
-  if (state?.action === "fire_worker:confirm") {
-    const { data } = state;
-    const al = olang(await getAdmin(tid));
-    if (bhears("✅ Так, звільнити").includes(text)) {
-      // єдина точка звільнення (журнал, умови, графік, тригери) — services/workerFire.ts
-      const { fireWorker } = await import("../services/workerFire");
-      const admin = await getAdmin(tid);
-      const r = await fireWorker({ workerId: data.workerId, adminId: admin?.id ?? null, source: "bot" });
-      if (!r.ok) { clearState(tid); return ctx.reply(`⚠️ ${r.error}`, managementMenu(al)); }
-      clearState(tid);
-      await ctx.reply(tb(al, "✅ *{name}* звільнений(-а).", { name: data.workerName }), { parse_mode: "Markdown", ...managementMenu(al) });
-      // Farewell report: ask the office whether to offer the leaver to submit
-      // a report for the current month (the offer button lives 30 days).
-      const [fw] = await db.select({ telegramId: workersTable.telegramId }).from(workersTable).where(eq(workersTable.id, data.workerId));
-      if (fw?.telegramId) {
-        return ctx.reply(
-          tb(al, "Запропонувати *{name}* здати рапорт у боті?", { name: data.workerName }),
-          { parse_mode: "Markdown", ...Markup.inlineKeyboard([[
-            Markup.button.callback(tb(al, "📄 Так, надіслати"), `fireoff:${data.workerId}`),
-            Markup.button.callback(tb(al, "Ні"), "fireoff:x"),
-          ]]) },
-        );
-      }
-      return;
-    }
-    clearState(tid);
-    return ctx.reply(tb(al, "Скасовано."), managementMenu(al));
-  }
 
   // ── Report: select month ──────────────────────────────────────────
   if (state?.action === "report:select_month") {

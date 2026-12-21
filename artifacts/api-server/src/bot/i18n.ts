@@ -619,6 +619,7 @@ const BOT_EN: Record<string, string> = {
   "🚗 Водії": "🚗 Drivers",
   "🏭 Фабрики": "🏭 Factories",
   "🔥 Звільнити працівника": "🔥 Dismiss worker",
+  "Звільнення тепер лише у веб-панелі: профіль працівника → «Закінчити роботу». Там видно умови й документи по кожній з них.": "Dismissal is now done only in the web panel: worker profile → “End work”. It shows the contracts and the documents for each of them.",
   "👑 Адміни": "👑 Admins",
   "☁️ Google Drive": "☁️ Google Drive",
   "⬅️ Назад": "⬅️ Back",

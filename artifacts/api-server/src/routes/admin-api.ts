@@ -921,6 +921,47 @@ router.post("/workers/:id/fire", LIFECYCLE, async (req, res) => {
   ok(res, { ...stripWorkerEcho(w, req), reportOffered, ...(notStarted ? { notStarted: true, annulledContracts: r.annulledContracts ?? 0, cancelledHireTasks: r.cancelledHireTasks ?? 0, zwuaNeeded: !!r.zwuaNeeded } : {}) });
 });
 
+// «Закінчити роботу» (21.12.2026) — єдина дія завершення роботи в профілі: вибір умов/фабрик, превʼю
+// документів, підпис фірми на умовах, підписаних лише працівником (services/endWork.ts).
+const canSignReq = (req: any) => hasCap((req as AuthedRequest).admin?.role, (req as AuthedRequest).admin?.caps, "workerDocs");
+router.get("/workers/:id/end-work", LIFECYCLE, async (req, res) => {
+  const date = typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Warsaw" });
+  const { previewEndWork } = await import("../services/endWork");
+  const p = await previewEndWork(Number(req.params.id), date, req.query.by === "company" ? "company" : "worker", canSignReq(req));
+  if (!p) return fail(res, 404, "Працівника не знайдено");
+  const scope = (req as AuthedRequest).admin?.scope;
+  // скоуп-адмін бачить фабрики поза доступом (щоб розуміти, що людина там лишається), але вибрати їх не може
+  ok(res, { ...p, factories: p.factories.map(f => ({ ...f, inScope: !scope || factoryInScope(scope, f.factoryId) })) });
+});
+router.post("/workers/:id/end-work", LIFECYCLE, async (req, res) => {
+  const id = Number(req.params.id);
+  const { planEndWork, executeEndWork } = await import("../services/endWork");
+  const pl = await planEndWork(id, req.body ?? {}, canSignReq(req));
+  if (!pl.ok) return fail(res, pl.status, pl.error);
+  const scope = (req as AuthedRequest).admin?.scope;
+  if (scope) {
+    if (pl.plan.touchedFactories.some(fid => !factoryInScope(scope, fid))) return fail(res, 403, "Фабрика поза вашим доступом");
+    if (pl.plan.whole) {
+      if ((await factoriesOutsideScope(scope, id)).length) return fail(res, 403, "Людина працює ще на фабриці поза вашим доступом");
+      const [cur] = await db.select({ factoryId: workersTable.factoryId }).from(workersTable).where(eq(workersTable.id, id));
+      if (cur && cur.factoryId == null) return fail(res, 400, "У профілю немає фабрики — спершу призначте фабрику, тоді звільняйте");
+    }
+  }
+  const r = await executeEndWork(id, pl.plan, (req as AuthedRequest).admin?.adminId ?? null);
+  // звільнено одразу — як і «Звільнити» раніше: на прохання графікової людина отримує в боті кнопки рапорту
+  let reportOffered = false;
+  if (r.firedNow && r.whole && !r.notStarted && (req.body ?? {}).offerReport === true) {
+    try {
+      const [w] = await db.select({ telegramId: workersTable.telegramId }).from(workersTable).where(eq(workersTable.id, id));
+      if (w?.telegramId) {
+        const { farewellReportMonths, sendReportOffer } = await import("../bot/notify");
+        reportOffered = await sendReportOffer(id, { months: await farewellReportMonths(id), textKey: "report.firedOffer" });
+      }
+    } catch (e) { logger.error({ err: e }, "farewell report offer failed"); }
+  }
+  ok(res, { ...r, reportOffered });
+});
+
 // Виповідзення: запланована дата звільнення (null = скасувати). Дата ≤ сьогодні звільняє
 // одразу; майбутня — крон 00:10 (services/workerFire.ts fireDueTerminations). factoryId —
 // лише з цієї фабрики (людина лишається на решті), без нього — з усіх.
